@@ -1,7 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimale Rechte für das Hauptfenster: nur Ereignisse empfangen und eigene Befehle.",
+  "description": "Minimale Rechte für das Hauptfenster: Ereignisse empfangen und die ausdrücklich freigegebenen eigenen Befehle.",
   "windows": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-status",
+    "allow-setup",
+    "allow-unlock",
+    "allow-lock",
+    "allow-report-activity",
+    "allow-set-auto-lock-minutes",
+    "allow-change-password"
+  ]
 }

@@ -8,7 +8,7 @@ export interface Status {
   autoLockMinutes: number;
 }
 
-export type LockReason = "manual" | "inactivity" | "systemLock";
+export type LockReason = "manual" | "inactivity" | "systemLock" | "sleep";
 
 export const status = () => invoke<Status>("status");
 export const setup = (password: string, confirm: string) =>
@@ -28,6 +28,7 @@ export const lockReasonText: Record<LockReason, string> = {
   manual: "Der Tresor wurde gesperrt.",
   inactivity: "Der Tresor wurde wegen Inaktivität gesperrt.",
   systemLock: "Der Tresor wurde gesperrt, weil das System gesperrt wurde.",
+  sleep: "Der Tresor wurde nach dem Ruhezustand gesperrt.",
 };
 
 export const MIN_PASSWORD_CHARS = 12;

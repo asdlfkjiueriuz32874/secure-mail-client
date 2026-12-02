@@ -11,7 +11,7 @@
 //! Operation beendet ist. Abgebrochene Transaktionen werden zurückgerollt.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -32,6 +32,7 @@ const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
 pub struct OpGuard<'a> {
     locking: &'a AtomicBool,
+    session: u64,
 }
 
 impl OpGuard<'_> {
@@ -44,6 +45,12 @@ impl OpGuard<'_> {
             Ok(())
         }
     }
+
+    /// Kennung der Sitzung, in der die Operation gestartet wurde. Ergebnisse
+    /// werden nur übernommen, wenn [`Vault::is_current_session`] sie bestätigt.
+    pub fn session(&self) -> u64 {
+        self.session
+    }
 }
 
 pub struct Vault {
@@ -51,6 +58,9 @@ pub struct Vault {
     kdf: KdfParams,
     conn: Mutex<Option<Connection>>,
     locking: AtomicBool,
+    /// Zählt Entsperr-Sitzungen. Jede Sperre beendet die aktuelle Sitzung;
+    /// Ergebnisse aus einer alten Sitzung werden verworfen.
+    session: AtomicU64,
 }
 
 impl Vault {
@@ -81,6 +91,7 @@ impl Vault {
             kdf,
             conn: Mutex::new(Some(conn)),
             locking: AtomicBool::new(false),
+            session: AtomicU64::new(1),
         })
     }
 
@@ -92,11 +103,26 @@ impl Vault {
             kdf: header.kdf,
             conn: Mutex::new(None),
             locking: AtomicBool::new(false),
+            session: AtomicU64::new(0),
         })
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Aktuelle Sitzung, falls entsperrt.
+    pub fn current_session(&self) -> Option<u64> {
+        let st = self.state();
+        st.as_ref().map(|_| self.session.load(Ordering::SeqCst))
+    }
+
+    /// Gehört `session` zur aktuell entsperrten Sitzung? Für Ergebnisse von
+    /// Aufträgen, die außerhalb von [`Vault::with_conn`] laufen (Netzwerk,
+    /// Prüfungen): nach einer Sperre ist die Antwort immer `false`, auch
+    /// nach erneutem Entsperren.
+    pub fn is_current_session(&self, session: u64) -> bool {
+        self.current_session() == Some(session)
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -113,6 +139,7 @@ impl Vault {
         let mut st = self.state();
         if st.is_none() {
             *st = Some(conn);
+            self.session.fetch_add(1, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -124,6 +151,8 @@ impl Vault {
         {
             let mut st = self.state();
             if let Some(conn) = st.take() {
+                // Sitzung beenden, bevor die Verbindung geschlossen wird.
+                self.session.fetch_add(1, Ordering::SeqCst);
                 // Fehler beim Schließen ändern nichts: die Verbindung ist weg.
                 let _ = conn.close();
             }
@@ -143,6 +172,7 @@ impl Vault {
         let conn = st.as_mut().ok_or(Error::Locked)?;
         let guard = OpGuard {
             locking: &self.locking,
+            session: self.session.load(Ordering::SeqCst),
         };
         guard.check()?;
         f(conn, &guard)

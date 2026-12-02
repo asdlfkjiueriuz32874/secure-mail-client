@@ -1,3 +1,20 @@
+// Eigene Tauri-Befehle werden ausdrücklich freigegeben (Konzept, Kap. 2):
+// Nur hier aufgeführte Befehle erhalten eine Berechtigung, und nur die in
+// `capabilities/default.json` genannten sind für das Hauptfenster erlaubt.
+const COMMANDS: &[&str] = &[
+    "status",
+    "setup",
+    "unlock",
+    "lock",
+    "report_activity",
+    "set_auto_lock_minutes",
+    "change_password",
+];
+
 fn main() {
-    tauri_build::build()
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),
+    )
+    .expect("Tauri-Build fehlgeschlagen");
 }

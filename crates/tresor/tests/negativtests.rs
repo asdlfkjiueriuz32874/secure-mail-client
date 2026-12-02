@@ -282,6 +282,53 @@ fn sperre_ohne_mitwirkung_der_operation_wartet() {
 }
 
 #[test]
+fn ergebnis_aus_alter_sitzung_wird_verworfen() {
+    // Ein Auftrag (z. B. Netzwerk oder Prüfung) merkt sich seine Sitzung.
+    let (_tmp, v) = neuer_tresor();
+    let alt = v.with_conn(|_, g| Ok(g.session())).unwrap();
+    assert!(v.is_current_session(alt));
+
+    v.lock();
+    assert!(
+        !v.is_current_session(alt),
+        "gesperrt: kein Ergebnis übernehmen"
+    );
+    assert_eq!(v.current_session(), None);
+
+    v.unlock(&PASSWORT).unwrap();
+    assert!(
+        !v.is_current_session(alt),
+        "nach erneutem Entsperren gilt das alte Ergebnis nicht"
+    );
+    let neu = v.current_session().unwrap();
+    assert_ne!(neu, alt);
+    assert!(v.is_current_session(neu));
+}
+
+#[test]
+fn volltextsuche_fts5_verfuegbar_und_verschluesselt() {
+    let (tmp, v) = neuer_tresor();
+    v.with_conn(|c, _| {
+        c.execute_batch("CREATE VIRTUAL TABLE suche USING fts5(betreff, text);")?;
+        c.execute(
+            "INSERT INTO suche(betreff, text) VALUES ('Testbetreff', ?1)",
+            [KANARIE],
+        )?;
+        let treffer: i64 = c.query_row(
+            "SELECT count(*) FROM suche WHERE suche MATCH 'Testbetreff'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(treffer, 1);
+        Ok(())
+    })
+    .unwrap();
+    keine_klartext_spuren(tmp.path());
+    v.lock();
+    keine_klartext_spuren(tmp.path());
+}
+
+#[test]
 fn nach_sperre_keine_neuen_operationen() {
     let (_tmp, v) = neuer_tresor();
     v.lock();
