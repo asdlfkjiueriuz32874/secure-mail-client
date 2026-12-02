@@ -44,6 +44,17 @@ npm run tauri dev      # App starten
 npm run tauri build    # Installer bauen (unsigniert)
 ```
 
+## Testbuilds installieren
+
+Die CI-Builds sind unsigniert (Signatur erst ab Pilot). Download unter „Actions“ → Lauf → „Artifacts“.
+
+- **macOS** (Intel und Apple Silicon): `Secure-Mailclient-macOS-universal.tar.gz` entpacken (Doppelklick), dann im Terminal die Quarantäne-Markierung entfernen und per Rechtsklick → „Öffnen“ starten:
+  ```sh
+  xattr -dr com.apple.quarantine "Secure Mailclient.app"
+  ```
+- **Windows:** `*-setup.exe` ausführen; SmartScreen warnt, „Weitere Informationen“ → „Trotzdem ausführen“.
+- **Linux:** `.deb` mit `sudo apt install ./<datei>.deb` installieren.
+
 ## Mitarbeit
 
 Änderungen laufen über Branches und Pull Requests; `main` ist geschützt. Regeln für KI-Assistenten stehen in [AGENTS.md](AGENTS.md).
