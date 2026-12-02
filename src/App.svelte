@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./lib/api";
+  import Accounts from "./lib/Accounts.svelte";
 
   type View = "loading" | "setup" | "locked" | "unlocked";
 
@@ -125,8 +126,10 @@
         <h2>Entsperrt</h2>
         <button type="button" onclick={doLock} disabled={busy}>Jetzt sperren</button>
       </div>
-      <p class="hint">Postfach, Kalender und Kontakte folgen in den nächsten Etappen.</p>
+      <p class="hint">Postfach, Kalender und Kontakte folgen in den nächsten Schritten.</p>
     </section>
+
+    <Accounts />
 
     <section>
       <h2>Automatische Sperre</h2>

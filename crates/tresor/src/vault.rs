@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -287,18 +287,37 @@ fn open_db(path: &Path, dek: &[u8; KEY_LEN], create: bool) -> Result<Connection>
     Ok(conn)
 }
 
+/// Schrittweise Schema-Migrationen. Jede läuft in einer Transaktion.
+const MIGRATIONS: &[&str] = &[
+    // 1: Einstellungen
+    "CREATE TABLE IF NOT EXISTS settings (
+         key   TEXT PRIMARY KEY,
+         value TEXT NOT NULL
+     );",
+    // 2: Konten (Zugangsdaten liegen im Schlüsselbund, nicht hier)
+    "CREATE TABLE accounts (
+         id            TEXT PRIMARY KEY,
+         name          TEXT NOT NULL,
+         email         TEXT NOT NULL,
+         username      TEXT NOT NULL,
+         imap_host     TEXT NOT NULL,
+         imap_port     INTEGER NOT NULL CHECK (imap_port BETWEEN 1 AND 65535),
+         imap_security TEXT NOT NULL CHECK (imap_security IN ('tls', 'starttls')),
+         smtp_host     TEXT NOT NULL,
+         smtp_port     INTEGER NOT NULL CHECK (smtp_port BETWEEN 1 AND 65535),
+         smtp_security TEXT NOT NULL CHECK (smtp_security IN ('tls', 'starttls')),
+         created       INTEGER NOT NULL DEFAULT (unixepoch())
+     );",
+];
+
 fn migrate(conn: &Connection) -> Result<()> {
+    debug_assert_eq!(MIGRATIONS.len() as i64, SCHEMA_VERSION);
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version < SCHEMA_VERSION {
-        conn.execute_batch(
-            "BEGIN;
-             CREATE TABLE IF NOT EXISTS settings (
-                 key   TEXT PRIMARY KEY,
-                 value TEXT NOT NULL
-             );
-             PRAGMA user_version = 1;
-             COMMIT;",
-        )?;
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(version.max(0) as usize) {
+        conn.execute_batch(&format!(
+            "BEGIN; {sql} PRAGMA user_version = {}; COMMIT;",
+            i + 1
+        ))?;
     }
     Ok(())
 }

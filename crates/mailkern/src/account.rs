@@ -1,0 +1,273 @@
+//! Konten: Modell, Prüfung der Eingaben und Ablage in der Tresor-Datenbank.
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use crate::error::{Error, Result};
+
+/// Verbindungsart. Unverschlüsselte Verbindungen gibt es nicht.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Security {
+    /// TLS ab dem ersten Byte (IMAPS 993, SMTPS 465). Bevorzugt.
+    Tls,
+    /// STARTTLS (IMAP 143, Submission 587). TLS vor der Anmeldung ist Pflicht.
+    StartTls,
+}
+
+impl Security {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Security::Tls => "tls",
+            Security::StartTls => "starttls",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Security> {
+        match s {
+            "tls" => Ok(Security::Tls),
+            "starttls" => Ok(Security::StartTls),
+            _ => Err(Error::InvalidInput(
+                "Verbindungsart muss TLS oder STARTTLS sein",
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Server {
+    pub host: String,
+    pub port: u16,
+    pub security: Security,
+}
+
+/// Eingaben beim Anlegen eines Kontos.
+#[derive(Clone, Debug)]
+pub struct NewAccount {
+    pub name: String,
+    pub email: String,
+    pub username: String,
+    pub imap: Server,
+    pub smtp: Server,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub username: String,
+    pub imap: Server,
+    pub smtp: Server,
+}
+
+const MAX_NAME: usize = 100;
+const MAX_FIELD: usize = 254;
+
+impl NewAccount {
+    /// Prüft und normalisiert alle Felder (Vertrauensgrenze: Nutzereingabe).
+    pub fn validate(mut self) -> Result<NewAccount> {
+        self.name = self.name.trim().to_owned();
+        self.email = self.email.trim().to_owned();
+        self.username = self.username.trim().to_owned();
+        if self.name.is_empty() || self.name.chars().count() > MAX_NAME || has_control(&self.name) {
+            return Err(Error::InvalidInput("Kontoname fehlt oder ist zu lang"));
+        }
+        validate_email(&self.email)?;
+        if self.username.is_empty()
+            || self.username.len() > MAX_FIELD
+            || has_control(&self.username)
+        {
+            return Err(Error::InvalidInput(
+                "Benutzername fehlt oder enthält Steuerzeichen",
+            ));
+        }
+        self.imap = validate_server(self.imap)?;
+        self.smtp = validate_server(self.smtp)?;
+        Ok(self)
+    }
+}
+
+fn has_control(s: &str) -> bool {
+    s.chars().any(char::is_control)
+}
+
+fn validate_email(email: &str) -> Result<()> {
+    let bad = || Error::InvalidInput("E-Mail-Adresse ist ungültig");
+    if email.len() > MAX_FIELD || has_control(email) || email.contains(char::is_whitespace) {
+        return Err(bad());
+    }
+    let (local, domain) = email.rsplit_once('@').ok_or_else(bad)?;
+    if local.is_empty() || local.contains('@') || validate_host(domain).is_err() {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+/// Hostname nach RFC 1123 (ASCII; internationalisierte Namen als Punycode).
+pub fn validate_host(host: &str) -> Result<()> {
+    let bad = || Error::InvalidInput("Servername ist ungültig");
+    if host.is_empty() || host.len() > 253 || host.ends_with('.') {
+        return Err(bad());
+    }
+    for label in host.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
+fn validate_server(mut s: Server) -> Result<Server> {
+    s.host = s.host.trim().to_ascii_lowercase();
+    validate_host(&s.host)?;
+    if s.port == 0 {
+        return Err(Error::InvalidInput("Port ist ungültig"));
+    }
+    Ok(s)
+}
+
+fn new_id() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("Zufallsquelle nicht verfügbar");
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn from_row(r: &Row<'_>) -> rusqlite::Result<Account> {
+    let sec = |i: usize| -> rusqlite::Result<Security> {
+        let s: String = r.get(i)?;
+        Security::parse(&s)
+            .map_err(|_| rusqlite::Error::InvalidColumnType(i, s, rusqlite::types::Type::Text))
+    };
+    Ok(Account {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        email: r.get(2)?,
+        username: r.get(3)?,
+        imap: Server {
+            host: r.get(4)?,
+            port: r.get(5)?,
+            security: sec(6)?,
+        },
+        smtp: Server {
+            host: r.get(7)?,
+            port: r.get(8)?,
+            security: sec(9)?,
+        },
+    })
+}
+
+const COLUMNS: &str = "id, name, email, username, imap_host, imap_port, imap_security, \
+                       smtp_host, smtp_port, smtp_security";
+
+pub fn create(conn: &Connection, new: NewAccount) -> Result<Account> {
+    let n = new.validate()?;
+    let id = new_id();
+    conn.execute(
+        "INSERT INTO accounts (id, name, email, username, imap_host, imap_port, imap_security,
+                               smtp_host, smtp_port, smtp_security)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            id,
+            n.name,
+            n.email,
+            n.username,
+            n.imap.host,
+            n.imap.port,
+            n.imap.security.as_str(),
+            n.smtp.host,
+            n.smtp.port,
+            n.smtp.security.as_str()
+        ],
+    )?;
+    get(conn, &id)
+}
+
+pub fn get(conn: &Connection, id: &str) -> Result<Account> {
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM accounts WHERE id = ?1"),
+        [id],
+        from_row,
+    )
+    .optional()?
+    .ok_or(Error::AccountNotFound)
+}
+
+pub fn list(conn: &Connection) -> Result<Vec<Account>> {
+    let mut stmt = conn.prepare(&format!("SELECT {COLUMNS} FROM accounts ORDER BY name, id"))?;
+    let rows = stmt.query_map([], from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn delete(conn: &Connection, id: &str) -> Result<()> {
+    if conn.execute("DELETE FROM accounts WHERE id = ?1", [id])? == 0 {
+        return Err(Error::AccountNotFound);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn neu() -> NewAccount {
+        NewAccount {
+            name: "Test".into(),
+            email: "alice@example.org".into(),
+            username: "alice".into(),
+            imap: Server {
+                host: "imap.example.org".into(),
+                port: 993,
+                security: Security::Tls,
+            },
+            smtp: Server {
+                host: "smtp.example.org".into(),
+                port: 465,
+                security: Security::Tls,
+            },
+        }
+    }
+
+    #[test]
+    fn gueltiges_konto() {
+        assert!(neu().validate().is_ok());
+    }
+
+    #[test]
+    fn ungueltige_eingaben_abgelehnt() {
+        type Aenderung = Box<dyn Fn(&mut NewAccount)>;
+        let faelle: Vec<Aenderung> = vec![
+            Box::new(|a| a.name = String::new()),
+            Box::new(|a| a.name = "a\nb".into()),
+            Box::new(|a| a.email = "ohne-at".into()),
+            Box::new(|a| a.email = "a b@example.org".into()),
+            Box::new(|a| a.email = "a@".into()),
+            Box::new(|a| a.username = "x\r\nLOGOUT".into()),
+            Box::new(|a| a.imap.host = "imap example.org".into()),
+            Box::new(|a| a.imap.host = "imap.example.org/../x".into()),
+            Box::new(|a| a.imap.host = "-boese.example.org".into()),
+            Box::new(|a| a.imap.host = String::new()),
+            Box::new(|a| a.smtp.port = 0),
+        ];
+        for (i, f) in faelle.iter().enumerate() {
+            let mut a = neu();
+            f(&mut a);
+            assert!(
+                a.validate().is_err(),
+                "Fall {i} hätte abgelehnt werden müssen"
+            );
+        }
+    }
+
+    #[test]
+    fn unverschluesselt_nicht_waehlbar() {
+        assert!(Security::parse("plain").is_err());
+        assert!(Security::parse("none").is_err());
+        assert!(Security::parse("").is_err());
+    }
+}

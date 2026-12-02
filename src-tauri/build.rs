@@ -9,6 +9,10 @@ const COMMANDS: &[&str] = &[
     "report_activity",
     "set_auto_lock_minutes",
     "change_password",
+    "list_accounts",
+    "add_account",
+    "delete_account",
+    "test_account",
 ];
 
 fn main() {
