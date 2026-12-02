@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -42,6 +42,7 @@ enum LockReason {
     Manual,
     Inactivity,
     SystemLock,
+    Sleep,
 }
 
 #[derive(Clone, Serialize)]
@@ -169,15 +170,52 @@ async fn change_password(
     blocking(move || vault.change_password(&old, &new).map_err(msg)).await
 }
 
-/// Hintergrund-Thread: sperrt bei Inaktivität und bei Systemsperre.
+/// Lücke zwischen zwei Abfragen, ab der ein Ruhezustand angenommen wird.
+const SLEEP_GAP: Duration = Duration::from_secs(30);
+
+/// Hat zwischen zwei Abfragen ein Ruhezustand stattgefunden?
+///
+/// Je nach System läuft die monotone Uhr im Ruhezustand weiter (Windows) oder
+/// steht still (Linux, macOS); die Systemuhr läuft immer weiter. Deshalb zählt
+/// die größere der beiden Spannen. Ein Sprung der Systemuhr nach vorn führt
+/// im Zweifel zu einer Sperre, das ist der sichere Fehlerzustand.
+fn slept(mono_elapsed: Duration, wall_elapsed: Option<Duration>) -> bool {
+    mono_elapsed.max(wall_elapsed.unwrap_or_default()) >= SLEEP_GAP
+}
+
+/// Entscheidet, ob und warum gesperrt wird. Reihenfolge: Ruhezustand,
+/// Systemsperre, Inaktivität.
+fn lock_reason(slept: bool, system_lock_started: bool, inactive: bool) -> Option<LockReason> {
+    if slept {
+        Some(LockReason::Sleep)
+    } else if system_lock_started {
+        Some(LockReason::SystemLock)
+    } else if inactive {
+        Some(LockReason::Inactivity)
+    } else {
+        None
+    }
+}
+
+/// Hintergrund-Thread: sperrt bei Ruhezustand, Systemsperre und Inaktivität.
 fn spawn_lock_watcher(app: AppHandle, state: Arc<AppState>) {
     thread::Builder::new()
         .name("sperr-waechter".into())
         .spawn(move || {
             let mut monitor = systemsperre::Monitor::new();
             let mut was_locked = None;
+            let mut last_mono = Instant::now();
+            let mut last_wall = SystemTime::now();
             loop {
                 thread::sleep(POLL_INTERVAL);
+
+                let (now_mono, now_wall) = (Instant::now(), SystemTime::now());
+                let after_sleep = slept(
+                    now_mono.saturating_duration_since(last_mono),
+                    now_wall.duration_since(last_wall).ok(),
+                );
+                (last_mono, last_wall) = (now_mono, now_wall);
+
                 // Auf den Wechsel zu „gesperrt“ reagieren, nicht auf den
                 // Dauerzustand: Meldet ein System fälschlich dauerhaft
                 // „gesperrt“, entsteht so keine Sperrschleife.
@@ -189,14 +227,8 @@ fn spawn_lock_watcher(app: AppHandle, state: Arc<AppState>) {
                 if !vault.is_unlocked() {
                     continue;
                 }
-                let reason = if system_lock_started {
-                    Some(LockReason::SystemLock)
-                } else if state.autolock.expired(Instant::now()) {
-                    Some(LockReason::Inactivity)
-                } else {
-                    None
-                };
-                if let Some(reason) = reason {
+                let inactive = state.autolock.expired(Instant::now());
+                if let Some(reason) = lock_reason(after_sleep, system_lock_started, inactive) {
                     vault.lock();
                     let _ = app.emit(EVENT_LOCKED, LockedEvent { reason });
                 }
@@ -235,4 +267,42 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der Anwendung");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ruhezustand_wird_erkannt() {
+        let poll = POLL_INTERVAL;
+        // Normaler Takt: kein Ruhezustand.
+        assert!(!slept(poll, Some(poll)));
+        // Linux/macOS: monotone Uhr steht, Systemuhr springt.
+        assert!(slept(poll, Some(Duration::from_secs(3600))));
+        // Windows: monotone Uhr läuft weiter.
+        assert!(slept(
+            Duration::from_secs(3600),
+            Some(Duration::from_secs(3600))
+        ));
+        // Systemuhr zurückgestellt: kein Fehlalarm, kein Absturz.
+        assert!(!slept(poll, None));
+    }
+
+    #[test]
+    fn sperrgrund_reihenfolge() {
+        assert!(lock_reason(false, false, false).is_none());
+        assert!(matches!(
+            lock_reason(true, true, true),
+            Some(LockReason::Sleep)
+        ));
+        assert!(matches!(
+            lock_reason(false, true, true),
+            Some(LockReason::SystemLock)
+        ));
+        assert!(matches!(
+            lock_reason(false, false, true),
+            Some(LockReason::Inactivity)
+        ));
+    }
 }

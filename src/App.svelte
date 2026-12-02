@@ -134,7 +134,7 @@
         <label>Sperren nach Inaktivität (Minuten)
           <input type="number" min="1" max="1440" step="1" bind:value={autoLockMinutes} required />
         </label>
-        <p class="hint">Der Tresor wird außerdem gesperrt, sobald das System gesperrt wird.</p>
+        <p class="hint">Der Tresor wird außerdem gesperrt, sobald das System gesperrt wird oder in den Ruhezustand geht.</p>
         <button type="submit" disabled={busy}>Speichern</button>
       </form>
     </section>
