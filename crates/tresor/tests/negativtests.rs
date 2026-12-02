@@ -2,21 +2,29 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::{Arc, LazyLock};
 use std::thread;
 use std::time::Duration;
 
 use tresor::header::{HEADER_FILE, Header};
 use tresor::{DB_FILE, Error, KdfParams, Vault};
 
-const PASSWORT: &str = "korrekt-pferd-batterie-heftklammer";
+/// Test-Passwörter werden je Lauf zufällig erzeugt: keine festen
+/// Geheimnisse im Code.
+fn zufall(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    getrandom::fill(&mut buf).unwrap();
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+static PASSWORT: LazyLock<String> = LazyLock::new(|| zufall(16));
 const KANARIE: &str = "SYNTHETISCH-KANARIE-7f3a9c-nur-test@example.org";
 
 fn neuer_tresor() -> (tempfile::TempDir, Vault) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("tresor");
-    let v = Vault::create(&dir, PASSWORT, KdfParams::RECOMMENDED).unwrap();
+    let v = Vault::create(&dir, &PASSWORT, KdfParams::RECOMMENDED).unwrap();
     (tmp, v)
 }
 
@@ -40,21 +48,26 @@ fn falsches_passwort_wird_abgelehnt() {
     let (_tmp, v) = neuer_tresor();
     v.lock();
 
+    let mut fast_gleich = PASSWORT.clone();
+    let letztes = fast_gleich.pop().unwrap();
+    fast_gleich.push(if letztes == '0' { '1' } else { '0' });
     for falsch in [
-        "",
-        "falsch",
-        "korrekt-pferd-batterie-heftklammeR",
-        "korrekt-pferd-batterie-heftklammer ",
+        String::new(),
+        zufall(3),
+        zufall(16),
+        fast_gleich,
+        format!("{} ", *PASSWORT),
+        PASSWORT.to_uppercase(),
     ] {
         assert!(
-            matches!(v.unlock(falsch), Err(Error::WrongPassword)),
+            matches!(v.unlock(&falsch), Err(Error::WrongPassword)),
             "Passwort {falsch:?} darf nicht entsperren"
         );
         assert!(!v.is_unlocked());
         assert!(matches!(v.with_conn(|_, _| Ok(())), Err(Error::Locked)));
     }
 
-    v.unlock(PASSWORT).unwrap();
+    v.unlock(&PASSWORT).unwrap();
     assert!(v.is_unlocked());
 }
 
@@ -65,10 +78,7 @@ fn falsches_passwort_auch_nach_neuem_oeffnen() {
     drop(v);
     let v = Vault::open(&dir).unwrap();
     assert!(!v.is_unlocked());
-    assert!(matches!(
-        v.unlock("ganz-anderes-passwort"),
-        Err(Error::WrongPassword)
-    ));
+    assert!(matches!(v.unlock(&zufall(16)), Err(Error::WrongPassword)));
     assert!(!v.is_unlocked());
     drop(tmp);
 }
@@ -78,7 +88,7 @@ fn schwaches_passwort_beim_anlegen_abgelehnt() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("tresor");
     assert!(matches!(
-        Vault::create(&dir, "kurz", KdfParams::RECOMMENDED),
+        Vault::create(&dir, &zufall(2), KdfParams::RECOMMENDED),
         Err(Error::WeakPassword(_))
     ));
     assert!(!Vault::exists(&dir));
@@ -88,7 +98,7 @@ fn schwaches_passwort_beim_anlegen_abgelehnt() {
 fn vorhandener_tresor_wird_nicht_ueberschrieben() {
     let (_tmp, v) = neuer_tresor();
     assert!(matches!(
-        Vault::create(v.dir(), PASSWORT, KdfParams::RECOMMENDED),
+        Vault::create(v.dir(), &PASSWORT, KdfParams::RECOMMENDED),
         Err(Error::AlreadyExists)
     ));
 }
@@ -103,16 +113,16 @@ fn passwort_aendern() {
     })
     .unwrap();
 
-    let neu = "neues-langes-passwort-fuer-test";
+    let neu = zufall(16);
     assert!(matches!(
-        v.change_password("falsches-altes-passwort", neu),
+        v.change_password(&zufall(16), &neu),
         Err(Error::WrongPassword)
     ));
-    v.change_password(PASSWORT, neu).unwrap();
+    v.change_password(&PASSWORT, &neu).unwrap();
     v.lock();
 
-    assert!(matches!(v.unlock(PASSWORT), Err(Error::WrongPassword)));
-    v.unlock(neu).unwrap();
+    assert!(matches!(v.unlock(&PASSWORT), Err(Error::WrongPassword)));
+    v.unlock(&neu).unwrap();
     assert_eq!(anzahl_notizen(&v), 1);
 }
 
@@ -121,7 +131,7 @@ fn passwort_aendern_nur_entsperrt() {
     let (_tmp, v) = neuer_tresor();
     v.lock();
     assert!(matches!(
-        v.change_password(PASSWORT, "neues-langes-passwort-fuer-test"),
+        v.change_password(&PASSWORT, &zufall(16)),
         Err(Error::Locked)
     ));
 }
@@ -160,7 +170,7 @@ fn abgeschwaechte_parameter_werden_abgelehnt() {
     let (_tmp, v) = neuer_tresor();
     v.lock();
     kopf_aendern(v.dir(), |j| j["kdf"]["memory_kib"] = 1024.into());
-    assert!(matches!(v.unlock(PASSWORT), Err(Error::CorruptHeader)));
+    assert!(matches!(v.unlock(&PASSWORT), Err(Error::CorruptHeader)));
     assert!(!v.is_unlocked());
 }
 
@@ -171,7 +181,7 @@ fn veraendertes_salt_wird_erkannt() {
     kopf_aendern(v.dir(), |j| {
         j["salt"] = "00000000000000000000000000000000".into()
     });
-    assert!(matches!(v.unlock(PASSWORT), Err(Error::WrongPassword)));
+    assert!(matches!(v.unlock(&PASSWORT), Err(Error::WrongPassword)));
 }
 
 #[test]
@@ -185,7 +195,7 @@ fn veraenderter_schluessel_wird_erkannt() {
         s.push(last);
         j["wrapped_key"] = s.into();
     });
-    assert!(matches!(v.unlock(PASSWORT), Err(Error::WrongPassword)));
+    assert!(matches!(v.unlock(&PASSWORT), Err(Error::WrongPassword)));
 }
 
 #[test]
@@ -195,7 +205,7 @@ fn fremde_datenbank_wird_nicht_geoeffnet() {
     va.lock();
     vb.lock();
     fs::copy(va.dir().join(DB_FILE), vb.dir().join(DB_FILE)).unwrap();
-    assert!(vb.unlock(PASSWORT).is_err());
+    assert!(vb.unlock(&PASSWORT).is_err());
     assert!(!vb.is_unlocked());
 }
 
@@ -241,7 +251,7 @@ fn sperre_waehrend_laufender_operation() {
 
     // Keine halben Daten: Transaktion wurde zurückgerollt.
     keine_klartext_spuren(v.dir());
-    v.unlock(PASSWORT).unwrap();
+    v.unlock(&PASSWORT).unwrap();
     assert_eq!(anzahl_notizen(&v), 0);
 }
 
@@ -267,7 +277,7 @@ fn sperre_ohne_mitwirkung_der_operation_wartet() {
     assert!(!v.is_unlocked());
     op.join().unwrap().unwrap();
 
-    v.unlock(PASSWORT).unwrap();
+    v.unlock(&PASSWORT).unwrap();
     assert_eq!(anzahl_notizen(&v), 1);
 }
 
@@ -294,7 +304,7 @@ fn sperrzeit_standard_und_einstellbar() {
         Err(Error::InvalidValue(_))
     ));
     v.lock();
-    v.unlock(PASSWORT).unwrap();
+    v.unlock(&PASSWORT).unwrap();
     assert_eq!(v.auto_lock_minutes().unwrap(), 30);
 }
 
@@ -368,7 +378,7 @@ fn keine_klartextdateien_auf_der_platte() {
     assert_eq!(namen, vec![DB_FILE.to_owned(), HEADER_FILE.to_owned()]);
 
     // Daten sind nach dem Entsperren wieder da.
-    v.unlock(PASSWORT).unwrap();
+    v.unlock(&PASSWORT).unwrap();
     assert_eq!(anzahl_notizen(&v), 250);
 }
 
