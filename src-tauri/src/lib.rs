@@ -1,6 +1,7 @@
 //! Tauri-Anbindung: Befehle für die Oberfläche und Überwachung der Sperre.
 
 mod accounts;
+mod attachments;
 mod mail;
 mod outbox;
 
@@ -300,6 +301,7 @@ fn spawn_sync_timer(app: AppHandle, state: Arc<AppState>) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?.join("tresor");
             let vault = if Vault::exists(&dir) {
@@ -348,7 +350,8 @@ pub fn run() {
             outbox::list_outbox,
             outbox::resend_outbox,
             outbox::discard_outbox,
-            outbox::reply_info
+            outbox::reply_info,
+            attachments::export_attachment
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der Anwendung");

@@ -190,3 +190,14 @@ export const replyInfo = (accountId: string, messageId: number) =>
   invoke<ReplyInfo>("reply_info", { accountId, messageId });
 export const onOutbox = (cb: (accountId: string) => void): Promise<UnlistenFn> =>
   listen<{ accountId: string }>("postausgang", (e) => cb(e.payload.accountId));
+
+// ---------------------------------------------------------------- Anhänge
+
+export interface ExportResult {
+  saved: boolean;
+  path: string | null;
+}
+
+/** Speichert einen Anhang. Den Zielpfad wählt der Nutzer im Systemdialog. */
+export const exportAttachment = (accountId: string, messageId: number, index: number) =>
+  invoke<ExportResult>("export_attachment", { accountId, messageId, index });

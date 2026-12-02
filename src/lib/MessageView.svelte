@@ -3,15 +3,40 @@
   // - Inhalt nur als reiner Text (Svelte-Textknoten, kein {@html}).
   // - Links werden nicht anklickbar gemacht, externe Inhalte nie geladen.
   // - Statushinweise stehen außerhalb des Nachrichteninhalts in der App-Leiste.
-  import type { ReadResult } from "./api";
+  import type { ExportResult, ReadResult } from "./api";
   import { fullDate, size } from "./format";
 
   let {
     result,
     onReply,
     onReplyAll,
-  }: { result: ReadResult; onReply?: () => void; onReplyAll?: () => void } = $props();
+    onExport,
+  }: {
+    result: ReadResult;
+    onReply?: () => void;
+    onReplyAll?: () => void;
+    onExport?: (index: number) => Promise<ExportResult>;
+  } = $props();
   const v = $derived(result.view);
+
+  // Speichern in zwei Schritten: erst Hinweis, dann ausdrückliche Bestätigung.
+  let confirmIndex = $state<number | null>(null);
+  let exportMsg = $state("");
+  let exportErr = $state("");
+
+  async function doExport(index: number) {
+    if (!onExport) return;
+    exportMsg = "";
+    exportErr = "";
+    try {
+      const r = await onExport(index);
+      exportMsg = r.saved && r.path ? `Gespeichert unter ${r.path}` : "Speichern abgebrochen.";
+    } catch (e) {
+      exportErr = typeof e === "string" ? e : "Speichern fehlgeschlagen.";
+    } finally {
+      confirmIndex = null;
+    }
+  }
 </script>
 
 {#if result.state === "too_large"}
@@ -56,9 +81,27 @@
         <h3>Anhänge ({v.attachments.length})</h3>
         <ul>
           {#each v.attachments as a (a.index)}
-            <li><span class="name">{a.name}</span> <span class="meta">{a.mime} · {size(a.size)}</span></li>
+            <li>
+              <span class="name">{a.name}</span> <span class="meta">{a.mime} · {size(a.size)}</span>
+              {#if onExport}
+                {#if confirmIndex === a.index}
+                  <div class="confirm" role="alertdialog" aria-label="Anhang speichern">
+                    <p>
+                      Dieser Anhang wurde nicht auf Schadsoftware geprüft. Beim Speichern entsteht eine
+                      unverschlüsselte Kopie außerhalb des Tresors. Öffne ihn nur, wenn du dem Absender vertraust.
+                    </p>
+                    <button type="button" class="small" onclick={() => doExport(a.index)}>Ungeprüft speichern …</button>
+                    <button type="button" class="small secondary" onclick={() => (confirmIndex = null)}>Abbrechen</button>
+                  </div>
+                {:else}
+                  <button type="button" class="small secondary" onclick={() => (confirmIndex = a.index)}>Speichern …</button>
+                {/if}
+              {/if}
+            </li>
           {/each}
         </ul>
+        {#if exportMsg}<p class="info" role="status">{exportMsg}</p>{/if}
+        {#if exportErr}<p class="error" role="alert">{exportErr}</p>{/if}
       </section>
     {/if}
 
@@ -123,6 +166,20 @@
   .attachments .meta {
     color: #6b737c;
     font-size: 0.85rem;
+  }
+  .attachments li {
+    margin-bottom: 0.3rem;
+  }
+  .confirm {
+    margin: 0.3rem 0;
+    padding: 0.5rem 0.6rem;
+    border-left: 3px solid #c78a00;
+    background: #fdf7e8;
+    border-radius: 4px;
+    font-size: 0.9rem;
+  }
+  .confirm p {
+    margin: 0 0 0.4rem;
   }
   .attachments .name {
     overflow-wrap: anywhere;

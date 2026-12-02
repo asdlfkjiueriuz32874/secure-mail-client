@@ -205,6 +205,9 @@
         result={reading}
         onReply={reading.state === "ok" ? () => reply(false) : undefined}
         onReplyAll={reading.state === "ok" ? () => reply(true) : undefined}
+        onExport={selected && openId !== null
+          ? (index) => api.exportAttachment(selected!.accountId, openId!, index)
+          : undefined}
       />
     {:else if openId !== null}
       <p class="hint">Wird geladen …</p>

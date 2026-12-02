@@ -126,6 +126,31 @@ pub fn view(raw: &[u8]) -> Result<View> {
     })
 }
 
+/// Ein Anhang zum Speichern: bereinigter Name, Typ, Inhalt.
+pub struct Attachment {
+    pub name: String,
+    pub mime: String,
+    pub data: zeroize::Zeroizing<Vec<u8>>,
+}
+
+/// Holt Anhang Nummer `index` (wie in [`View::attachments`]).
+pub fn attachment(raw: &[u8], index: usize) -> Result<Attachment> {
+    let m = parse(raw)?;
+    let p = m.attachments().nth(index).ok_or(Error::NotFound)?;
+    Ok(Attachment {
+        name: clean_filename(p.attachment_name().unwrap_or("")),
+        mime: p
+            .content_type()
+            .map(|ct| match ct.subtype() {
+                Some(sub) => format!("{}/{}", ct.ctype(), sub),
+                None => ct.ctype().to_owned(),
+            })
+            .map(|s| clean_header(&s).to_ascii_lowercase())
+            .unwrap_or_else(|| "application/octet-stream".into()),
+        data: zeroize::Zeroizing::new(p.contents().to_vec()),
+    })
+}
+
 /// Angaben für eine Antwort. Adressen nur als reine E-Mail-Adressen.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -344,6 +369,15 @@ mod tests {
         assert_eq!(clean_filename(""), "Anhang");
         assert_eq!(clean_filename("..."), "Anhang");
         assert_eq!(clean_filename("C:\\Windows\\x.dll"), "C__Windows_x.dll");
+    }
+
+    #[test]
+    fn anhang_holen() {
+        let raw = b"From: a@example.org\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"g\"\r\n\r\n--g\r\nContent-Type: text/plain\r\n\r\nText\r\n--g\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"../../x.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nSGFsbG8=\r\n--g--\r\n";
+        let a = attachment(raw, 0).unwrap();
+        assert_eq!(a.name, "_.._x.pdf");
+        assert_eq!(&a.data[..], b"Hallo");
+        assert!(matches!(attachment(raw, 1), Err(Error::NotFound)));
     }
 
     #[test]
