@@ -82,18 +82,6 @@ fn tresor_err(e: tresor::Error) -> String {
 
 const MAX_PASSWORD: usize = 1024;
 
-/// Führt einen Netzwerkauftrag aus und bricht ihn bei einer Sperre ab.
-async fn cancellable<T>(
-    state: &AppState,
-    fut: impl Future<Output = mailkern::Result<T>>,
-) -> CmdResult<T> {
-    let mut rx = state.lock_gen.subscribe();
-    tokio::select! {
-        r = fut => r.map_err(kern),
-        _ = rx.changed() => Err(kern(mailkern::Error::Cancelled)),
-    }
-}
-
 #[tauri::command]
 pub fn list_accounts(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<AccountView>> {
     let vault = state
@@ -141,7 +129,7 @@ pub async fn add_account(
         .ok_or_else(|| tresor_err(tresor::Error::Locked))?;
 
     // Erst prüfen, dann speichern.
-    cancellable(&state, async {
+    crate::cancellable(&state, async {
         let mut s = imap::connect(&new.imap, &new.username, &password, &state.trust).await?;
         let _ = s.logout().await;
         smtp::test_login(&new.smtp, &new.username, &password, &state.trust).await
@@ -212,7 +200,7 @@ pub async fn test_account(state: State<'_, Arc<AppState>>, id: String) -> CmdRes
             .ok_or_else(|| kern(mailkern::Error::MissingCredentials))
     };
     let (imap_pw, smtp_pw) = (load(Service::Imap)?, load(Service::Smtp)?);
-    cancellable(&state, async {
+    crate::cancellable(&state, async {
         let mut s = imap::connect(&acc.imap, &acc.username, &imap_pw, &state.trust).await?;
         let _ = s.logout().await;
         smtp::test_login(&acc.smtp, &acc.username, &smtp_pw, &state.trust).await

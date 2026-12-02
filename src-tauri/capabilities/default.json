@@ -16,6 +16,10 @@
     "allow-list-accounts",
     "allow-add-account",
     "allow-delete-account",
-    "allow-test-account"
+    "allow-test-account",
+    "allow-sync-account",
+    "allow-list-folders",
+    "allow-list-messages",
+    "allow-read-message"
   ]
 }

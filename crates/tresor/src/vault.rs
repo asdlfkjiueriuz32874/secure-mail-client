@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -308,6 +308,40 @@ const MIGRATIONS: &[&str] = &[
          smtp_security TEXT NOT NULL CHECK (smtp_security IN ('tls', 'starttls')),
          created       INTEGER NOT NULL DEFAULT (unixepoch())
      );",
+    // 3: Ordner und Nachrichten. Jede Zeile trägt ihr Konto; Trigger stellen
+    // sicher, dass Nachricht und Ordner zum selben Konto gehören.
+    "CREATE TABLE folders (
+         id          INTEGER PRIMARY KEY,
+         account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+         name        TEXT NOT NULL,
+         delimiter   TEXT,
+         special_use TEXT CHECK (special_use IN ('inbox','sent','drafts','trash','junk','archive')),
+         selectable  INTEGER NOT NULL DEFAULT 1,
+         uidvalidity INTEGER,
+         uidnext     INTEGER,
+         UNIQUE (account_id, name),
+         UNIQUE (id, account_id)
+     );
+     CREATE TABLE messages (
+         id              INTEGER PRIMARY KEY,
+         account_id      TEXT NOT NULL,
+         folder_id       INTEGER NOT NULL,
+         uid             INTEGER NOT NULL,
+         flags           TEXT NOT NULL DEFAULT '',
+         size            INTEGER NOT NULL,
+         internal_date   INTEGER,
+         date            INTEGER,
+         subject         TEXT NOT NULL DEFAULT '',
+         from_addr       TEXT NOT NULL DEFAULT '',
+         to_addrs        TEXT NOT NULL DEFAULT '',
+         message_id      TEXT,
+         has_attachments INTEGER NOT NULL DEFAULT 0,
+         raw             BLOB,
+         state           TEXT NOT NULL CHECK (state IN ('ok','too_large','unparsable')),
+         UNIQUE (folder_id, uid),
+         FOREIGN KEY (folder_id, account_id) REFERENCES folders(id, account_id) ON DELETE CASCADE
+     );
+     CREATE INDEX messages_folder_date ON messages(folder_id, date DESC, uid DESC);",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

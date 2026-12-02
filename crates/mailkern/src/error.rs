@@ -45,6 +45,20 @@ pub enum Error {
     #[error("Vorgang abgebrochen, weil der Tresor gesperrt wurde.")]
     Cancelled,
 
+    #[error("Die Nachricht ist zu groß.")]
+    MessageTooLarge,
+
+    #[error("Die Nachricht kann nicht gelesen werden.")]
+    Unparsable,
+
+    #[error(
+        "Der Ordner wurde auf dem Server neu angelegt. Ergebnisse des alten Stands wurden verworfen."
+    )]
+    UidValidityChanged,
+
+    #[error("Nachricht oder Ordner nicht gefunden.")]
+    NotFound,
+
     #[error("Datenbankfehler: {0}")]
     Database(#[from] rusqlite::Error),
 }

@@ -1,0 +1,480 @@
+//! Ablage von Ordnern und Nachrichten in der Tresor-Datenbank.
+//!
+//! Kontotrennung: Jede Abfrage nennt das Konto. Ein Objekt aus Konto B ist
+//! über Konto A nicht erreichbar (`NotFound`). Das Schema erzwingt zusätzlich,
+//! dass Nachricht und Ordner zum selben Konto gehören.
+
+use std::sync::Arc;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::error::{Error, Result};
+
+/// Zugriff auf die Datenbank, gebunden an eine Tresor-Sitzung.
+pub trait Db: Send + Sync {
+    fn run<R>(&self, f: impl FnOnce(&mut Connection) -> Result<R>) -> Result<R>;
+}
+
+/// Datenbankzugriff über den Tresor. Nach einer Sperre (auch nach erneutem
+/// Entsperren) wird jeder weitere Zugriff mit `Cancelled` abgewiesen.
+#[derive(Clone)]
+pub struct VaultDb {
+    vault: Arc<tresor::Vault>,
+    session: u64,
+}
+
+impl VaultDb {
+    /// `None`, wenn der Tresor gesperrt ist.
+    pub fn new(vault: Arc<tresor::Vault>) -> Option<VaultDb> {
+        let session = vault.current_session()?;
+        Some(VaultDb { vault, session })
+    }
+}
+
+impl Db for VaultDb {
+    fn run<R>(&self, f: impl FnOnce(&mut Connection) -> Result<R>) -> Result<R> {
+        let session = self.session;
+        match self.vault.with_conn(|c, g| {
+            if g.session() != session {
+                return Err(tresor::Error::Locked);
+            }
+            Ok(f(c))
+        }) {
+            Ok(r) => r,
+            Err(tresor::Error::Database(e)) => Err(Error::Database(e)),
+            Err(_) => Err(Error::Cancelled),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpecialUse {
+    Inbox,
+    Sent,
+    Drafts,
+    Trash,
+    Junk,
+    Archive,
+}
+
+impl SpecialUse {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SpecialUse::Inbox => "inbox",
+            SpecialUse::Sent => "sent",
+            SpecialUse::Drafts => "drafts",
+            SpecialUse::Trash => "trash",
+            SpecialUse::Junk => "junk",
+            SpecialUse::Archive => "archive",
+        }
+    }
+}
+
+/// Ordner, wie der Server ihn meldet.
+#[derive(Clone, Debug)]
+pub struct RemoteFolder {
+    pub name: String,
+    pub delimiter: Option<String>,
+    pub special_use: Option<SpecialUse>,
+    pub selectable: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct LocalFolder {
+    pub id: i64,
+    pub name: String,
+    pub selectable: bool,
+    pub uidvalidity: Option<u32>,
+}
+
+/// Neue Nachricht aus dem Abgleich.
+#[derive(Clone, Debug)]
+pub struct NewMessage {
+    pub uid: u32,
+    pub flags: String,
+    pub size: u32,
+    pub internal_date: Option<i64>,
+    pub raw: Option<Vec<u8>>,
+    /// Kopfzeilen, falls `raw` wegen der Größe fehlt.
+    pub header: Option<Vec<u8>>,
+}
+
+/// Ordner abgleichen: neue anlegen, Attribute aktualisieren, nicht mehr
+/// vorhandene samt Nachrichten entfernen.
+pub fn sync_folders(conn: &mut Connection, account: &str, remote: &[RemoteFolder]) -> Result<()> {
+    let tx = conn.transaction()?;
+    for f in remote {
+        tx.execute(
+            "INSERT INTO folders (account_id, name, delimiter, special_use, selectable)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(account_id, name) DO UPDATE SET
+                 delimiter = excluded.delimiter,
+                 special_use = excluded.special_use,
+                 selectable = excluded.selectable",
+            params![
+                account,
+                f.name,
+                f.delimiter,
+                f.special_use.map(SpecialUse::as_str),
+                f.selectable
+            ],
+        )?;
+    }
+    let names: Vec<&str> = remote.iter().map(|f| f.name.as_str()).collect();
+    let local: Vec<(i64, String)> = {
+        let mut st = tx.prepare("SELECT id, name FROM folders WHERE account_id = ?1")?;
+        st.query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for (id, name) in local {
+        if !names.contains(&name.as_str()) {
+            tx.execute(
+                "DELETE FROM folders WHERE id = ?1 AND account_id = ?2",
+                params![id, account],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn local_folders(conn: &Connection, account: &str) -> Result<Vec<LocalFolder>> {
+    let mut st = conn.prepare(
+        "SELECT id, name, selectable, uidvalidity FROM folders WHERE account_id = ?1 ORDER BY id",
+    )?;
+    let rows = st.query_map([account], |r| {
+        Ok(LocalFolder {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            selectable: r.get(2)?,
+            uidvalidity: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Setzt UIDVALIDITY. Hat sie sich geändert, werden alle lokalen Nachrichten
+/// des Ordners verworfen (die UIDs gelten nicht mehr). Gibt zurück, ob
+/// zurückgesetzt wurde.
+pub fn set_uidvalidity(
+    conn: &mut Connection,
+    account: &str,
+    folder: i64,
+    uidvalidity: u32,
+) -> Result<bool> {
+    let tx = conn.transaction()?;
+    let current: Option<Option<u32>> = tx
+        .query_row(
+            "SELECT uidvalidity FROM folders WHERE id = ?1 AND account_id = ?2",
+            params![folder, account],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let current = current.ok_or(Error::NotFound)?;
+    let reset = current.is_some_and(|v| v != uidvalidity);
+    if reset {
+        tx.execute(
+            "DELETE FROM messages WHERE folder_id = ?1 AND account_id = ?2",
+            params![folder, account],
+        )?;
+    }
+    tx.execute(
+        "UPDATE folders SET uidvalidity = ?3 WHERE id = ?1 AND account_id = ?2",
+        params![folder, account, uidvalidity],
+    )?;
+    tx.commit()?;
+    Ok(reset)
+}
+
+pub fn local_uids(conn: &Connection, account: &str, folder: i64) -> Result<Vec<u32>> {
+    let mut st =
+        conn.prepare("SELECT uid FROM messages WHERE folder_id = ?1 AND account_id = ?2")?;
+    let rows = st.query_map(params![folder, account], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Prüft, dass der Ordner noch dieselbe UIDVALIDITY hat. Sonst gehören die
+/// Ergebnisse zu einem alten Stand und werden verworfen.
+fn check_uidvalidity(conn: &Connection, account: &str, folder: i64, expected: u32) -> Result<()> {
+    let v: Option<Option<u32>> = conn
+        .query_row(
+            "SELECT uidvalidity FROM folders WHERE id = ?1 AND account_id = ?2",
+            params![folder, account],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match v {
+        Some(Some(v)) if v == expected => Ok(()),
+        Some(_) => Err(Error::UidValidityChanged),
+        None => Err(Error::NotFound),
+    }
+}
+
+pub fn delete_uids(
+    conn: &mut Connection,
+    account: &str,
+    folder: i64,
+    uidvalidity: u32,
+    uids: &[u32],
+) -> Result<usize> {
+    let tx = conn.transaction()?;
+    check_uidvalidity(&tx, account, folder, uidvalidity)?;
+    let mut n = 0;
+    for uid in uids {
+        n += tx.execute(
+            "DELETE FROM messages WHERE folder_id = ?1 AND account_id = ?2 AND uid = ?3",
+            params![folder, account, uid],
+        )?;
+    }
+    tx.commit()?;
+    Ok(n)
+}
+
+pub fn insert_messages(
+    conn: &mut Connection,
+    account: &str,
+    folder: i64,
+    uidvalidity: u32,
+    msgs: Vec<NewMessage>,
+) -> Result<usize> {
+    let tx = conn.transaction()?;
+    check_uidvalidity(&tx, account, folder, uidvalidity)?;
+    let mut n = 0;
+    for m in msgs {
+        let (summary, state) = match (&m.raw, &m.header) {
+            (Some(raw), _) => match crate::mime::summarize(raw) {
+                Ok(s) => (s, "ok"),
+                Err(_) => (Default::default(), "unparsable"),
+            },
+            (None, Some(h)) => (crate::mime::summarize(h).unwrap_or_default(), "too_large"),
+            (None, None) => (Default::default(), "too_large"),
+        };
+        n += tx.execute(
+            "INSERT OR IGNORE INTO messages
+                 (account_id, folder_id, uid, flags, size, internal_date, date, subject,
+                  from_addr, to_addrs, message_id, has_attachments, raw, state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                account,
+                folder,
+                m.uid,
+                m.flags,
+                m.size,
+                m.internal_date,
+                summary.date.or(m.internal_date),
+                summary.subject,
+                summary.from,
+                summary.to,
+                summary.message_id,
+                summary.has_attachments,
+                m.raw,
+                state
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(n)
+}
+
+pub fn update_flags(
+    conn: &mut Connection,
+    account: &str,
+    folder: i64,
+    uidvalidity: u32,
+    flags: &[(u32, String)],
+) -> Result<()> {
+    let tx = conn.transaction()?;
+    check_uidvalidity(&tx, account, folder, uidvalidity)?;
+    for (uid, f) in flags {
+        tx.execute(
+            "UPDATE messages SET flags = ?4 WHERE folder_id = ?1 AND account_id = ?2 AND uid = ?3 AND flags <> ?4",
+            params![folder, account, uid, f],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn set_uidnext(
+    conn: &Connection,
+    account: &str,
+    folder: i64,
+    uidnext: Option<u32>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE folders SET uidnext = ?3 WHERE id = ?1 AND account_id = ?2",
+        params![folder, account, uidnext],
+    )?;
+    Ok(())
+}
+
+// ----------------------------------------------------------- Lesezugriffe
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderView {
+    pub id: i64,
+    pub name: String,
+    pub display_name: String,
+    pub special_use: Option<String>,
+    pub selectable: bool,
+    pub total: i64,
+    pub unread: i64,
+}
+
+pub fn list_folders(conn: &Connection, account: &str) -> Result<Vec<FolderView>> {
+    let mut st = conn.prepare(
+        "SELECT f.id, f.name, f.special_use, f.selectable,
+                (SELECT count(*) FROM messages m WHERE m.folder_id = f.id AND m.account_id = f.account_id),
+                (SELECT count(*) FROM messages m WHERE m.folder_id = f.id AND m.account_id = f.account_id
+                                                   AND instr(m.flags, '\\Seen') = 0)
+         FROM folders f WHERE f.account_id = ?1
+         ORDER BY CASE f.special_use WHEN 'inbox' THEN 0 WHEN 'drafts' THEN 1 WHEN 'sent' THEN 2
+                  WHEN 'archive' THEN 3 WHEN 'junk' THEN 4 WHEN 'trash' THEN 5 ELSE 6 END, f.name",
+    )?;
+    let rows = st.query_map([account], |r| {
+        let name: String = r.get(1)?;
+        Ok(FolderView {
+            id: r.get(0)?,
+            display_name: crate::mime::clean_header(&decode_mutf7(&name)),
+            name,
+            special_use: r.get(2)?,
+            selectable: r.get(3)?,
+            total: r.get(4)?,
+            unread: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageRow {
+    pub id: i64,
+    pub subject: String,
+    pub from: String,
+    pub date: Option<i64>,
+    pub seen: bool,
+    pub flagged: bool,
+    pub answered: bool,
+    pub has_attachments: bool,
+    pub size: i64,
+    pub state: String,
+}
+
+pub const MAX_PAGE: u32 = 500;
+
+pub fn list_messages(
+    conn: &Connection,
+    account: &str,
+    folder: i64,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<MessageRow>> {
+    // Ordner muss zum Konto gehören.
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM folders WHERE id = ?1 AND account_id = ?2",
+            params![folder, account],
+            |r| r.get(0),
+        )
+        .optional()?;
+    exists.ok_or(Error::NotFound)?;
+    let mut st = conn.prepare(
+        "SELECT id, subject, from_addr, date, flags, has_attachments, size, state
+         FROM messages WHERE folder_id = ?1 AND account_id = ?2
+         ORDER BY date DESC, uid DESC LIMIT ?3 OFFSET ?4",
+    )?;
+    let rows = st.query_map(params![folder, account, limit.min(MAX_PAGE), offset], |r| {
+        let flags: String = r.get(4)?;
+        Ok(MessageRow {
+            id: r.get(0)?,
+            subject: r.get(1)?,
+            from: r.get(2)?,
+            date: r.get(3)?,
+            seen: flags.contains("\\Seen"),
+            flagged: flags.contains("\\Flagged"),
+            answered: flags.contains("\\Answered"),
+            has_attachments: r.get(5)?,
+            size: r.get(6)?,
+            state: r.get(7)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Rohnachricht; nur über das eigene Konto erreichbar.
+pub fn message_raw(conn: &Connection, account: &str, message: i64) -> Result<Option<Vec<u8>>> {
+    conn.query_row(
+        "SELECT raw FROM messages WHERE id = ?1 AND account_id = ?2",
+        params![message, account],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or(Error::NotFound)
+}
+
+/// Dekodiert IMAP-Ordnernamen (modifiziertes UTF-7, RFC 3501 Abschn. 5.1.3).
+/// Ungültige Folgen bleiben unverändert stehen.
+pub fn decode_mutf7(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('-') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let enc = &after[..end];
+        if enc.is_empty() {
+            out.push('&');
+        } else if let Some(dec) = decode_b64_utf16(enc) {
+            out.push_str(&dec);
+        } else {
+            out.push_str(&rest[start..start + 1 + end + 1]);
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn decode_b64_utf16(enc: &str) -> Option<String> {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
+    let mut bytes = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in enc.bytes() {
+        let v = T.iter().position(|&t| t == c)? as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    if bytes.len() % 2 != 0 {
+        return None;
+    }
+    let units: Vec<u16> = bytes
+        .chunks(2)
+        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .collect();
+    String::from_utf16(&units).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutf7() {
+        assert_eq!(decode_mutf7("INBOX"), "INBOX");
+        assert_eq!(decode_mutf7("Entw&APw-rfe"), "Entwürfe");
+        assert_eq!(decode_mutf7("Gel&APY-scht"), "Gelöscht");
+        assert_eq!(decode_mutf7("A&-B"), "A&B");
+        assert_eq!(decode_mutf7("kaputt&"), "kaputt&");
+        assert_eq!(decode_mutf7("&!!!-x"), "&!!!-x");
+    }
+}

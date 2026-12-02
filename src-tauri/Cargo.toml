@@ -19,6 +19,6 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 tresor = { path = "../crates/tresor" }
 mailkern = { path = "../crates/mailkern" }
-tokio = { version = "1", features = ["sync", "macros"] }
+tokio = { version = "1", features = ["sync", "macros", "time"] }
 systemsperre = { path = "../crates/systemsperre" }
 zeroize = "1.8"

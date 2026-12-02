@@ -13,6 +13,10 @@ const COMMANDS: &[&str] = &[
     "add_account",
     "delete_account",
     "test_account",
+    "sync_account",
+    "list_folders",
+    "list_messages",
+    "read_message",
 ];
 
 fn main() {

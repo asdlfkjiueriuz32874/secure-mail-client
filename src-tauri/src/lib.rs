@@ -1,6 +1,7 @@
 //! Tauri-Anbindung: Befehle für die Oberfläche und Überwachung der Sperre.
 
 mod accounts;
+mod mail;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -31,6 +32,7 @@ pub(crate) struct AppState {
     /// Zählt Sperren; laufende Netzwerkaufträge brechen beim Wechsel ab.
     pub(crate) lock_gen: watch::Sender<u64>,
     pub(crate) trust: Trust,
+    pub(crate) running: mail::Running,
 }
 
 impl AppState {
@@ -73,6 +75,18 @@ struct LockedEvent {
 }
 
 pub(crate) type CmdResult<T> = Result<T, String>;
+
+/// Führt einen Netzwerkauftrag aus und bricht ihn bei einer Sperre ab.
+pub(crate) async fn cancellable<T>(
+    state: &AppState,
+    fut: impl Future<Output = mailkern::Result<T>>,
+) -> CmdResult<T> {
+    let mut rx = state.lock_gen.subscribe();
+    tokio::select! {
+        r = fut => r.map_err(|e| e.to_string()),
+        _ = rx.changed() => Err(mailkern::Error::Cancelled.to_string()),
+    }
+}
 
 fn msg(e: tresor::Error) -> String {
     e.to_string()
@@ -125,7 +139,11 @@ async fn setup(
 }
 
 #[tauri::command]
-async fn unlock(state: State<'_, Arc<AppState>>, password: String) -> CmdResult<()> {
+async fn unlock(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    password: String,
+) -> CmdResult<()> {
     let password = Zeroizing::new(password);
     let vault = state.vault().ok_or_else(|| msg(tresor::Error::NotFound))?;
     let st = Arc::clone(&state);
@@ -136,7 +154,11 @@ async fn unlock(state: State<'_, Arc<AppState>>, password: String) -> CmdResult<
         st.autolock.touch(Instant::now());
         Ok(())
     })
-    .await
+    .await?;
+    // Nach dem Entsperren Änderungen abgleichen (Konzept Kap. 2).
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn(async move { mail::sync_all(&app, &st).await });
+    Ok(())
 }
 
 #[tauri::command]
@@ -257,6 +279,21 @@ fn spawn_lock_watcher(app: AppHandle, state: Arc<AppState>) {
         .expect("Sperr-Wächter konnte nicht gestartet werden");
 }
 
+/// Automatischer Abgleich alle zehn Minuten, nur im entsperrten Zustand.
+fn spawn_sync_timer(app: AppHandle, state: Arc<AppState>) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(mail::SYNC_INTERVAL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await; // erster Tick sofort; Abgleich nach Entsperren übernimmt
+        loop {
+            tick.tick().await;
+            if state.vault().is_some_and(|v| v.is_unlocked()) {
+                mail::sync_all(&app, &state).await;
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -281,8 +318,10 @@ pub fn run() {
                 session_creds,
                 lock_gen: watch::channel(0).0,
                 trust: Trust::Platform,
+                running: Default::default(),
             });
             spawn_lock_watcher(app.handle().clone(), Arc::clone(&state));
+            spawn_sync_timer(app.handle().clone(), Arc::clone(&state));
             app.manage(state);
             Ok(())
         })
@@ -297,7 +336,11 @@ pub fn run() {
             accounts::list_accounts,
             accounts::add_account,
             accounts::delete_account,
-            accounts::test_account
+            accounts::test_account,
+            mail::sync_account,
+            mail::list_folders,
+            mail::list_messages,
+            mail::read_message
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der Anwendung");

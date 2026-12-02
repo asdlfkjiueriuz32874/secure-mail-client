@@ -7,7 +7,10 @@ pub mod account;
 pub mod credentials;
 mod error;
 pub mod imap;
+pub mod mime;
 pub mod smtp;
+pub mod store;
+pub mod sync;
 pub mod tls;
 
 pub use error::{Error, Result};

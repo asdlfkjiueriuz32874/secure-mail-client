@@ -39,7 +39,99 @@ pub struct Config {
     pub user: String,
     pub password: String,
     pub misbehavior: Misbehavior,
+    /// Postfachinhalt; Tests können ihn während des Laufs ändern.
+    pub store: Shared,
 }
+
+/// Eine Nachricht im nachgestellten Postfach.
+#[derive(Clone, Debug)]
+pub struct Msg {
+    pub uid: u32,
+    pub flags: Vec<String>,
+    pub raw: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Mailbox {
+    pub name: String,
+    pub attrs: Vec<String>,
+    pub uidvalidity: u32,
+    pub uidnext: u32,
+    pub messages: Vec<Msg>,
+}
+
+#[derive(Debug)]
+pub struct Mailstore {
+    pub mailboxes: Vec<Mailbox>,
+    /// Verzögerung je FETCH-Antwort (für Tests mit Sperre während des Abgleichs).
+    pub fetch_delay: std::time::Duration,
+    /// Anzahl der FETCH-Befehle, die Nachrichteninhalte geladen haben.
+    pub body_fetches: usize,
+    /// Befehle, die den Server verändern würden (STORE, EXPUNGE, …).
+    pub write_commands: usize,
+    /// APPEND schlägt fehl (z. B. Ordner voll).
+    pub append_fails: bool,
+}
+
+impl Default for Mailstore {
+    fn default() -> Self {
+        let mut s = Mailstore {
+            mailboxes: Vec::new(),
+            fetch_delay: std::time::Duration::ZERO,
+            body_fetches: 0,
+            write_commands: 0,
+            append_fails: false,
+        };
+        s.create("INBOX", &[]);
+        s
+    }
+}
+
+impl Mailstore {
+    pub fn create(&mut self, name: &str, attrs: &[&str]) {
+        self.mailboxes.push(Mailbox {
+            name: name.into(),
+            attrs: attrs.iter().map(|a| a.to_string()).collect(),
+            uidvalidity: 1000 + self.mailboxes.len() as u32,
+            uidnext: 1,
+            messages: Vec::new(),
+        });
+    }
+
+    pub fn mailbox(&mut self, name: &str) -> &mut Mailbox {
+        self.mailboxes
+            .iter_mut()
+            .find(|m| m.name == name)
+            .expect("Postfach fehlt")
+    }
+
+    /// Legt eine Nachricht ab und gibt ihre UID zurück.
+    pub fn add(&mut self, mailbox: &str, raw: &[u8], flags: &[&str]) -> u32 {
+        let m = self.mailbox(mailbox);
+        let uid = m.uidnext;
+        m.uidnext += 1;
+        m.messages.push(Msg {
+            uid,
+            flags: flags.iter().map(|f| f.to_string()).collect(),
+            raw: raw.to_vec(),
+        });
+        uid
+    }
+
+    /// Simuliert ein neu angelegtes Postfach: neue UIDVALIDITY, neue UIDs.
+    pub fn renumber(&mut self, mailbox: &str) {
+        let m = self.mailbox(mailbox);
+        m.uidvalidity += 1;
+        let mut next = 1;
+        for msg in &mut m.messages {
+            msg.uid = next;
+            next += 1;
+        }
+        m.uidnext = next;
+    }
+}
+
+pub type Shared = Arc<Mutex<Mailstore>>;
 
 /// Beobachtungen des Servers für Testprüfungen.
 #[derive(Default, Debug)]
@@ -148,15 +240,253 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
     log: &Arc<Mutex<Log>>,
     encrypted: bool,
 ) -> std::io::Result<()> {
+    let mut authed = false;
+    let mut selected: Option<String> = None;
     loop {
         let Some(line) = read_line(s).await? else {
             return Ok(());
         };
-        let (tag, cmd, _) = split(&line);
+        let (tag, cmd, rest) = split(&line);
+        if authed && encrypted {
+            match cmd.as_str() {
+                "LIST" => {
+                    let out = {
+                        let st = cfg.store.lock().unwrap();
+                        let mut out = String::new();
+                        for m in &st.mailboxes {
+                            out.push_str(&format!(
+                                "* LIST ({}) \"/\" {}\r\n",
+                                m.attrs.join(" "),
+                                quote(&m.name)
+                            ));
+                        }
+                        out
+                    };
+                    s.write_all(format!("{out}{tag} OK LIST erledigt\r\n").as_bytes())
+                        .await?;
+                    continue;
+                }
+                "EXAMINE" | "SELECT" => {
+                    let name = parse_args(&line).into_iter().next().unwrap_or_default();
+                    let out = {
+                        let st = cfg.store.lock().unwrap();
+                        st.mailboxes.iter().find(|m| m.name == name).map(|m| {
+                            format!(
+                                "* {} EXISTS\r\n* 0 RECENT\r\n* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n* OK [UIDVALIDITY {}] UIDs\r\n* OK [UIDNEXT {}] naechste UID\r\n",
+                                m.messages.len(),
+                                m.uidvalidity,
+                                m.uidnext
+                            )
+                        })
+                    };
+                    match out {
+                        Some(o) => {
+                            selected = Some(name);
+                            let mode = if cmd == "EXAMINE" {
+                                "READ-ONLY"
+                            } else {
+                                "READ-WRITE"
+                            };
+                            s.write_all(format!("{o}{tag} OK [{mode}] erledigt\r\n").as_bytes())
+                                .await?;
+                        }
+                        None => {
+                            selected = None;
+                            s.write_all(format!("{tag} NO Postfach unbekannt\r\n").as_bytes())
+                                .await?;
+                        }
+                    }
+                    continue;
+                }
+                "UID" => {
+                    let Some(sel) = selected.clone() else {
+                        s.write_all(format!("{tag} BAD kein Postfach gewaehlt\r\n").as_bytes())
+                            .await?;
+                        continue;
+                    };
+                    uid_command(s, cfg, &tag, &rest, &sel).await?;
+                    continue;
+                }
+                "APPEND" => {
+                    append(s, cfg, &tag, &line).await?;
+                    continue;
+                }
+                "STORE" | "EXPUNGE" | "COPY" | "MOVE" | "DELETE" | "RENAME" | "CREATE" => {
+                    cfg.store.lock().unwrap().write_commands += 1;
+                    s.write_all(format!("{tag} OK\r\n").as_bytes()).await?;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let logins_before = log.lock().unwrap().logins;
         if !respond(s, cfg, log, encrypted, &tag, &cmd, &line).await? {
             return Ok(());
         }
+        if cmd == "LOGIN" {
+            authed = log.lock().unwrap().logins > logins_before;
+        }
     }
+}
+
+fn quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Prüft, ob `uid` in einer Menge wie `1,3:5,9:*` liegt.
+fn in_set(set: &str, uid: u32, max: u32) -> bool {
+    set.split(',').any(|part| {
+        let num = |x: &str| {
+            if x == "*" {
+                Some(max)
+            } else {
+                x.parse::<u32>().ok()
+            }
+        };
+        match part.split_once(':') {
+            Some((a, b)) => match (num(a), num(b)) {
+                (Some(a), Some(b)) => (a.min(b)..=a.max(b)).contains(&uid),
+                _ => false,
+            },
+            None => num(part) == Some(uid),
+        }
+    })
+}
+
+/// APPEND name (flags) {n}: Literal folgt nach der Fortsetzungsanfrage.
+async fn append<S: AsyncRead + AsyncWrite + Unpin>(
+    s: &mut S,
+    cfg: &Config,
+    tag: &str,
+    line: &str,
+) -> std::io::Result<()> {
+    let args = parse_args(line);
+    let name = args.first().cloned().unwrap_or_default();
+    let flags: Vec<String> = match (line.find('('), line.find(')')) {
+        (Some(a), Some(b)) if b > a => line[a + 1..b]
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let len: usize = line
+        .rsplit_once('{')
+        .and_then(|(_, r)| r.trim_end_matches('}').trim_end_matches('+').parse().ok())
+        .unwrap_or(0);
+    s.write_all(b"+ bereit\r\n").await?;
+    let mut buf = vec![0u8; len];
+    tokio::io::AsyncReadExt::read_exact(s, &mut buf).await?;
+    // Zeilenende nach dem Literal.
+    let _ = read_line(s).await?;
+    let ok = {
+        let mut st = cfg.store.lock().unwrap();
+        if st.append_fails {
+            false
+        } else if st.mailboxes.iter().any(|m| m.name == name) {
+            let refs: Vec<&str> = flags.iter().map(String::as_str).collect();
+            st.add(&name, &buf, &refs);
+            true
+        } else {
+            false
+        }
+    };
+    if ok {
+        s.write_all(format!("{tag} OK APPEND erledigt\r\n").as_bytes())
+            .await?;
+    } else {
+        s.write_all(format!("{tag} NO APPEND fehlgeschlagen\r\n").as_bytes())
+            .await?;
+    }
+    Ok(())
+}
+
+async fn uid_command<S: AsyncWrite + Unpin>(
+    s: &mut S,
+    cfg: &Config,
+    tag: &str,
+    rest: &str,
+    selected: &str,
+) -> std::io::Result<()> {
+    let mut it = rest.splitn(3, ' ');
+    let sub = it.next().unwrap_or("").to_ascii_uppercase();
+    match sub.as_str() {
+        "SEARCH" => {
+            let uids: Vec<String> = {
+                let mut st = cfg.store.lock().unwrap();
+                st.mailbox(selected)
+                    .messages
+                    .iter()
+                    .map(|m| m.uid.to_string())
+                    .collect()
+            };
+            s.write_all(format!("* SEARCH {}\r\n{tag} OK SEARCH\r\n", uids.join(" ")).as_bytes())
+                .await?;
+        }
+        "FETCH" => {
+            let set = it.next().unwrap_or("").to_owned();
+            let items = it.next().unwrap_or("").to_ascii_uppercase();
+            let (msgs, delay) = {
+                let mut st = cfg.store.lock().unwrap();
+                let delay = st.fetch_delay;
+                if items.contains("BODY") {
+                    st.body_fetches += 1;
+                }
+                let mb = st.mailbox(selected);
+                let max = mb.messages.iter().map(|m| m.uid).max().unwrap_or(0);
+                let msgs: Vec<(usize, Msg)> = mb
+                    .messages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| in_set(&set, m.uid, max))
+                    .map(|(i, m)| (i + 1, m.clone()))
+                    .collect();
+                (msgs, delay)
+            };
+            for (seq, m) in msgs {
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                let mut parts = vec![format!("UID {}", m.uid)];
+                if items.contains("FLAGS") {
+                    parts.push(format!("FLAGS ({})", m.flags.join(" ")));
+                }
+                if items.contains("RFC822.SIZE") {
+                    parts.push(format!("RFC822.SIZE {}", m.raw.len()));
+                }
+                if items.contains("INTERNALDATE") {
+                    parts.push("INTERNALDATE \"02-Dec-2026 10:00:00 +0000\"".into());
+                }
+                let mut head = format!("* {seq} FETCH ({}", parts.join(" "));
+                let body: Option<Vec<u8>> = if items.contains("BODY.PEEK[HEADER]") {
+                    let end = m
+                        .raw
+                        .windows(4)
+                        .position(|w| w == b"\r\n\r\n")
+                        .map(|p| p + 4)
+                        .unwrap_or(m.raw.len());
+                    head.push_str(&format!(" BODY[HEADER] {{{end}}}\r\n"));
+                    Some(m.raw[..end].to_vec())
+                } else if items.contains("BODY.PEEK[]") {
+                    head.push_str(&format!(" BODY[] {{{}}}\r\n", m.raw.len()));
+                    Some(m.raw.clone())
+                } else {
+                    None
+                };
+                s.write_all(head.as_bytes()).await?;
+                if let Some(b) = body {
+                    s.write_all(&b).await?;
+                }
+                s.write_all(b")\r\n").await?;
+            }
+            s.write_all(format!("{tag} OK FETCH\r\n").as_bytes())
+                .await?;
+        }
+        _ => {
+            cfg.store.lock().unwrap().write_commands += 1;
+            s.write_all(format!("{tag} OK\r\n").as_bytes()).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Beantwortet einen Befehl. `false` = Verbindung beenden.
