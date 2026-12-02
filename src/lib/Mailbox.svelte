@@ -3,6 +3,30 @@
   import * as api from "./api";
   import { folderLabel, listDate, senderName } from "./format";
   import MessageView from "./MessageView.svelte";
+  import Compose from "./Compose.svelte";
+  import Outbox from "./Outbox.svelte";
+  import { replyDraft } from "./format";
+
+  type Draft = { to: string; cc: string; subject: string; body: string; inReplyTo: string | null; references: string[] };
+  // Rechter Bereich: Lesen, Schreiben oder Postausgang.
+  let pane = $state<
+    { kind: "read" } | { kind: "compose"; accountId: string; draft: Draft } | { kind: "outbox"; accountId: string }
+  >({ kind: "read" });
+
+  function compose(accountId: string) {
+    pane = { kind: "compose", accountId, draft: { to: "", cc: "", subject: "", body: "", inReplyTo: null, references: [] } };
+  }
+
+  async function reply(all: boolean) {
+    if (!selected || openId === null) return;
+    const accountId = selected.accountId;
+    const own = accounts.find((a) => a.id === accountId)?.email ?? "";
+    await guard(async () => {
+      const info = await api.replyInfo(accountId, openId!);
+      const intro = `${info.from || "Absender"} schrieb:`;
+      pane = { kind: "compose", accountId, draft: replyDraft(info, own, all, intro) };
+    });
+  }
 
   let accounts = $state<api.Account[]>([]);
   let folders = $state<Record<string, api.Folder[]>>({});
@@ -28,6 +52,7 @@
   }
 
   async function selectFolder(accountId: string, folderId: number) {
+    pane = { kind: "read" };
     selected = { accountId, folderId };
     openId = null;
     reading = null;
@@ -41,6 +66,7 @@
 
   async function open(m: api.MessageRow) {
     if (!selected) return;
+    pane = { kind: "read" };
     openId = m.id;
     reading = null;
     try {
@@ -109,6 +135,15 @@
             {syncing.has(a.id) ? "Abgleich …" : "Abgleichen"}
           </button>
         </div>
+        <div class="account-tools">
+          <button type="button" class="small" onclick={() => compose(a.id)}>Neue Nachricht</button>
+          <button
+            type="button"
+            class="folder"
+            class:active={pane.kind === "outbox" && pane.accountId === a.id}
+            onclick={() => (pane = { kind: "outbox", accountId: a.id })}>Postausgang</button
+          >
+        </div>
         <ul>
           {#each folders[a.id] ?? [] as f (f.id)}
             <li>
@@ -152,8 +187,25 @@
 
   <div class="reader" role="region" aria-label="Nachricht">
     {#if error}<p class="error" role="alert">{error}</p>{/if}
-    {#if reading}
-      <MessageView result={reading} />
+    {#if pane.kind === "compose"}
+      {#key pane}
+        <Compose
+          accountId={pane.accountId}
+          initial={pane.draft}
+          onDone={() => (pane = { kind: "outbox", accountId: (pane as { accountId: string }).accountId })}
+          onCancel={() => (pane = { kind: "read" })}
+        />
+      {/key}
+    {:else if pane.kind === "outbox"}
+      {#key pane.accountId}
+        <Outbox accountId={pane.accountId} />
+      {/key}
+    {:else if reading}
+      <MessageView
+        result={reading}
+        onReply={reading.state === "ok" ? () => reply(false) : undefined}
+        onReplyAll={reading.state === "ok" ? () => reply(true) : undefined}
+      />
     {:else if openId !== null}
       <p class="hint">Wird geladen …</p>
     {:else}
@@ -178,6 +230,15 @@
   .folders {
     border-right: 1px solid #dde1e6;
     padding: 0.75rem 0.5rem;
+  }
+  .account-tools {
+    display: grid;
+    gap: 0.2rem;
+    margin: 0.25rem 0 0.4rem;
+  }
+  .account-tools > button.small {
+    justify-self: start;
+    margin-left: 0.25rem;
   }
   .account + .account {
     margin-top: 1rem;

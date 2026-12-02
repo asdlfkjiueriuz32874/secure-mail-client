@@ -6,7 +6,11 @@
   import type { ReadResult } from "./api";
   import { fullDate, size } from "./format";
 
-  let { result }: { result: ReadResult } = $props();
+  let {
+    result,
+    onReply,
+    onReplyAll,
+  }: { result: ReadResult; onReply?: () => void; onReplyAll?: () => void } = $props();
   const v = $derived(result.view);
 </script>
 
@@ -19,6 +23,12 @@
 {:else}
   <article class="message">
     <header>
+      {#if onReply || onReplyAll}
+        <div class="tools">
+          {#if onReply}<button type="button" class="secondary small" onclick={onReply}>Antworten</button>{/if}
+          {#if onReplyAll}<button type="button" class="secondary small" onclick={onReplyAll}>Allen antworten</button>{/if}
+        </div>
+      {/if}
       <h2 class="subject">{v.subject || "(kein Betreff)"}</h2>
       <dl>
         <dt>Von</dt>
@@ -60,6 +70,15 @@
   .message {
     display: grid;
     gap: 0.75rem;
+  }
+  .tools {
+    display: flex;
+    gap: 0.4rem;
+    margin-bottom: 0.5rem;
+  }
+  .small {
+    padding: 0.25rem 0.6rem;
+    font-size: 0.85rem;
   }
   .subject {
     margin: 0 0 0.5rem;

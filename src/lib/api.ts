@@ -145,3 +145,48 @@ export const readMessage = (accountId: string, messageId: number) =>
   invoke<ReadResult>("read_message", { accountId, messageId });
 export const onSync = (cb: (e: SyncEvent) => void): Promise<UnlistenFn> =>
   listen<SyncEvent>("abgleich", (e) => cb(e.payload));
+
+// ---------------------------------------------------------------- Senden
+
+export interface DraftInput {
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  body: string;
+  inReplyTo: string | null;
+  references: string[];
+}
+
+export type OutboxStatus = "queued" | "sending" | "accepted" | "unclear" | "rejected";
+
+export interface OutboxItem {
+  id: number;
+  subject: string;
+  recipients: number;
+  status: OutboxStatus;
+  sentCopy: boolean;
+  error: string | null;
+  created: number;
+}
+
+export interface ReplyInfo {
+  replyTo: string[];
+  others: string[];
+  subject: string;
+  messageId: string | null;
+  references: string[];
+  quote: string;
+  from: string;
+  date: number | null;
+}
+
+export const sendMessage = (accountId: string, draft: DraftInput) =>
+  invoke<number>("send_message", { accountId, draft });
+export const listOutbox = (accountId: string) => invoke<OutboxItem[]>("list_outbox", { accountId });
+export const resendOutbox = (accountId: string, id: number) => invoke<void>("resend_outbox", { accountId, id });
+export const discardOutbox = (accountId: string, id: number) => invoke<void>("discard_outbox", { accountId, id });
+export const replyInfo = (accountId: string, messageId: number) =>
+  invoke<ReplyInfo>("reply_info", { accountId, messageId });
+export const onOutbox = (cb: (accountId: string) => void): Promise<UnlistenFn> =>
+  listen<{ accountId: string }>("postausgang", (e) => cb(e.payload.accountId));

@@ -59,3 +59,51 @@ export function senderName(from: string): string {
   const name = m?.[1]?.trim().replace(/^"|"$/g, "");
   return name || from || "(unbekannt)";
 }
+
+/** Empfängerfeld in einzelne Adressen zerlegen (Komma, Semikolon, Zeilenumbruch). */
+export function splitRecipients(s: string): string[] {
+  return s
+    .split(/[,;\n]/)
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0);
+}
+
+/** Vorbelegung für eine Antwort; eigene Adresse wird bei „Allen antworten“ entfernt. */
+export function replyDraft(
+  info: { replyTo: string[]; others: string[]; subject: string; messageId: string | null; references: string[]; quote: string; from: string },
+  own: string,
+  all: boolean,
+  intro: string,
+): { to: string; cc: string; subject: string; body: string; inReplyTo: string | null; references: string[] } {
+  const self = own.toLowerCase();
+  const to = info.replyTo.filter((a) => a.toLowerCase() !== self);
+  const cc = all
+    ? info.others.filter((a) => a.toLowerCase() !== self && !to.some((t) => t.toLowerCase() === a.toLowerCase()))
+    : [];
+  return {
+    to: (to.length ? to : info.replyTo).join(", "),
+    cc: [...new Set(cc)].join(", "),
+    subject: info.subject,
+    body: `\n\n${intro}\n${info.quote}`,
+    inReplyTo: info.messageId,
+    references: info.references,
+  };
+}
+
+/** Text zum Status eines Eintrags im Postausgang. */
+export function outboxLabel(status: string, sentCopy: boolean): string {
+  switch (status) {
+    case "queued":
+      return "Wartet auf Versand";
+    case "sending":
+      return "Wird gesendet";
+    case "accepted":
+      return sentCopy ? "Gesendet" : "Gesendet – Kopie in „Gesendet“ wird nachgeholt";
+    case "unclear":
+      return "Versandstatus unklar";
+    case "rejected":
+      return "Vom Server abgelehnt";
+    default:
+      return status;
+  }
+}

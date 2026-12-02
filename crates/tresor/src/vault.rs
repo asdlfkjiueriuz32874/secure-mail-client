@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -342,6 +342,21 @@ const MIGRATIONS: &[&str] = &[
          FOREIGN KEY (folder_id, account_id) REFERENCES folders(id, account_id) ON DELETE CASCADE
      );
      CREATE INDEX messages_folder_date ON messages(folder_id, date DESC, uid DESC);",
+    // 4: Postausgang. SMTP-Annahme (status) und Ablage in „Gesendet“
+    // (sent_copy) werden getrennt festgehalten (Konzept Kap. 5).
+    "CREATE TABLE outbox (
+         id         INTEGER PRIMARY KEY,
+         account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+         raw        BLOB NOT NULL,
+         env_from   TEXT NOT NULL,
+         env_to     TEXT NOT NULL,
+         subject    TEXT NOT NULL,
+         status     TEXT NOT NULL CHECK (status IN ('queued','sending','accepted','unclear','rejected')),
+         sent_copy  INTEGER NOT NULL DEFAULT 0,
+         error      TEXT,
+         created    INTEGER NOT NULL DEFAULT (unixepoch()),
+         updated    INTEGER NOT NULL DEFAULT (unixepoch())
+     );",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

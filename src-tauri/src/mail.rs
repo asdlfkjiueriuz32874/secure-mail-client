@@ -119,6 +119,8 @@ pub(crate) async fn sync_all(app: &AppHandle, state: &AppState) {
     for a in accounts {
         // Fehler einzelner Konten melden, die anderen trotzdem abgleichen.
         let _ = run_sync(app, state, &a.id).await;
+        // Wartende Nachrichten senden, fehlende Kopien nachholen.
+        let _ = crate::outbox::process(app, state, &a.id).await;
         if state.vault().is_none_or(|v| !v.is_unlocked()) {
             return;
         }
