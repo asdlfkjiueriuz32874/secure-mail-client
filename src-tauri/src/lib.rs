@@ -1,12 +1,17 @@
 //! Tauri-Anbindung: Befehle für die Oberfläche und Überwachung der Sperre.
 
+mod accounts;
+
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use mailkern::credentials::{CredentialStore, SessionStore, SystemKeyring};
+use mailkern::tls::Trust;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::watch;
 use tresor::{AutoLock, KdfParams, Vault, autolock};
 use zeroize::Zeroizing;
 
@@ -16,15 +21,31 @@ pub const EVENT_LOCKED: &str = "tresor-gesperrt";
 /// Abfrageintervall für Inaktivität und Systemsperre.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-struct AppState {
+pub(crate) struct AppState {
     dir: PathBuf,
     vault: RwLock<Option<Arc<Vault>>>,
     autolock: AutoLock,
+    /// Zugangsdaten: Schlüsselbund des Systems oder nur Arbeitsspeicher.
+    pub(crate) creds: Arc<dyn CredentialStore>,
+    session_creds: Arc<SessionStore>,
+    /// Zählt Sperren; laufende Netzwerkaufträge brechen beim Wechsel ab.
+    pub(crate) lock_gen: watch::Sender<u64>,
+    pub(crate) trust: Trust,
 }
 
 impl AppState {
-    fn vault(&self) -> Option<Arc<Vault>> {
+    pub(crate) fn vault(&self) -> Option<Arc<Vault>> {
         self.vault.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Sperrt alles: neue Aufträge abweisen, laufende Netzwerkaufträge
+    /// abbrechen, Datenbank schließen, Passwörter im Arbeitsspeicher löschen.
+    pub(crate) fn lock_all(&self) {
+        self.lock_gen.send_modify(|g| *g += 1);
+        if let Some(v) = self.vault() {
+            v.lock();
+        }
+        self.session_creds.clear();
     }
 }
 
@@ -51,7 +72,7 @@ struct LockedEvent {
     reason: LockReason,
 }
 
-type CmdResult<T> = Result<T, String>;
+pub(crate) type CmdResult<T> = Result<T, String>;
 
 fn msg(e: tresor::Error) -> String {
     e.to_string()
@@ -120,14 +141,13 @@ async fn unlock(state: State<'_, Arc<AppState>>, password: String) -> CmdResult<
 
 #[tauri::command]
 async fn lock(app: AppHandle, state: State<'_, Arc<AppState>>) -> CmdResult<()> {
-    if let Some(v) = state.vault() {
-        // Wartet ggf. auf eine laufende Operation, daher nicht im UI-Thread.
-        blocking(move || {
-            v.lock();
-            Ok(())
-        })
-        .await?;
-    }
+    // Wartet ggf. auf eine laufende Operation, daher nicht im UI-Thread.
+    let st = Arc::clone(&state);
+    blocking(move || {
+        st.lock_all();
+        Ok(())
+    })
+    .await?;
     let _ = app.emit(
         EVENT_LOCKED,
         LockedEvent {
@@ -229,7 +249,7 @@ fn spawn_lock_watcher(app: AppHandle, state: Arc<AppState>) {
                 }
                 let inactive = state.autolock.expired(Instant::now());
                 if let Some(reason) = lock_reason(after_sleep, system_lock_started, inactive) {
-                    vault.lock();
+                    state.lock_all();
                     let _ = app.emit(EVENT_LOCKED, LockedEvent { reason });
                 }
             }
@@ -247,10 +267,20 @@ pub fn run() {
             } else {
                 None
             };
+            let session_creds = Arc::new(SessionStore::default());
+            let creds: Arc<dyn CredentialStore> = if SystemKeyring::available() {
+                Arc::new(SystemKeyring)
+            } else {
+                session_creds.clone()
+            };
             let state = Arc::new(AppState {
                 dir,
                 vault: RwLock::new(vault),
                 autolock: AutoLock::new(autolock::DEFAULT_MINUTES, Instant::now()),
+                creds,
+                session_creds,
+                lock_gen: watch::channel(0).0,
+                trust: Trust::Platform,
             });
             spawn_lock_watcher(app.handle().clone(), Arc::clone(&state));
             app.manage(state);
@@ -263,7 +293,11 @@ pub fn run() {
             lock,
             report_activity,
             set_auto_lock_minutes,
-            change_password
+            change_password,
+            accounts::list_accounts,
+            accounts::add_account,
+            accounts::delete_account,
+            accounts::test_account
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der Anwendung");

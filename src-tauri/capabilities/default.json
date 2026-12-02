@@ -12,6 +12,10 @@
     "allow-lock",
     "allow-report-activity",
     "allow-set-auto-lock-minutes",
-    "allow-change-password"
+    "allow-change-password",
+    "allow-list-accounts",
+    "allow-add-account",
+    "allow-delete-account",
+    "allow-test-account"
   ]
 }

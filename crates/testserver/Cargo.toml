@@ -1,0 +1,15 @@
+[package]
+name = "testserver"
+description = "Nachgestellte IMAP- und SMTP-Server mit Test-CA für automatisierte Tests. Nicht für den Einsatz."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", features = ["net", "time", "io-util", "rt", "macros", "sync"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

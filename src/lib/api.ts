@@ -37,3 +37,39 @@ export const MIN_PASSWORD_CHARS = 12;
 export function errorText(e: unknown): string {
   return typeof e === "string" ? e : "Unbekannter Fehler.";
 }
+
+// ---------------------------------------------------------------- Konten
+
+export type Security = "tls" | "starttls";
+
+export interface Account {
+  id: string;
+  name: string;
+  email: string;
+  username: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: Security;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: Security;
+}
+
+export type AccountInput = Omit<Account, "id">;
+
+export interface AddResult {
+  account: Account;
+  credentialsPersistent: boolean;
+}
+
+export const listAccounts = () => invoke<Account[]>("list_accounts");
+export const addAccount = (input: AccountInput, password: string) =>
+  invoke<AddResult>("add_account", { input, password });
+export const deleteAccount = (id: string) => invoke<void>("delete_account", { id });
+export const testAccount = (id: string) => invoke<void>("test_account", { id });
+
+/** Standardports je Verbindungsart. */
+export const defaultPort = {
+  imap: { tls: 993, starttls: 143 },
+  smtp: { tls: 465, starttls: 587 },
+} as const;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tresor", "crates/systemsperre", "src-tauri"]
+members = ["crates/tresor", "crates/systemsperre", "crates/mailkern", "crates/testserver", "src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
