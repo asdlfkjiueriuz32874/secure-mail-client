@@ -1,0 +1,52 @@
+# Secure Mailclient
+
+Ein Desktop-Client für macOS, Windows und Linux für E-Mail (IMAP/SMTP), Kalender (CalDAV) und Kontakte (CardDAV). Alle Daten liegen auf dem Gerät ausschließlich verschlüsselt.
+
+> **Status:** frühe Entwicklung (Stufe 1, Prototyp). Nicht für echte Daten verwenden.
+
+## Grundsätze
+
+- **Nichts im Klartext auf der Platte.** Mails, Termine, Kontakte, Suchindex und PGP-Schlüssel liegen in einer SQLCipher-Datenbank (AES-256).
+- **Tresor mit Master-Passwort.** Ein zufälliger Datenschlüssel wird mit einem per Argon2id abgeleiteten Schlüssel verschlüsselt (64 MiB, 3 Durchläufe, 4 Bahnen, 128-Bit-Salt).
+- **Automatische Sperre** nach 15 Minuten Inaktivität (einstellbar) und beim Sperren des Systems. Der Schlüssel wird dabei aus dem Speicher gelöscht.
+- **Nur verschlüsselte Verbindungen** (TLS, STARTTLS vor der Anmeldung). Ungültige Zertifikate brechen ab.
+- **OpenPGP** für Nachrichten.
+- **Mail-Anzeige** standardmäßig als reiner Text; HTML nur auf Wunsch in einer isolierten Ansicht.
+
+## Technik
+
+| Baustein | Wahl |
+| --- | --- |
+| App-Rahmen | Tauri 2 |
+| Kern | Rust |
+| Oberfläche | Svelte mit TypeScript, Deutsch |
+| Datenbank | SQLCipher über rusqlite |
+| Schlüsselableitung | Argon2id |
+
+## Aufbau
+
+```
+crates/tresor/   Rust-Bibliothek: Schlüsselableitung, Datenbank, Sperrlogik
+src-tauri/       Tauri-App (Rust)
+src/             Oberfläche (Svelte, TypeScript)
+```
+
+## Bauen und testen
+
+Voraussetzungen: Rust (stable), Node.js 22, unter Linux zusätzlich die [Tauri-Systempakete](https://v2.tauri.app/start/prerequisites/).
+
+```sh
+npm ci
+npm run check          # TypeScript/Svelte prüfen
+cargo test --workspace # Rust-Tests inkl. Negativtests
+npm run tauri dev      # App starten
+npm run tauri build    # Installer bauen (unsigniert)
+```
+
+## Mitarbeit
+
+Änderungen laufen über Branches und Pull Requests; `main` ist geschützt. Regeln für KI-Assistenten stehen in [AGENTS.md](AGENTS.md).
+
+## Lizenz
+
+GPL-3.0, siehe [LICENSE](LICENSE).

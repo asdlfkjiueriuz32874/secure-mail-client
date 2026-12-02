@@ -1,0 +1,33 @@
+# Rust
+/target/
+**/target/
+
+# Node / Frontend
+node_modules/
+/dist/
+/build/
+.svelte-kit/
+*.tsbuildinfo
+
+# Tauri
+/src-tauri/gen/schemas/
+
+# Lokale Daten und Geheimnisse – niemals einchecken
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Betriebssystem und Editoren
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
