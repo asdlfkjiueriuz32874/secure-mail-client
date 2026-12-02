@@ -1,0 +1,238 @@
+//! Tauri-Anbindung: Befehle für die Oberfläche und Überwachung der Sperre.
+
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tresor::{AutoLock, KdfParams, Vault, autolock};
+use zeroize::Zeroizing;
+
+/// Ereignis an die Oberfläche, wenn der Tresor gesperrt wurde.
+pub const EVENT_LOCKED: &str = "tresor-gesperrt";
+
+/// Abfrageintervall für Inaktivität und Systemsperre.
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+struct AppState {
+    dir: PathBuf,
+    vault: RwLock<Option<Arc<Vault>>>,
+    autolock: AutoLock,
+}
+
+impl AppState {
+    fn vault(&self) -> Option<Arc<Vault>> {
+        self.vault.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    initialized: bool,
+    unlocked: bool,
+    auto_lock_minutes: u32,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum LockReason {
+    Manual,
+    Inactivity,
+    SystemLock,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LockedEvent {
+    reason: LockReason,
+}
+
+type CmdResult<T> = Result<T, String>;
+
+fn msg(e: tresor::Error) -> String {
+    e.to_string()
+}
+
+/// Führt rechenintensive Arbeit (Argon2) außerhalb des UI-Threads aus.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> CmdResult<T> + Send + 'static,
+) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|_| "Interner Fehler.".to_owned())?
+}
+
+#[tauri::command]
+fn status(state: State<'_, Arc<AppState>>) -> Status {
+    let vault = state.vault();
+    let unlocked = vault.as_ref().is_some_and(|v| v.is_unlocked());
+    Status {
+        initialized: vault.is_some(),
+        unlocked,
+        auto_lock_minutes: state.autolock.minutes(),
+    }
+}
+
+#[tauri::command]
+async fn setup(
+    state: State<'_, Arc<AppState>>,
+    password: String,
+    confirm: String,
+) -> CmdResult<()> {
+    let password = Zeroizing::new(password);
+    let confirm = Zeroizing::new(confirm);
+    if *password != *confirm {
+        return Err("Die Passwörter stimmen nicht überein.".to_owned());
+    }
+    if state.vault().is_some() {
+        return Err(msg(tresor::Error::AlreadyExists));
+    }
+    let st = Arc::clone(&state);
+    blocking(move || {
+        let vault = Vault::create(&st.dir, &password, KdfParams::RECOMMENDED).map_err(msg)?;
+        let minutes = vault.auto_lock_minutes().map_err(msg)?;
+        st.autolock.set_minutes(minutes);
+        st.autolock.touch(Instant::now());
+        *st.vault.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(vault));
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn unlock(state: State<'_, Arc<AppState>>, password: String) -> CmdResult<()> {
+    let password = Zeroizing::new(password);
+    let vault = state.vault().ok_or_else(|| msg(tresor::Error::NotFound))?;
+    let st = Arc::clone(&state);
+    blocking(move || {
+        vault.unlock(&password).map_err(msg)?;
+        let minutes = vault.auto_lock_minutes().map_err(msg)?;
+        st.autolock.set_minutes(minutes);
+        st.autolock.touch(Instant::now());
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn lock(app: AppHandle, state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    if let Some(v) = state.vault() {
+        // Wartet ggf. auf eine laufende Operation, daher nicht im UI-Thread.
+        blocking(move || {
+            v.lock();
+            Ok(())
+        })
+        .await?;
+    }
+    let _ = app.emit(
+        EVENT_LOCKED,
+        LockedEvent {
+            reason: LockReason::Manual,
+        },
+    );
+    Ok(())
+}
+
+#[tauri::command]
+fn report_activity(state: State<'_, Arc<AppState>>) {
+    state.autolock.touch(Instant::now());
+}
+
+#[tauri::command]
+fn set_auto_lock_minutes(state: State<'_, Arc<AppState>>, minutes: u32) -> CmdResult<()> {
+    let vault = state.vault().ok_or_else(|| msg(tresor::Error::Locked))?;
+    vault.set_auto_lock_minutes(minutes).map_err(msg)?;
+    state.autolock.set_minutes(minutes);
+    state.autolock.touch(Instant::now());
+    Ok(())
+}
+
+#[tauri::command]
+async fn change_password(
+    state: State<'_, Arc<AppState>>,
+    old: String,
+    new: String,
+    confirm: String,
+) -> CmdResult<()> {
+    let (old, new, confirm) = (
+        Zeroizing::new(old),
+        Zeroizing::new(new),
+        Zeroizing::new(confirm),
+    );
+    if *new != *confirm {
+        return Err("Die neuen Passwörter stimmen nicht überein.".to_owned());
+    }
+    let vault = state.vault().ok_or_else(|| msg(tresor::Error::Locked))?;
+    blocking(move || vault.change_password(&old, &new).map_err(msg)).await
+}
+
+/// Hintergrund-Thread: sperrt bei Inaktivität und bei Systemsperre.
+fn spawn_lock_watcher(app: AppHandle, state: Arc<AppState>) {
+    thread::Builder::new()
+        .name("sperr-waechter".into())
+        .spawn(move || {
+            let mut monitor = systemsperre::Monitor::new();
+            let mut was_locked = None;
+            loop {
+                thread::sleep(POLL_INTERVAL);
+                // Auf den Wechsel zu „gesperrt“ reagieren, nicht auf den
+                // Dauerzustand: Meldet ein System fälschlich dauerhaft
+                // „gesperrt“, entsteht so keine Sperrschleife.
+                let system_locked = monitor.is_locked();
+                let system_lock_started = system_locked == Some(true) && was_locked != Some(true);
+                was_locked = system_locked;
+
+                let Some(vault) = state.vault() else { continue };
+                if !vault.is_unlocked() {
+                    continue;
+                }
+                let reason = if system_lock_started {
+                    Some(LockReason::SystemLock)
+                } else if state.autolock.expired(Instant::now()) {
+                    Some(LockReason::Inactivity)
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    vault.lock();
+                    let _ = app.emit(EVENT_LOCKED, LockedEvent { reason });
+                }
+            }
+        })
+        .expect("Sperr-Wächter konnte nicht gestartet werden");
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?.join("tresor");
+            let vault = if Vault::exists(&dir) {
+                Some(Arc::new(Vault::open(&dir)?))
+            } else {
+                None
+            };
+            let state = Arc::new(AppState {
+                dir,
+                vault: RwLock::new(vault),
+                autolock: AutoLock::new(autolock::DEFAULT_MINUTES, Instant::now()),
+            });
+            spawn_lock_watcher(app.handle().clone(), Arc::clone(&state));
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            status,
+            setup,
+            unlock,
+            lock,
+            report_activity,
+            set_auto_lock_minutes,
+            change_password
+        ])
+        .run(tauri::generate_context!())
+        .expect("Fehler beim Starten der Anwendung");
+}

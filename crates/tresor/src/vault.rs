@@ -1,0 +1,274 @@
+//! Der Tresor: verschlüsselte SQLCipher-Datenbank mit Sperrlogik.
+//!
+//! Zustände: gesperrt (kein Schlüssel im Speicher) oder entsperrt (offene
+//! Datenbankverbindung; SQLCipher hält den Schlüssel). Beim Sperren wird die
+//! Verbindung geschlossen; SQLCipher löscht dabei seinen Schlüsselspeicher.
+//!
+//! Laufende Operationen: Jede Operation läuft über [`Vault::with_conn`] und
+//! erhält einen [`OpGuard`]. [`Vault::lock`] setzt zuerst ein Sperr-Signal,
+//! sodass keine neue Operation mehr startet und lange Operationen über
+//! [`OpGuard::check`] abbrechen können, und wartet dann, bis die laufende
+//! Operation beendet ist. Abgebrochene Transaktionen werden zurückgerollt.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use zeroize::Zeroizing;
+
+use crate::autolock;
+use crate::error::{Error, Result};
+use crate::fsutil;
+use crate::header::{Header, hex_encode};
+use crate::kdf::{self, KEY_LEN, KdfParams};
+
+pub const DB_FILE: &str = "daten.db";
+pub const MIN_PASSWORD_CHARS: usize = 12;
+
+const SCHEMA_VERSION: i64 = 1;
+const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
+
+/// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
+pub struct OpGuard<'a> {
+    locking: &'a AtomicBool,
+}
+
+impl OpGuard<'_> {
+    /// Gibt [`Error::Locked`] zurück, sobald eine Sperre angefordert wurde.
+    /// Lange Operationen rufen das regelmäßig auf.
+    pub fn check(&self) -> Result<()> {
+        if self.locking.load(Ordering::SeqCst) {
+            Err(Error::Locked)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub struct Vault {
+    dir: PathBuf,
+    kdf: KdfParams,
+    conn: Mutex<Option<Connection>>,
+    locking: AtomicBool,
+}
+
+impl Vault {
+    /// Gibt es in `dir` bereits einen Tresor?
+    pub fn exists(dir: &Path) -> bool {
+        dir.join(crate::header::HEADER_FILE).exists()
+    }
+
+    /// Legt einen neuen Tresor an und gibt ihn entsperrt zurück.
+    pub fn create(dir: &Path, password: &str, kdf: KdfParams) -> Result<Vault> {
+        check_password(password)?;
+        if Self::exists(dir) || dir.join(DB_FILE).exists() {
+            return Err(Error::AlreadyExists);
+        }
+        fsutil::create_private_dir(dir)?;
+
+        let dek = kdf::random_bytes::<KEY_LEN>()?;
+        let header = Header::seal(password.as_bytes(), &dek, kdf)?;
+
+        // Datenbank zuerst anlegen; die Kopfdatei markiert den Tresor erst
+        // als vorhanden, wenn alles geklappt hat.
+        let conn = open_db(&dir.join(DB_FILE), &dek, true)?;
+        drop(dek);
+        header.store(dir)?;
+
+        Ok(Vault {
+            dir: dir.to_owned(),
+            kdf,
+            conn: Mutex::new(Some(conn)),
+            locking: AtomicBool::new(false),
+        })
+    }
+
+    /// Öffnet einen vorhandenen Tresor im gesperrten Zustand.
+    pub fn open(dir: &Path) -> Result<Vault> {
+        let header = Header::load(dir)?;
+        Ok(Vault {
+            dir: dir.to_owned(),
+            kdf: header.kdf,
+            conn: Mutex::new(None),
+            locking: AtomicBool::new(false),
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn is_unlocked(&self) -> bool {
+        self.state().is_some()
+    }
+
+    /// Entsperrt den Tresor. Bei falschem Passwort bleibt er gesperrt.
+    pub fn unlock(&self, password: &str) -> Result<()> {
+        // Schlüsselableitung außerhalb der Sperre, damit `lock` nicht wartet.
+        let header = Header::load(&self.dir)?;
+        let dek = header.open(password.as_bytes())?;
+        let conn = open_db(&self.dir.join(DB_FILE), &dek, false)?;
+        drop(dek);
+        let mut st = self.state();
+        if st.is_none() {
+            *st = Some(conn);
+        }
+        Ok(())
+    }
+
+    /// Sperrt den Tresor: neue Operationen werden abgewiesen, die laufende
+    /// wird abgewartet, danach wird die Verbindung geschlossen.
+    pub fn lock(&self) {
+        self.locking.store(true, Ordering::SeqCst);
+        {
+            let mut st = self.state();
+            if let Some(conn) = st.take() {
+                // Fehler beim Schließen ändern nichts: die Verbindung ist weg.
+                let _ = conn.close();
+            }
+        }
+        self.locking.store(false, Ordering::SeqCst);
+    }
+
+    /// Führt eine Operation auf der entsperrten Datenbank aus.
+    pub fn with_conn<R>(
+        &self,
+        f: impl FnOnce(&mut Connection, &OpGuard<'_>) -> Result<R>,
+    ) -> Result<R> {
+        if self.locking.load(Ordering::SeqCst) {
+            return Err(Error::Locked);
+        }
+        let mut st = self.state();
+        let conn = st.as_mut().ok_or(Error::Locked)?;
+        let guard = OpGuard {
+            locking: &self.locking,
+        };
+        guard.check()?;
+        f(conn, &guard)
+    }
+
+    /// Ändert das Master-Passwort. Die Daten werden nicht neu verschlüsselt,
+    /// nur der Datenschlüssel wird neu verpackt.
+    pub fn change_password(&self, old: &str, new: &str) -> Result<()> {
+        if !self.is_unlocked() {
+            return Err(Error::Locked);
+        }
+        check_password(new)?;
+        let header = Header::load(&self.dir)?;
+        let dek = header.open(old.as_bytes())?;
+        Header::seal(new.as_bytes(), &dek, self.kdf)?.store(&self.dir)
+    }
+
+    /// Sperrzeit bei Inaktivität in Minuten (Standard 15).
+    pub fn auto_lock_minutes(&self) -> Result<u32> {
+        self.with_conn(|c, _| {
+            let v: Option<String> = c
+                .query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    [SETTING_AUTO_LOCK],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(v.and_then(|s| s.parse().ok())
+                .filter(|m| autolock::valid_minutes(*m))
+                .unwrap_or(autolock::DEFAULT_MINUTES))
+        })
+    }
+
+    pub fn set_auto_lock_minutes(&self, minutes: u32) -> Result<()> {
+        if !autolock::valid_minutes(minutes) {
+            return Err(Error::InvalidValue(
+                "Sperrzeit muss zwischen 1 und 1440 Minuten liegen",
+            ));
+        }
+        self.with_conn(|c, _| {
+            c.execute(
+                "INSERT INTO settings(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                rusqlite::params![SETTING_AUTO_LOCK, minutes.to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, Option<Connection>> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Drop for Vault {
+    fn drop(&mut self) {
+        self.lock();
+    }
+}
+
+fn check_password(password: &str) -> Result<()> {
+    if password.chars().count() < MIN_PASSWORD_CHARS {
+        return Err(Error::WeakPassword("mindestens 12 Zeichen"));
+    }
+    Ok(())
+}
+
+/// Öffnet die SQLCipher-Datenbank mit dem Rohschlüssel und prüft ihn.
+fn open_db(path: &Path, dek: &[u8; KEY_LEN], create: bool) -> Result<Connection> {
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    if create {
+        flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        // Datei mit eingeschränkten Rechten vorbelegen.
+        fsutil::create_private_file(path)?;
+    } else if !path.exists() {
+        return Err(Error::NotFound);
+    }
+    let conn = Connection::open_with_flags(path, flags)?;
+
+    // Sicherstellen, dass wirklich SQLCipher gelinkt ist.
+    let cipher_version: Option<String> = conn
+        .query_row("PRAGMA cipher_version", [], |r| r.get(0))
+        .optional()?;
+    if cipher_version.as_deref().unwrap_or("").is_empty() {
+        return Err(Error::InvalidValue("SQLCipher nicht verfügbar"));
+    }
+
+    let key_sql = Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", hex_encode(dek)));
+    conn.execute_batch(&key_sql)?;
+    drop(key_sql);
+
+    conn.execute_batch(
+        "PRAGMA cipher_memory_security = ON;
+         PRAGMA secure_delete = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA journal_mode = DELETE;
+         PRAGMA foreign_keys = ON;",
+    )?;
+
+    // Erster Lesezugriff prüft den Schlüssel.
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map_err(|e| match e {
+        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::NotADatabase => {
+            Error::CorruptHeader
+        }
+        other => Error::Database(other),
+    })?;
+
+    migrate(&conn)?;
+    Ok(conn)
+}
+
+fn migrate(conn: &Connection) -> Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version < SCHEMA_VERSION {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS settings (
+                 key   TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             );
+             PRAGMA user_version = 1;
+             COMMIT;",
+        )?;
+    }
+    Ok(())
+}

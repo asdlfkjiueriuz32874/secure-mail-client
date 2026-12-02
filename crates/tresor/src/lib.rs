@@ -1,0 +1,20 @@
+//! Verschlüsselter lokaler Speicher des Secure Mailclient.
+//!
+//! - Zufälliger 256-Bit-Datenschlüssel, verpackt mit Argon2id
+//!   (64 MiB, t=3, p=4, 128-Bit-Salt) und XChaCha20-Poly1305.
+//! - Daten in SQLCipher (AES-256).
+//! - Sperre manuell, nach Inaktivität und bei Systemsperre.
+
+#![forbid(unsafe_code)]
+
+pub mod autolock;
+mod error;
+mod fsutil;
+pub mod header;
+pub mod kdf;
+mod vault;
+
+pub use autolock::AutoLock;
+pub use error::{Error, Result};
+pub use kdf::KdfParams;
+pub use vault::{DB_FILE, MIN_PASSWORD_CHARS, OpGuard, Vault};
