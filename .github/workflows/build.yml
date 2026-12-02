@@ -27,13 +27,18 @@ jobs:
         include:
           - name: Linux
             os: ubuntu-24.04
-            bundles: deb
+            build_args: --bundles deb
+            bundle_dir: target/release/bundle
+          # Universal-Build: läuft auf Intel- und Apple-Silicon-Macs.
           - name: macOS
             os: macos-15
-            bundles: app
+            build_args: --bundles app --target universal-apple-darwin
+            bundle_dir: target/universal-apple-darwin/release/bundle
+            rust_targets: aarch64-apple-darwin, x86_64-apple-darwin
           - name: Windows
             os: windows-2025
-            bundles: nsis
+            build_args: --bundles nsis
+            bundle_dir: target/release/bundle
     steps:
       - name: Code auschecken
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,6 +56,7 @@ jobs:
         with:
           toolchain: stable
           components: clippy, rustfmt
+          targets: ${{ matrix.rust_targets }}
 
       - name: Rust-Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -81,12 +87,24 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: App bauen (unsigniert)
-        run: npx tauri build --bundles ${{ matrix.bundles }}
+        run: npx tauri build ${{ matrix.build_args }}
+
+      # GitHub-Artefakte (ZIP) verlieren Dateirechte; ohne Ausführungsrecht
+      # meldet macOS „nicht unterstützt“. Ein tar-Archiv erhält die Rechte.
+      - name: macOS-App als tar.gz verpacken
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cd "${{ matrix.bundle_dir }}/macos"
+          lipo -info "Secure Mailclient.app/Contents/MacOS/secure-mail-client"
+          tar -czf "$GITHUB_WORKSPACE/${{ matrix.bundle_dir }}/Secure-Mailclient-macOS-universal.tar.gz" "Secure Mailclient.app"
 
       - name: Build hochladen
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: secure-mail-client-${{ runner.os }}
-          path: target/release/bundle/
+          path: |
+            ${{ matrix.bundle_dir }}/
+            !${{ matrix.bundle_dir }}/macos/
           if-no-files-found: error
           retention-days: 14
