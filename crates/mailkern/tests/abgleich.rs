@@ -12,6 +12,14 @@ use testserver::imap::{Config, ImapServer, Misbehavior, Mode, Shared};
 use testserver::{HOST, TestCa, random_secret};
 use tresor::{KdfParams, Vault};
 
+/// Art des Ergebnisses für Testmeldungen, ohne Inhalte.
+fn art<T>(r: &mailkern::Result<T>) -> String {
+    match r {
+        Ok(_) => "Ok".into(),
+        Err(e) => format!("Fehler: {e}"),
+    }
+}
+
 const KANARIE: &str = "KANARIE-abgleich-91c4-nur-test";
 
 fn mail(nr: u32, subject: &str) -> Vec<u8> {
@@ -277,7 +285,7 @@ async fn ergebnis_zum_alten_uidvalidity_wird_abgewiesen() {
             }],
         )
     });
-    assert!(matches!(r, Err(Error::UidValidityChanged)), "{r:?}");
+    assert!(matches!(r, Err(Error::UidValidityChanged)), "{}", art(&r));
 }
 
 #[tokio::test]
@@ -300,7 +308,7 @@ async fn sperre_waehrend_abgleich_bricht_ab() {
     });
     let r = e.sync(&a.id).await;
     sperre.await.unwrap();
-    assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
+    assert!(matches!(r, Err(Error::Cancelled)), "{}", art(&r));
     assert!(!e.vault.is_unlocked());
 
     // Nach erneutem Entsperren: alte Sitzung schreibt nichts mehr.
@@ -337,7 +345,7 @@ async fn alte_sitzung_schreibt_nach_entsperren_nicht() {
     e.vault.lock();
     e.vault.unlock(&e.master).unwrap();
     let r = alt.run(|c| store::local_folders(c, &a.id));
-    assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
+    assert!(matches!(r, Err(Error::Cancelled)), "{}", art(&r));
 }
 
 #[tokio::test]
