@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/tresor", "crates/systemsperre", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+rust-version = "1.92"
+repository = "https://github.com/asdlfkjiueriuz32874/secure-mail-client"
+
+# Argon2 mit 64 MiB ist ohne Optimierung sehr langsam; auch in Debug- und
+# Testbuilds optimiert übersetzen.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

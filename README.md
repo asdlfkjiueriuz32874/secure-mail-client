@@ -27,6 +27,7 @@ Ein Desktop-Client für macOS, Windows und Linux für E-Mail (IMAP/SMTP), Kalend
 
 ```
 crates/tresor/   Rust-Bibliothek: Schlüsselableitung, Datenbank, Sperrlogik
+crates/systemsperre/  Erkennung der Systemsperre (Linux, macOS, Windows)
 src-tauri/       Tauri-App (Rust)
 src/             Oberfläche (Svelte, TypeScript)
 ```
