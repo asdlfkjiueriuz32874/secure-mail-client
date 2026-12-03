@@ -36,13 +36,13 @@ pub const SYNC_INTERVAL: Duration = Duration::from_secs(10 * 60);
 pub(crate) struct Running(Mutex<HashSet<String>>);
 
 impl Running {
-    fn start(&self, id: &str) -> bool {
+    pub(crate) fn start(&self, id: &str) -> bool {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id.to_owned())
     }
-    fn stop(&self, id: &str) {
+    pub(crate) fn stop(&self, id: &str) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     }
 }

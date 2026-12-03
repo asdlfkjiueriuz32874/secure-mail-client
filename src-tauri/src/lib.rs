@@ -357,6 +357,8 @@ pub fn run() {
             outbox::discard_outbox,
             outbox::reply_info,
             outbox::check_recipients,
+            accounts::update_account,
+            accounts::account_deletion_summary,
             drafts::list_drafts,
             drafts::open_draft,
             drafts::save_draft,

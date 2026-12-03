@@ -66,6 +66,17 @@ export const listAccounts = () => invoke<Account[]>("list_accounts");
 export const addAccount = (input: AccountInput, password: string) =>
   invoke<AddResult>("add_account", { input, password });
 export const deleteAccount = (id: string) => invoke<void>("delete_account", { id });
+/** Ändert ein Konto. `password` nur bei neuem Passwort oder geändertem Server, Port oder Benutzernamen. */
+export const updateAccount = (id: string, input: AccountInput, password: string | null) =>
+  invoke<Account>("update_account", { id, input, password });
+
+export interface DeletionSummary {
+  messages: number;
+  drafts: number;
+  outboxUnsent: number;
+  secretKeys: number;
+}
+export const accountDeletionSummary = (id: string) => invoke<DeletionSummary>("account_deletion_summary", { id });
 export const testAccount = (id: string) => invoke<void>("test_account", { id });
 
 /** Standardports je Verbindungsart. */

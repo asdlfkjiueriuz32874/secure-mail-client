@@ -45,6 +45,33 @@ impl CredentialKey {
     }
 }
 
+/// Überträgt die Zugangsdaten nach einer Kontoänderung. Mit `password`
+/// werden sie für die neuen Ziele gespeichert und alte Einträge entfernt.
+/// Ohne Passwort sind nur Änderungen erlaubt, die die Ziele nicht ändern:
+/// Ein gespeichertes Passwort geht nie an einen anderen Server oder
+/// Benutzernamen.
+pub fn rebind(
+    store: &dyn CredentialStore,
+    old: &Account,
+    new: &Account,
+    password: Option<&str>,
+) -> Result<()> {
+    for svc in [Service::Imap, Service::Smtp] {
+        let (ok, nk) = (CredentialKey::new(old, svc), CredentialKey::new(new, svc));
+        match password {
+            Some(pw) => {
+                store.store(&nk, pw)?;
+                if ok != nk {
+                    store.remove(&ok)?;
+                }
+            }
+            None if ok != nk => return Err(Error::MissingCredentials),
+            None => {}
+        }
+    }
+    Ok(())
+}
+
 pub trait CredentialStore: Send + Sync {
     fn store(&self, key: &CredentialKey, secret: &str) -> Result<()>;
     fn load(&self, key: &CredentialKey) -> Result<Option<Zeroizing<String>>>;
