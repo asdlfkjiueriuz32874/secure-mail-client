@@ -77,6 +77,13 @@ async fn submission_mit_starttls() {
     let log = s.log();
     assert_eq!(log.auths, 1);
     assert!(!log.auth_in_plaintext);
+    // Kein Rechnername im EHLO (vor und nach STARTTLS).
+    assert_eq!(log.hello.len(), 2);
+    assert!(
+        log.hello.iter().all(|h| h == "[127.0.0.1]"),
+        "{:?}",
+        log.hello
+    );
 }
 
 #[tokio::test]
