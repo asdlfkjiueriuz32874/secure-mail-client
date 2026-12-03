@@ -371,6 +371,8 @@ pub fn run() {
             outbox::discard_outbox,
             outbox::reply_info,
             outbox::check_recipients,
+            accounts::update_account,
+            accounts::account_deletion_summary,
             keys::lookup_keys,
             keys::import_found_key,
             keys::publish_key,

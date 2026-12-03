@@ -204,6 +204,93 @@ pub fn list(conn: &Connection) -> Result<Vec<Account>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Was sich bei einer Änderung an den Serverzielen ändert.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// IMAP-Server, -Port oder Benutzername geändert: anderes Postfach,
+    /// anderes Passwortziel.
+    pub imap_target: bool,
+    /// SMTP-Server, -Port oder Benutzername geändert.
+    pub smtp_target: bool,
+    /// Irgendeine Verbindungseinstellung geändert (auch die Verschlüsselungsart):
+    /// vor dem Speichern muss die Anmeldung erneut gelingen.
+    pub connection: bool,
+}
+
+fn same_target(a: &Server, b: &Server, user_a: &str, user_b: &str) -> bool {
+    a.host.eq_ignore_ascii_case(&b.host) && a.port == b.port && user_a == user_b
+}
+
+pub fn changes(old: &Account, new: &NewAccount) -> Changes {
+    let imap_target = !same_target(&old.imap, &new.imap, &old.username, &new.username);
+    let smtp_target = !same_target(&old.smtp, &new.smtp, &old.username, &new.username);
+    Changes {
+        imap_target,
+        smtp_target,
+        connection: imap_target
+            || smtp_target
+            || old.imap.security != new.imap.security
+            || old.smtp.security != new.smtp.security,
+    }
+}
+
+/// Ändert ein Konto. Bei geändertem IMAP-Ziel gehören die lokalen Ordner
+/// und Nachrichten zu einem anderen Postfach und werden in derselben
+/// Transaktion verworfen; der nächste Abgleich lädt neu.
+pub fn update(conn: &Connection, id: &str, new: NewAccount) -> Result<(Account, Changes)> {
+    let n = new.validate()?;
+    let old = get(conn, id)?;
+    let ch = changes(&old, &n);
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE accounts SET name = ?2, email = ?3, username = ?4, imap_host = ?5, imap_port = ?6,
+             imap_security = ?7, smtp_host = ?8, smtp_port = ?9, smtp_security = ?10
+         WHERE id = ?1",
+        params![
+            id,
+            n.name,
+            n.email,
+            n.username,
+            n.imap.host,
+            n.imap.port,
+            n.imap.security.as_str(),
+            n.smtp.host,
+            n.smtp.port,
+            n.smtp.security.as_str()
+        ],
+    )?;
+    if ch.imap_target {
+        tx.execute("DELETE FROM folders WHERE account_id = ?1", [id])?;
+    }
+    tx.commit()?;
+    Ok((get(conn, id)?, ch))
+}
+
+/// Was beim Löschen eines Kontos mit entfernt wird (für die Bestätigung).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletionSummary {
+    pub messages: i64,
+    pub drafts: i64,
+    /// Noch nicht bestätigt gesendete Einträge im Postausgang.
+    pub outbox_unsent: i64,
+    /// Private OpenPGP-Schlüssel des Kontos.
+    pub secret_keys: i64,
+}
+
+pub fn deletion_summary(conn: &Connection, id: &str) -> Result<DeletionSummary> {
+    get(conn, id)?;
+    let count = |sql: &str| -> Result<i64> { Ok(conn.query_row(sql, [id], |r| r.get(0))?) };
+    Ok(DeletionSummary {
+        messages: count("SELECT count(*) FROM messages WHERE account_id = ?1")?,
+        drafts: count("SELECT count(*) FROM drafts WHERE account_id = ?1")?,
+        outbox_unsent: count(
+            "SELECT count(*) FROM outbox WHERE account_id = ?1 AND status <> 'accepted'",
+        )?,
+        secret_keys: count("SELECT count(*) FROM pgp_keys WHERE account_id = ?1 AND secret = 1")?,
+    })
+}
+
 pub fn delete(conn: &Connection, id: &str) -> Result<()> {
     if conn.execute("DELETE FROM accounts WHERE id = ?1", [id])? == 0 {
         return Err(Error::AccountNotFound);

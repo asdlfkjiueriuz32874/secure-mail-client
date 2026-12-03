@@ -9,8 +9,8 @@
 
 use std::sync::Arc;
 
-use mailkern::account::{self, Account, NewAccount, Security, Server};
-use mailkern::credentials::{CredentialKey, Service};
+use mailkern::account::{self, Account, DeletionSummary, NewAccount, Security, Server};
+use mailkern::credentials::{self, CredentialKey, Service};
 use mailkern::{imap, smtp};
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -64,6 +64,26 @@ pub struct AccountInput {
     smtp_security: String,
 }
 
+impl AccountInput {
+    fn into_new(self) -> CmdResult<NewAccount> {
+        Ok(NewAccount {
+            name: self.name,
+            email: self.email,
+            username: self.username,
+            imap: Server {
+                host: self.imap_host,
+                port: self.imap_port,
+                security: Security::parse(&self.imap_security).map_err(kern)?,
+            },
+            smtp: Server {
+                host: self.smtp_host,
+                port: self.smtp_port,
+                security: Security::parse(&self.smtp_security).map_err(kern)?,
+            },
+        })
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddResult {
@@ -103,23 +123,7 @@ pub async fn add_account(
     if password.is_empty() || password.len() > MAX_PASSWORD {
         return Err("Passwort fehlt oder ist zu lang.".into());
     }
-    let new = NewAccount {
-        name: input.name,
-        email: input.email,
-        username: input.username,
-        imap: Server {
-            host: input.imap_host,
-            port: input.imap_port,
-            security: Security::parse(&input.imap_security).map_err(kern)?,
-        },
-        smtp: Server {
-            host: input.smtp_host,
-            port: input.smtp_port,
-            security: Security::parse(&input.smtp_security).map_err(kern)?,
-        },
-    }
-    .validate()
-    .map_err(kern)?;
+    let new = input.into_new()?.validate().map_err(kern)?;
 
     let vault = state
         .vault()
@@ -162,6 +166,24 @@ pub async fn add_account(
     })
 }
 
+const BUSY: &str =
+    "Für dieses Konto läuft gerade ein Abgleich oder Versand. Bitte gleich erneut versuchen.";
+
+/// Was beim Löschen mit entfernt wird, für die Bestätigung in der Oberfläche.
+#[tauri::command]
+pub fn account_deletion_summary(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> CmdResult<DeletionSummary> {
+    let vault = state
+        .vault()
+        .ok_or_else(|| tresor_err(tresor::Error::Locked))?;
+    vault
+        .with_conn(|c, _| Ok(account::deletion_summary(c, &id)))
+        .map_err(tresor_err)?
+        .map_err(kern)
+}
+
 #[tauri::command]
 pub fn delete_account(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
     let vault = state
@@ -171,16 +193,109 @@ pub fn delete_account(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<
         .with_conn(|c, _| Ok(account::get(c, &id)))
         .map_err(tresor_err)?
         .map_err(kern)?;
-    for svc in [Service::Imap, Service::Smtp] {
-        state
-            .creds
-            .remove(&CredentialKey::new(&acc, svc))
-            .map_err(kern)?;
+    // Nicht während eines Abgleichs oder Löschauftrags desselben Kontos.
+    if !state.running.start(&acc.id) {
+        return Err(BUSY.into());
     }
-    vault
-        .with_conn(|c, _| Ok(account::delete(c, &acc.id)))
+    let r = (|| {
+        for svc in [Service::Imap, Service::Smtp] {
+            state
+                .creds
+                .remove(&CredentialKey::new(&acc, svc))
+                .map_err(kern)?;
+        }
+        vault
+            .with_conn(|c, _| Ok(account::delete(c, &acc.id)))
+            .map_err(tresor_err)?
+            .map_err(kern)
+    })();
+    state.running.stop(&acc.id);
+    r
+}
+
+/// Ändert ein Konto.
+///
+/// - Geänderte Server, Ports, Benutzernamen, Verschlüsselungsart oder ein neues
+///   Passwort: Vor dem Speichern muss die Anmeldung mit strikter TLS-Prüfung
+///   gelingen.
+/// - Ein gespeichertes Passwort wird nie für ein anderes Ziel (Server, Port,
+///   Benutzername) verwendet; dafür ist ein Passwort anzugeben.
+/// - Neues IMAP-Ziel: Die lokalen Nachrichten gehören zu einem anderen
+///   Postfach und werden verworfen.
+#[tauri::command]
+pub async fn update_account(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    input: AccountInput,
+    password: Option<String>,
+) -> CmdResult<AccountView> {
+    let password = password.filter(|p| !p.is_empty()).map(Zeroizing::new);
+    if password.as_ref().is_some_and(|p| p.len() > MAX_PASSWORD) {
+        return Err("Passwort ist zu lang.".into());
+    }
+    let new = input.into_new()?.validate().map_err(kern)?;
+    let vault = state
+        .vault()
+        .ok_or_else(|| tresor_err(tresor::Error::Locked))?;
+    let session = vault
+        .current_session()
+        .ok_or_else(|| tresor_err(tresor::Error::Locked))?;
+    let old = vault
+        .with_conn(|c, _| Ok(account::get(c, &id)))
         .map_err(tresor_err)?
-        .map_err(kern)
+        .map_err(kern)?;
+    let ch = account::changes(&old, &new);
+    if (ch.imap_target || ch.smtp_target) && password.is_none() {
+        return Err(
+            "Für geänderte Server, Ports oder Benutzernamen ist das Passwort erneut einzugeben."
+                .into(),
+        );
+    }
+    if !state.running.start(&old.id) {
+        return Err(BUSY.into());
+    }
+    let result = async {
+        // Auch ein neues Passwort allein wird vor dem Speichern geprüft.
+        if ch.connection || password.is_some() {
+            let load = |svc| -> CmdResult<Zeroizing<String>> {
+                match &password {
+                    Some(p) => Ok(p.clone()),
+                    None => state
+                        .creds
+                        .load(&CredentialKey::new(&old, svc))
+                        .map_err(kern)?
+                        .ok_or_else(|| kern(mailkern::Error::MissingCredentials)),
+                }
+            };
+            let (imap_pw, smtp_pw) = (load(Service::Imap)?, load(Service::Smtp)?);
+            crate::cancellable(&state, async {
+                let mut s = imap::connect(&new.imap, &new.username, &imap_pw, &state.trust).await?;
+                let _ = s.logout().await;
+                smtp::test_login(&new.smtp, &new.username, &smtp_pw, &state.trust).await
+            })
+            .await?;
+        }
+        // Nur in derselben Tresor-Sitzung übernehmen.
+        let (updated, _) = vault
+            .with_conn(|c, guard| {
+                if guard.session() != session {
+                    return Err(tresor::Error::Locked);
+                }
+                Ok(account::update(c, &old.id, new).map_err(kern))
+            })
+            .map_err(tresor_err)??;
+        credentials::rebind(
+            state.creds.as_ref(),
+            &old,
+            &updated,
+            password.as_deref().map(|p| p.as_str()),
+        )
+        .map_err(kern)?;
+        Ok(AccountView::from(updated))
+    }
+    .await;
+    state.running.stop(&old.id);
+    result
 }
 
 #[tauri::command]

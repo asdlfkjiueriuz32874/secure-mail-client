@@ -23,6 +23,8 @@ const COMMANDS: &[&str] = &[
     "discard_outbox",
     "reply_info",
     "check_recipients",
+    "update_account",
+    "account_deletion_summary",
     "lookup_keys",
     "import_found_key",
     "publish_key",

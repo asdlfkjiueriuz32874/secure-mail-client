@@ -27,6 +27,8 @@
     "allow-discard-outbox",
     "allow-reply-info",
     "allow-check-recipients",
+    "allow-update-account",
+    "allow-account-deletion-summary",
     "allow-lookup-keys",
     "allow-import-found-key",
     "allow-publish-key",
