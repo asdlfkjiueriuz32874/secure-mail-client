@@ -281,3 +281,28 @@ export const importKeysFile = (accountId: string | null) => invoke<ImportOutcome
 export const importKeysPending = (passphrase: string) => invoke<ImportOutcome>("import_keys_pending", { passphrase });
 export const cancelKeyImport = () => invoke<void>("cancel_key_import");
 export const deleteKey = (fingerprint: string) => invoke<void>("delete_key", { fingerprint });
+
+export type KeySource = "wkd" | "keyserver";
+
+/** Online gefundener Schlüssel (nur öffentlicher Teil). */
+export interface FoundKey extends KeyInfo {
+  sources: KeySource[];
+  /** Bereits im Tresor. */
+  stored: boolean;
+}
+
+export interface PublishStatus {
+  fingerprint: string;
+  /** Adresse → unpublished | pending | published | revoked */
+  addresses: Record<string, string>;
+}
+
+/** Sucht im WKD der Domain und bei keys.openpgp.org. Nur auf Nutzeraktion. */
+export const lookupKeys = (email: string) => invoke<FoundKey[]>("lookup_keys", { email });
+/** Übernimmt einen Schlüssel aus der letzten Suche. */
+export const importFoundKey = (fingerprint: string) => invoke<ImportOutcome>("import_found_key", { fingerprint });
+/** Veröffentlicht den eigenen öffentlichen Schlüssel eines Kontos bei keys.openpgp.org. */
+export const publishKey = (accountId: string) => invoke<PublishStatus>("publish_key", { accountId });
+export const setKeyDrop = (enabled: boolean) => invoke<void>("set_key_drop", { enabled });
+export const onKeysDropped = (cb: (e: { results: ImportResult[]; errors: string[] }) => void): Promise<UnlistenFn> =>
+  listen<{ results: ImportResult[]; errors: string[] }>("schluessel-abgelegt", (e) => cb(e.payload));

@@ -92,6 +92,14 @@ pub enum Error {
     )]
     ProtectedReply,
 
+    #[error(
+        "Die Schlüsselsuche ist fehlgeschlagen (Server nicht erreichbar oder Antwort ungültig)."
+    )]
+    Lookup,
+
+    #[error("Das Veröffentlichen beim Schlüsselserver ist fehlgeschlagen.")]
+    Publish,
+
     #[error("Verschlüsseln oder Signieren ist fehlgeschlagen.")]
     Encryption,
 

@@ -14,6 +14,14 @@ vi.mock("./api", async (orig) => {
     ...real,
     checkRecipients: vi.fn(async () => antwort),
     sendMessage: vi.fn(async () => 1),
+    lookupKeys: vi.fn(async () => [
+      {
+        fingerprint: "D".repeat(40), userIds: ["Fremd <fremd@example.org>"], emails: ["fremd@example.org"],
+        algorithm: "EdDSA", created: 1, expires: null, status: "valid", canEncrypt: true, canSign: true,
+        problems: [], sources: ["keyserver"], stored: false,
+      },
+    ]),
+    importFoundKey: vi.fn(async () => ({ needsPassphrase: false, cancelled: false, results: [] })),
   };
 });
 
@@ -139,5 +147,28 @@ describe("Compose", () => {
     expect((screen.getByTestId("verschluesseln") as HTMLInputElement).disabled).toBe(true);
     await waitFor(() => expect(senden().disabled).toBe(false));
     expect(screen.getByTestId("unverschluesselt")).toBeTruthy();
+  });
+
+  it("fehlenden Schlüssel online suchen und übernehmen, danach neu prüfen", async () => {
+    antwort = {
+      canEncrypt: true,
+      canSign: true,
+      recipients: [{ email: "fremd@example.org", fingerprint: null, problem: "missing" }],
+    };
+    oeffnen({ ...emptyDraft(), to: "fremd@example.org" });
+    const knopf = await screen.findByTestId("online-suchen");
+    expect(api.lookupKeys).not.toHaveBeenCalled();
+    await fireEvent.click(knopf);
+    await waitFor(() => expect(api.lookupKeys).toHaveBeenCalledWith("fremd@example.org"));
+    const vorher = vi.mocked(api.checkRecipients).mock.calls.length;
+    antwort = {
+      canEncrypt: true,
+      canSign: true,
+      recipients: [{ email: "fremd@example.org", fingerprint: "D".repeat(40), problem: null }],
+    };
+    await fireEvent.click(await screen.findByText("Übernehmen"));
+    await waitFor(() => expect(api.importFoundKey).toHaveBeenCalledWith("D".repeat(40)));
+    await waitFor(() => expect(vi.mocked(api.checkRecipients).mock.calls.length).toBeGreaterThan(vorher));
+    await waitFor(() => expect(senden().textContent).toContain("Verschlüsselt senden"));
   });
 });
