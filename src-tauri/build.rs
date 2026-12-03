@@ -23,6 +23,7 @@ const COMMANDS: &[&str] = &[
     "discard_outbox",
     "reply_info",
     "check_recipients",
+    "delete_messages",
     "list_drafts",
     "open_draft",
     "save_draft",
