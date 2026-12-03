@@ -73,6 +73,9 @@ jobs:
       - name: Oberfläche prüfen (svelte-check)
         run: npm run check
 
+      - name: Oberfläche testen (Vitest)
+        run: npm test
+
       - name: Rust-Formatierung prüfen
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
