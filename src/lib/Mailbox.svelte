@@ -5,12 +5,16 @@
   import MessageView from "./MessageView.svelte";
   import Compose from "./Compose.svelte";
   import Outbox from "./Outbox.svelte";
-  import { emptyDraft, replyDraft, type ComposeDraft } from "./format";
+  import Drafts from "./Drafts.svelte";
+  import { emptyDraft, fromStoredDraft, replyDraft, type ComposeDraft } from "./format";
 
   type Draft = ComposeDraft;
-  // Rechter Bereich: Lesen, Schreiben oder Postausgang.
+  // Rechter Bereich: Lesen, Schreiben, Entwürfe oder Postausgang.
   let pane = $state<
-    { kind: "read" } | { kind: "compose"; accountId: string; draft: Draft } | { kind: "outbox"; accountId: string }
+    | { kind: "read" }
+    | { kind: "compose"; accountId: string; draft: Draft }
+    | { kind: "outbox"; accountId: string }
+    | { kind: "drafts"; accountId: string }
   >({ kind: "read" });
 
   function compose(accountId: string) {
@@ -141,6 +145,12 @@
           <button
             type="button"
             class="folder"
+            class:active={pane.kind === "drafts" && pane.accountId === a.id}
+            onclick={() => (pane = { kind: "drafts", accountId: a.id })}>Entwürfe (lokal)</button
+          >
+          <button
+            type="button"
+            class="folder"
             class:active={pane.kind === "outbox" && pane.accountId === a.id}
             onclick={() => (pane = { kind: "outbox", accountId: a.id })}>Postausgang</button
           >
@@ -195,6 +205,13 @@
           initial={pane.draft}
           onDone={() => (pane = { kind: "outbox", accountId: (pane as { accountId: string }).accountId })}
           onCancel={() => (pane = { kind: "read" })}
+        />
+      {/key}
+    {:else if pane.kind === "drafts"}
+      {#key pane.accountId}
+        <Drafts
+          accountId={pane.accountId}
+          onOpen={(d) => (pane = { kind: "compose", accountId: (pane as { accountId: string }).accountId, draft: fromStoredDraft(d) })}
         />
       {/key}
     {:else if pane.kind === "outbox"}

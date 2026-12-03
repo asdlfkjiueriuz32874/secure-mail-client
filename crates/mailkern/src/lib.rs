@@ -5,6 +5,7 @@
 
 pub mod account;
 pub mod credentials;
+pub mod drafts;
 mod error;
 pub mod export;
 pub mod imap;
