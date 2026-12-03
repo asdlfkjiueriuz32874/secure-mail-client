@@ -126,6 +126,117 @@ pub fn view(raw: &[u8]) -> Result<View> {
     })
 }
 
+/// Ein Anhang zum Speichern: bereinigter Name, Typ, Inhalt.
+pub struct Attachment {
+    pub name: String,
+    pub mime: String,
+    pub data: zeroize::Zeroizing<Vec<u8>>,
+}
+
+/// Holt Anhang Nummer `index` (wie in [`View::attachments`]).
+pub fn attachment(raw: &[u8], index: usize) -> Result<Attachment> {
+    let m = parse(raw)?;
+    let p = m.attachments().nth(index).ok_or(Error::NotFound)?;
+    Ok(Attachment {
+        name: clean_filename(p.attachment_name().unwrap_or("")),
+        mime: p
+            .content_type()
+            .map(|ct| match ct.subtype() {
+                Some(sub) => format!("{}/{}", ct.ctype(), sub),
+                None => ct.ctype().to_owned(),
+            })
+            .map(|s| clean_header(&s).to_ascii_lowercase())
+            .unwrap_or_else(|| "application/octet-stream".into()),
+        data: zeroize::Zeroizing::new(p.contents().to_vec()),
+    })
+}
+
+/// Angaben für eine Antwort. Adressen nur als reine E-Mail-Adressen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyInfo {
+    /// Antwortadresse (Reply-To, sonst From).
+    pub reply_to: Vec<String>,
+    /// Weitere Empfänger für „Allen antworten“ (To und Cc).
+    pub others: Vec<String>,
+    pub subject: String,
+    pub message_id: Option<String>,
+    pub references: Vec<String>,
+    /// Zitierter Text mit „> “.
+    pub quote: String,
+    pub from: String,
+    pub date: Option<i64>,
+}
+
+fn emails(a: Option<&Address<'_>>) -> Vec<String> {
+    a.map(|a| {
+        a.iter()
+            .take(100)
+            .filter_map(|x| x.address())
+            .map(clean_header)
+            .filter(|e| e.contains('@'))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn msg_id(s: &str) -> Option<String> {
+    let s = clean_header(s);
+    if s.is_empty() || s.len() > 900 || !s.is_ascii() || s.contains(' ') {
+        return None;
+    }
+    Some(if s.starts_with('<') {
+        s
+    } else {
+        format!("<{s}>")
+    })
+}
+
+pub fn reply_info(raw: &[u8]) -> Result<ReplyInfo> {
+    let m = parse(raw)?;
+    let mut reply_to = emails(m.reply_to());
+    if reply_to.is_empty() {
+        reply_to = emails(m.from());
+    }
+    let mut others = emails(m.to());
+    others.extend(emails(m.cc()));
+    let subject = clean_header(m.subject().unwrap_or(""));
+    let subject =
+        if subject.to_lowercase().starts_with("re:") || subject.to_lowercase().starts_with("aw:") {
+            subject
+        } else {
+            format!("Re: {subject}")
+        };
+    let message_id = m.message_id().and_then(msg_id);
+    let mut references: Vec<String> = m
+        .references()
+        .as_text_list()
+        .map(|l| l.iter().filter_map(|r| msg_id(r)).collect())
+        .or_else(|| m.references().as_text().and_then(msg_id).map(|r| vec![r]))
+        .unwrap_or_default();
+    if let Some(id) = &message_id {
+        references.push(id.clone());
+    }
+    references.truncate(50);
+    let body = m.body_text(0).map(|c| c.into_owned()).unwrap_or_default();
+    let (text, _) = clean_body(&body);
+    let quote: String = text
+        .lines()
+        .take(2000)
+        .map(|l| format!("> {l}\n"))
+        .collect();
+    Ok(ReplyInfo {
+        reply_to,
+        others,
+        subject,
+        message_id,
+        references,
+        quote,
+        from: addresses(m.from()),
+        date: m.date().map(|d| d.to_timestamp()),
+    })
+}
+
 fn addresses(a: Option<&Address<'_>>) -> String {
     let Some(a) = a else { return String::new() };
     let list: Vec<String> = a
@@ -258,6 +369,33 @@ mod tests {
         assert_eq!(clean_filename(""), "Anhang");
         assert_eq!(clean_filename("..."), "Anhang");
         assert_eq!(clean_filename("C:\\Windows\\x.dll"), "C__Windows_x.dll");
+    }
+
+    #[test]
+    fn anhang_holen() {
+        let raw = b"From: a@example.org\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"g\"\r\n\r\n--g\r\nContent-Type: text/plain\r\n\r\nText\r\n--g\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"../../x.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nSGFsbG8=\r\n--g--\r\n";
+        let a = attachment(raw, 0).unwrap();
+        assert_eq!(a.name, "_.._x.pdf");
+        assert_eq!(&a.data[..], b"Hallo");
+        assert!(matches!(attachment(raw, 1), Err(Error::NotFound)));
+    }
+
+    #[test]
+    fn antwortangaben() {
+        let raw = b"From: Alice <alice@example.org>\r\nReply-To: liste@example.org\r\nTo: bob@example.org, carol@example.org\r\nCc: dave@example.org\r\nSubject: Frage\r\nMessage-ID: <2@example.org>\r\nReferences: <1@example.org>\r\n\r\nZeile 1\r\nZeile 2\r\n";
+        let r = reply_info(raw).unwrap();
+        assert_eq!(r.reply_to, vec!["liste@example.org"]);
+        assert_eq!(
+            r.others,
+            vec!["bob@example.org", "carol@example.org", "dave@example.org"]
+        );
+        assert_eq!(r.subject, "Re: Frage");
+        assert_eq!(r.message_id.as_deref(), Some("<2@example.org>"));
+        assert_eq!(r.references, vec!["<1@example.org>", "<2@example.org>"]);
+        assert_eq!(r.quote, "> Zeile 1\n> Zeile 2\n");
+        let r2 = reply_info(b"From: a@example.org\r\nSubject: Re: x\r\n\r\ny").unwrap();
+        assert_eq!(r2.subject, "Re: x");
+        assert_eq!(r2.reply_to, vec!["a@example.org"]);
     }
 
     #[test]

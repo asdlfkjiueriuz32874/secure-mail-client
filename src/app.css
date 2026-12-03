@@ -12,7 +12,8 @@
     color: #e6e8eb;
     background: #17191c;
   }
-  section {
+  section,
+  .topbar {
     background: #212429 !important;
     border-color: #33373d !important;
   }
@@ -27,10 +28,53 @@ body {
   margin: 0;
 }
 
-main {
+html,
+body,
+#app {
+  height: 100%;
+}
+
+main.center {
   max-width: 560px;
   margin: 0 auto;
   padding: 2rem 1.25rem;
+}
+
+.app {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: 100%;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid #dde1e6;
+  background: #fff;
+}
+
+.topbar nav {
+  display: flex;
+  gap: 0.25rem;
+  flex: 1;
+}
+
+button.tab {
+  background: transparent;
+  color: inherit;
+  padding: 0.35rem 0.75rem;
+}
+
+button.tab.active {
+  background: #dbe7f7;
+  color: #1f5fbf;
+}
+
+main.content {
+  min-height: 0;
+  overflow: auto;
 }
 
 h1 {

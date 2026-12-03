@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reply-info"
+description = "Enables the reply_info command without any pre-configured scope."
+commands.allow = ["reply_info"]
+
+[[permission]]
+identifier = "deny-reply-info"
+description = "Denies the reply_info command without any pre-configured scope."
+commands.deny = ["reply_info"]
