@@ -252,8 +252,8 @@ pub fn insert_messages(
         n += tx.execute(
             "INSERT OR IGNORE INTO messages
                  (account_id, folder_id, uid, flags, size, internal_date, date, subject,
-                  from_addr, to_addrs, message_id, has_attachments, raw, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                  from_addr, to_addrs, message_id, has_attachments, raw, state, preview, encrypted)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 account,
                 folder,
@@ -268,7 +268,9 @@ pub fn insert_messages(
                 summary.message_id,
                 summary.has_attachments,
                 m.raw,
-                state
+                state,
+                summary.preview,
+                summary.encrypted
             ],
         )?;
     }
@@ -308,6 +310,27 @@ pub fn set_uidnext(
     Ok(())
 }
 
+// ----------------------------------------------------------- Einstellungen
+
+/// Einstellung aus dem Tresor (Schlüssel/Wert). Für Oberflächenzustand, der
+/// zu den Maildaten gehört (z. B. zuletzt gewählte Nachricht).
+pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
 // ----------------------------------------------------------- Lesezugriffe
 
 #[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
@@ -315,6 +338,8 @@ pub fn set_uidnext(
 pub struct FolderView {
     pub id: i64,
     pub name: String,
+    /// Hierarchie-Trenner des Servers (z. B. "/" oder "."), für Unterordner.
+    pub delimiter: Option<String>,
     pub display_name: String,
     pub special_use: Option<String>,
     pub selectable: bool,
@@ -324,7 +349,7 @@ pub struct FolderView {
 
 pub fn list_folders(conn: &Connection, account: &str) -> Result<Vec<FolderView>> {
     let mut st = conn.prepare(
-        "SELECT f.id, f.name, f.special_use, f.selectable,
+        "SELECT f.id, f.name, f.special_use, f.selectable, f.delimiter,
                 (SELECT count(*) FROM messages m WHERE m.folder_id = f.id AND m.account_id = f.account_id),
                 (SELECT count(*) FROM messages m WHERE m.folder_id = f.id AND m.account_id = f.account_id
                                                    AND instr(m.flags, '\\Seen') = 0)
@@ -340,8 +365,9 @@ pub fn list_folders(conn: &Connection, account: &str) -> Result<Vec<FolderView>>
             name,
             special_use: r.get(2)?,
             selectable: r.get(3)?,
-            total: r.get(4)?,
-            unread: r.get(5)?,
+            delimiter: r.get(4)?,
+            total: r.get(5)?,
+            unread: r.get(6)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -360,6 +386,37 @@ pub struct MessageRow {
     pub has_attachments: bool,
     pub size: i64,
     pub state: String,
+    /// Einzeilige Vorschau; leer bei verschlüsselten Nachrichten.
+    pub preview: String,
+    pub encrypted: bool,
+}
+
+/// Höchstzahl an Vorschauen, die je Listenabruf nachberechnet werden.
+const PREVIEW_BACKFILL: u32 = 200;
+
+/// Berechnet fehlende Vorschauen (ältere Nachrichten) für einen Ordner.
+fn backfill_previews(conn: &Connection, account: &str, folder: i64) -> Result<()> {
+    let pending: Vec<(i64, Vec<u8>)> = {
+        let mut st = conn.prepare(
+            "SELECT id, raw FROM messages WHERE folder_id = ?1 AND account_id = ?2
+             AND preview IS NULL AND raw IS NOT NULL LIMIT ?3",
+        )?;
+        st.query_map(params![folder, account, PREVIEW_BACKFILL], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    for (id, raw) in pending {
+        let raw = zeroize::Zeroizing::new(raw);
+        let (preview, encrypted) = crate::mime::summarize(&raw)
+            .map(|s| (s.preview, s.encrypted))
+            .unwrap_or_default();
+        conn.execute(
+            "UPDATE messages SET preview = ?3, encrypted = ?4 WHERE id = ?1 AND account_id = ?2",
+            params![id, account, preview, encrypted],
+        )?;
+    }
+    Ok(())
 }
 
 pub const MAX_PAGE: u32 = 500;
@@ -380,8 +437,10 @@ pub fn list_messages(
         )
         .optional()?;
     exists.ok_or(Error::NotFound)?;
+    backfill_previews(conn, account, folder)?;
     let mut st = conn.prepare(
-        "SELECT id, subject, from_addr, date, flags, has_attachments, size, state
+        "SELECT id, subject, from_addr, date, flags, has_attachments, size, state,
+                coalesce(preview, ''), encrypted
          FROM messages WHERE folder_id = ?1 AND account_id = ?2
          ORDER BY date DESC, uid DESC LIMIT ?3 OFFSET ?4",
     )?;
@@ -398,6 +457,8 @@ pub fn list_messages(
             has_attachments: r.get(5)?,
             size: r.get(6)?,
             state: r.get(7)?,
+            preview: r.get(8)?,
+            encrypted: r.get(9)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

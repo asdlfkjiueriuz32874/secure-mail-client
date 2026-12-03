@@ -11,7 +11,8 @@ Ein Desktop-Client für macOS, Windows und Linux für E-Mail (IMAP/SMTP), Kalend
 - **Automatische Sperre** nach 15 Minuten Inaktivität (einstellbar) und beim Sperren des Systems. Der Schlüssel wird dabei aus dem Speicher gelöscht.
 - **Nur verschlüsselte Verbindungen** (TLS, STARTTLS vor der Anmeldung). Ungültige Zertifikate brechen ab.
 - **OpenPGP** für Nachrichten.
-- **Mail-Anzeige** standardmäßig als reiner Text; HTML nur auf Wunsch in einer isolierten Ansicht.
+- **Mail-Anzeige** als reiner Text; die HTML-Fassung steht vorerst nur als Anhang bereit.
+- **Oberfläche** in drei Spalten (Ordner, Liste, Lesebereich) mit hellem und dunklem Erscheinungsbild; Vorgaben in `AGENTS.md` Abschnitt 12.
 
 ## Technik
 

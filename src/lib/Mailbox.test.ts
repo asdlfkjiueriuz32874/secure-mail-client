@@ -29,13 +29,22 @@ vi.mock("./api", async (orig) => {
     })),
     deleteMessages: vi.fn(async () => ({ kind: "movedToTrash", count: 1 })),
     onSync: vi.fn(async () => () => {}),
+    uiPreferencesSet: vi.fn(async (p: unknown) => p),
+    uiSelectionGet: vi.fn(async () => null),
+    uiSelectionSet: vi.fn(async () => {}),
   };
 });
 
 import * as api from "./api";
 import Mailbox from "./Mailbox.svelte";
+import { prefs } from "./prefs.svelte";
 
-beforeEach(() => vi.mocked(api.deleteMessages).mockClear());
+beforeEach(() => {
+  vi.mocked(api.deleteMessages).mockClear();
+  vi.mocked(api.uiPreferencesSet).mockClear();
+  vi.mocked(api.readMessage).mockClear();
+  prefs.readerCollapsed = false;
+});
 afterEach(cleanup);
 
 async function nachrichtOeffnen() {
@@ -63,5 +72,37 @@ describe("Mailbox löschen", () => {
     expect(screen.getByTestId("loeschen-hinweis").textContent).toContain("unwiderruflich");
     await fireEvent.click(screen.getByTestId("loeschen"));
     await waitFor(() => expect(api.deleteMessages).toHaveBeenCalledWith("a", 2, [10], true));
+  });
+});
+
+describe("Mailbox Lesebereich", () => {
+  it("einklappen per Knopf und Kürzel; Auswahl bleibt erhalten und wird gespeichert", async () => {
+    render(Mailbox);
+    await nachrichtOeffnen();
+    expect(api.uiSelectionSet).toHaveBeenLastCalledWith({ accountId: "a", folderId: 1, messageId: 10 });
+    const knopf = screen.getByTestId("lesebereich-umschalten");
+    expect(knopf.getAttribute("aria-pressed")).toBe("true");
+    await fireEvent.click(knopf);
+    // Eingeklappt: nur Seitenleiste und Liste, Lesebereich weg, Zustand gespeichert.
+    expect(screen.queryByRole("region", { name: "Lesebereich" })).toBeNull();
+    expect(screen.queryByRole("separator")).toBeNull();
+    expect(api.uiPreferencesSet).toHaveBeenLastCalledWith(expect.objectContaining({ readerCollapsed: true }));
+    const option = screen.getByRole("option", { selected: true });
+    expect(option.textContent).toContain("Hallo");
+    // Kürzel blendet wieder ein, dieselbe Nachricht ist offen.
+    await fireEvent.keyDown(window, { key: "M", ctrlKey: true, shiftKey: true });
+    expect(screen.getByRole("region", { name: "Lesebereich" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Hallo" })).toBeTruthy();
+    expect(screen.getByRole("option", { selected: true }).textContent).toContain("Hallo");
+    expect(api.uiPreferencesSet).toHaveBeenLastCalledWith(expect.objectContaining({ readerCollapsed: false }));
+  });
+
+  it("Ordner-Liste mit Vorschau und Trenngriff mit Wert", async () => {
+    render(Mailbox);
+    await screen.findByText("Hallo");
+    const sep = screen.getByRole("separator", { name: "Breite der Nachrichtenliste" });
+    expect(sep.getAttribute("aria-valuenow")).toBe(String(prefs.listWidth));
+    await fireEvent.keyDown(sep, { key: "ArrowRight" });
+    expect(sep.getAttribute("aria-valuenow")).toBe(String(Math.min(600, prefs.listWidth)));
   });
 });

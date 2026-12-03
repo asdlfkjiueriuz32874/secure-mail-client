@@ -329,74 +329,74 @@
 <style>
   .compose {
     display: grid;
-    gap: 0.6rem;
+    gap: var(--sp-2);
   }
   h2 {
     margin: 0;
   }
   textarea {
     font: inherit;
-    padding: 0.5rem 0.6rem;
-    border: 1px solid #c4cad1;
-    border-radius: 6px;
+    padding: var(--sp-2) var(--sp-2);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-s);
     resize: vertical;
   }
   button.link {
     all: unset;
-    color: #1f5fbf;
+    color: var(--link);
     cursor: pointer;
-    font-size: 0.9rem;
+    font-size: var(--fs-s);
     justify-self: start;
   }
   .protection {
     display: grid;
-    gap: 0.3rem;
+    gap: var(--sp-1);
   }
   label.check {
     display: flex;
-    gap: 0.4rem;
+    gap: var(--sp-1);
     align-items: center;
   }
   .keys {
     list-style: none;
     margin: 0;
     padding: 0;
-    font-size: 0.9rem;
+    font-size: var(--fs-s);
   }
   .keys li {
     display: flex;
     justify-content: space-between;
-    gap: 1rem;
-    padding: 0.15rem 0;
+    gap: var(--sp-4);
+    padding: var(--sp-1) 0;
   }
   .keys li.bad strong {
-    color: #a3231b;
+    color: var(--danger);
   }
   .found {
     display: grid;
-    gap: 0.2rem;
-    font-size: 0.9rem;
-    padding: 0.3rem 0.5rem;
-    border-left: 3px solid #c4cad1;
+    gap: var(--sp-1);
+    font-size: var(--fs-s);
+    padding: var(--sp-1) var(--sp-2);
+    border-left: 3px solid var(--line-strong);
   }
   .small {
-    padding: 0.15rem 0.5rem;
-    font-size: 0.8rem;
+    padding: var(--sp-1) var(--sp-2);
+    font-size: var(--fs-xs);
   }
   .saved {
     align-self: center;
-    font-size: 0.85rem;
-    color: #4a5560;
+    font-size: var(--fs-s);
+    color: var(--text-2);
   }
   .warning {
     margin: 0;
-    padding: 0.4rem 0.6rem;
-    border-left: 3px solid #b26a00;
-    background: #fff6e5;
-    color: #5a3a00;
+    padding: var(--sp-1) var(--sp-2);
+    border-left: 3px solid var(--warn);
+    background: var(--warn-bg);
+    color: var(--text);
   }
   .fpr {
     font-family: ui-monospace, monospace;
-    color: #4a5560;
+    color: var(--text-2);
   }
 </style>

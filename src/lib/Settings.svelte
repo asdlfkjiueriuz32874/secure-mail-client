@@ -1,14 +1,29 @@
 <script lang="ts">
+  // Einstellungen als Dialog mit Reitern: Konten, Schlüssel, Sicherheit, Darstellung.
+  import { onMount } from "svelte";
   import * as api from "./api";
   import Accounts from "./Accounts.svelte";
   import Keys from "./Keys.svelte";
+  import Icon from "./Icon.svelte";
+  import { prefs } from "./prefs.svelte";
+  import { THEME_PREFS, type ThemePref } from "./theme";
 
-  let props: { autoLockMinutes: number } = $props();
+  let props: { autoLockMinutes: number; onclose?: () => void; initialTab?: Tab } = $props();
+
+  type Tab = "konten" | "schluessel" | "sicherheit" | "darstellung";
+  const TABS: { id: Tab; label: string; icon: string }[] = [
+    { id: "konten", label: "Konten", icon: "user" },
+    { id: "schluessel", label: "Schlüssel", icon: "key" },
+    { id: "sicherheit", label: "Sicherheit", icon: "lock" },
+    { id: "darstellung", label: "Darstellung", icon: "eye" },
+  ];
+  let tab = $state<Tab>("konten");
 
   // Startwert aus dem Status; danach bearbeitet das Formular eine eigene Kopie.
   let autoLockMinutes = $state(0);
   $effect.pre(() => {
     autoLockMinutes = props.autoLockMinutes;
+    if (props.initialTab) tab = props.initialTab;
   });
   let oldPassword = $state("");
   let newPassword = $state("");
@@ -31,48 +46,314 @@
       oldPassword = newPassword = newConfirm = "";
     }
   }
+
+  const themeLabel: Record<ThemePref, string> = { system: "System", light: "Hell", dark: "Dunkel" };
+
+  let dialog = $state<HTMLDivElement | null>(null);
+  function keydown(e: KeyboardEvent) {
+    if (e.key === "Escape" && props.onclose) {
+      e.preventDefault();
+      props.onclose();
+    }
+  }
+  onMount(() => {
+    dialog?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+  });
+
+  function tabKey(e: KeyboardEvent) {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    const i = TABS.findIndex((t) => t.id === tab);
+    const next = TABS[(i + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length]!;
+    tab = next.id;
+    dialog?.querySelector<HTMLElement>(`#tab-${next.id}`)?.focus();
+  }
 </script>
 
-<div class="settings">
-  <Accounts />
+<div class="overlay" role="presentation" onkeydown={keydown}>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" bind:this={dialog}>
+    <h1 id="settings-title" class="sr-only">Einstellungen</h1>
+    <div class="tabs" role="tablist" aria-label="Einstellungen" tabindex="-1" onkeydown={tabKey}>
+      {#each TABS as t (t.id)}
+        <button
+          type="button"
+          role="tab"
+          id={`tab-${t.id}`}
+          aria-selected={tab === t.id}
+          aria-controls={`panel-${t.id}`}
+          tabindex={tab === t.id ? 0 : -1}
+          class="tab"
+          onclick={() => (tab = t.id)}
+        >
+          <Icon name={t.icon} size="l" />
+          <span>{t.label}</span>
+        </button>
+      {/each}
+      {#if props.onclose}
+        <button type="button" class="iconbtn close" aria-label="Einstellungen schließen" title="Schließen (Esc)" onclick={props.onclose}>
+          <Icon name="close" />
+        </button>
+      {/if}
+    </div>
 
-  <Keys />
+    <div class="panel" role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
+      {#if tab === "konten"}
+        <Accounts />
+      {:else if tab === "schluessel"}
+        <Keys />
+      {:else if tab === "sicherheit"}
+        <div class="cards">
+          <section class="card">
+            <h2>Automatische Sperre</h2>
+            <p class="hint">Der Tresor wird außerdem gesperrt, sobald das System gesperrt wird oder in den Ruhezustand geht.</p>
+            <form onsubmit={(e) => { e.preventDefault(); run(() => api.setAutoLockMinutes(autoLockMinutes), "Sperrzeit gespeichert."); }}>
+              <label>Sperren nach Inaktivität (Minuten)
+                <input type="number" min="1" max="1440" step="1" bind:value={autoLockMinutes} required />
+              </label>
+              <button type="submit" disabled={busy}>Speichern</button>
+            </form>
+          </section>
 
-  <section>
-    <h2>Automatische Sperre</h2>
-    <form onsubmit={(e) => { e.preventDefault(); run(() => api.setAutoLockMinutes(autoLockMinutes), "Sperrzeit gespeichert."); }}>
-      <label>Sperren nach Inaktivität (Minuten)
-        <input type="number" min="1" max="1440" step="1" bind:value={autoLockMinutes} required />
-      </label>
-      <p class="hint">Der Tresor wird außerdem gesperrt, sobald das System gesperrt wird oder in den Ruhezustand geht.</p>
-      <button type="submit" disabled={busy}>Speichern</button>
-    </form>
-  </section>
-
-  <section>
-    <h2>Master-Passwort ändern</h2>
-    <form onsubmit={(e) => { e.preventDefault(); run(() => api.changePassword(oldPassword, newPassword, newConfirm), "Passwort geändert."); }}>
-      <label>Aktuelles Passwort
-        <input type="password" autocomplete="current-password" bind:value={oldPassword} required />
-      </label>
-      <label>Neues Passwort
-        <input type="password" autocomplete="new-password" bind:value={newPassword} required minlength={api.MIN_PASSWORD_CHARS} />
-      </label>
-      <label>Neues Passwort wiederholen
-        <input type="password" autocomplete="new-password" bind:value={newConfirm} required />
-      </label>
-      <button type="submit" disabled={busy}>Passwort ändern</button>
-    </form>
-  </section>
-
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if info}<p class="info" role="status">{info}</p>{/if}
+          <section class="card">
+            <h2>Master-Passwort ändern</h2>
+            <p class="hint">Schützt den Tresor mit allen Nachrichten, Entwürfen und privaten Schlüsseln. Es lässt sich nicht wiederherstellen.</p>
+            <form onsubmit={(e) => { e.preventDefault(); run(() => api.changePassword(oldPassword, newPassword, newConfirm), "Passwort geändert."); }}>
+              <label>Aktuelles Passwort
+                <input type="password" autocomplete="current-password" bind:value={oldPassword} required />
+              </label>
+              <label>Neues Passwort
+                <input type="password" autocomplete="new-password" bind:value={newPassword} required minlength={api.MIN_PASSWORD_CHARS} />
+              </label>
+              <label>Neues Passwort wiederholen
+                <input type="password" autocomplete="new-password" bind:value={newConfirm} required />
+              </label>
+              <button type="submit" disabled={busy}>Passwort ändern</button>
+            </form>
+          </section>
+          {#if error}<p class="error" role="alert">{error}</p>{/if}
+          {#if info}<p class="info" role="status">{info}</p>{/if}
+        </div>
+      {:else}
+        <div class="cards">
+          <section>
+            <h2 id="theme-title">Erscheinungsbild</h2>
+            <p class="hint">„System“ folgt der Einstellung des Betriebssystems und wechselt sofort mit. Hell und Dunkel gelten unabhängig davon.</p>
+            <div class="themes" role="radiogroup" aria-labelledby="theme-title">
+              {#each THEME_PREFS as t (t)}
+                <label class="theme" class:sel={prefs.theme === t}>
+                  <input type="radio" name="theme" value={t} checked={prefs.theme === t} onchange={() => prefs.setTheme(t)} data-testid={`theme-${t}`} />
+                  <span class="preview p-{t}" aria-hidden="true"><span class="a"></span><span class="b"></span></span>
+                  <span class="name">{themeLabel[t]}{#if t === "system"}<small>Standard</small>{/if}</span>
+                </label>
+              {/each}
+            </div>
+          </section>
+          <section>
+            <h2>Tastenkürzel</h2>
+            <dl class="keys">
+              <dt><kbd>Strg/⌘</kbd> <kbd>⇧</kbd> <kbd>M</kbd></dt>
+              <dd>Lesebereich ein- oder ausblenden</dd>
+              <dt><kbd>←</kbd> <kbd>→</kbd></dt>
+              <dd>Breite der Nachrichtenliste am fokussierten Trenngriff ändern (mit Umschalt in größeren Schritten)</dd>
+              <dt><kbd>Doppelklick</kbd></dt>
+              <dd>auf den Trenngriff: Standardbreite</dd>
+              <dt><kbd>↑</kbd> <kbd>↓</kbd></dt>
+              <dd>Vorherige oder nächste Nachricht</dd>
+            </dl>
+          </section>
+        </div>
+      {/if}
+    </div>
+  </div>
 </div>
 
 <style>
-  .settings {
-    max-width: 620px;
-    margin: 0 auto;
-    padding: 1.25rem;
+  .overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    background: var(--bg-overlay);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 56px var(--sp-4) var(--sp-4);
+  }
+  .dialog {
+    width: min(860px, 100%);
+    max-height: calc(100vh - 80px);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-content);
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow-dialog);
+    overflow: hidden;
+  }
+  .tabs {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    gap: var(--sp-1);
+    padding: var(--sp-3);
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-toolbar);
+  }
+  .tab {
+    all: unset;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    width: 88px;
+    padding: 6px 0;
+    border-radius: var(--radius-s);
+    color: var(--text-2);
+    font-size: var(--fs-xs);
+    cursor: pointer;
+  }
+  .tab:hover {
+    background: var(--bg-hover);
+  }
+  .tab[aria-selected="true"] {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .tab:focus-visible {
+    outline: 2px solid var(--focus);
+  }
+  .close {
+    position: absolute;
+    right: var(--sp-3);
+    top: var(--sp-3);
+  }
+  .panel {
+    overflow-y: auto;
+    min-height: 0;
+  }
+  .cards {
+    padding: var(--sp-5) var(--sp-6) var(--sp-6);
+    display: grid;
+    gap: var(--sp-4);
+  }
+  .card {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-l);
+    padding: var(--sp-4);
+  }
+  .card h2 {
+    margin: 0;
+  }
+  .card form {
+    margin-top: var(--sp-3);
+    max-width: 420px;
+  }
+  .themes {
+    display: flex;
+    gap: var(--sp-4);
+    flex-wrap: wrap;
+    margin-top: var(--sp-3);
+  }
+  .theme {
+    width: 160px;
+    display: grid;
+    gap: var(--sp-2);
+    justify-items: center;
+    color: var(--text);
+    font-size: var(--fs-base);
+    cursor: pointer;
+  }
+  .theme input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .preview {
+    width: 160px;
+    height: 96px;
+    border-radius: var(--radius-m);
+    border: 1px solid var(--line);
+    overflow: hidden;
+    display: grid;
+    grid-template-columns: 30% 70%;
+  }
+  .theme.sel .preview {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .theme:focus-within .preview {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .p-light .a {
+    background: #f2f2f7;
+  }
+  .p-light .b {
+    background: #ffffff;
+  }
+  .p-dark .a {
+    background: #1e1e20;
+  }
+  .p-dark .b {
+    background: #28282a;
+  }
+  .p-system .a {
+    background: linear-gradient(135deg, #f2f2f7 50%, #1e1e20 50%);
+  }
+  .p-system .b {
+    background: linear-gradient(135deg, #ffffff 50%, #28282a 50%);
+  }
+  .preview .b {
+    position: relative;
+  }
+  .preview .b::before {
+    content: "";
+    position: absolute;
+    left: 10px;
+    right: 14px;
+    top: 14px;
+    height: 7px;
+    border-radius: 4px;
+    background: #0a84ff;
+  }
+  .preview .b::after {
+    content: "";
+    position: absolute;
+    left: 10px;
+    right: 30px;
+    top: 30px;
+    height: 5px;
+    border-radius: 3px;
+    background: #8e8e93;
+    opacity: 0.55;
+    box-shadow: 0 12px 0 #8e8e93, 0 24px 0 #8e8e93;
+  }
+  .name {
+    display: grid;
+    justify-items: center;
+    font-weight: 500;
+  }
+  .name small {
+    font-weight: 400;
+    color: var(--text-2);
+    font-size: var(--fs-xs);
+  }
+  .keys {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: var(--sp-2) var(--sp-4);
+    margin: var(--sp-2) 0 0;
+    font-size: var(--fs-s);
+  }
+  .keys dd {
+    margin: 0;
+    color: var(--text-2);
+  }
+  kbd {
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    padding: 1px 6px;
+    border: 1px solid var(--line-strong);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    background: var(--bg-content);
   }
 </style>

@@ -76,23 +76,23 @@
     padding: 0;
     margin: 0;
     display: grid;
-    gap: 0.6rem;
+    gap: var(--sp-2);
   }
   .outbox li {
-    border: 1px solid #dde1e6;
-    border-radius: 6px;
-    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-s);
+    padding: var(--sp-2) var(--sp-3);
     display: grid;
-    gap: 0.3rem;
+    gap: var(--sp-1);
   }
   .outbox li.warn {
-    border-color: #e0a19c;
-    background: #fdf4f3;
+    border-color: var(--danger);
+    background: var(--danger-bg);
   }
   .head {
     display: flex;
     justify-content: space-between;
-    gap: 0.5rem;
+    gap: var(--sp-2);
     flex-wrap: wrap;
   }
   .state {

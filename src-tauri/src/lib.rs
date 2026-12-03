@@ -6,6 +6,7 @@ mod drafts;
 mod keys;
 mod mail;
 mod outbox;
+mod ui;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -336,6 +337,10 @@ pub fn run() {
                 found_keys: Default::default(),
                 key_drop: Default::default(),
             });
+            // Erscheinungsbild der Titelleiste schon vor dem Entsperren setzen.
+            if let Ok(cfg) = app.path().app_config_dir() {
+                ui::apply_window_theme(app.handle(), ui::load(&cfg).theme);
+            }
             spawn_lock_watcher(app.handle().clone(), Arc::clone(&state));
             spawn_sync_timer(app.handle().clone(), Arc::clone(&state));
             app.manage(state);
@@ -371,6 +376,10 @@ pub fn run() {
             outbox::discard_outbox,
             outbox::reply_info,
             outbox::check_recipients,
+            ui::ui_preferences_get,
+            ui::ui_preferences_set,
+            ui::ui_selection_get,
+            ui::ui_selection_set,
             accounts::update_account,
             accounts::account_deletion_summary,
             keys::lookup_keys,

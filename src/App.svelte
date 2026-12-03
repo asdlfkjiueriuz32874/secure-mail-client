@@ -3,12 +3,14 @@
   import * as api from "./lib/api";
   import Mailbox from "./lib/Mailbox.svelte";
   import Settings from "./lib/Settings.svelte";
+  import Icon from "./lib/Icon.svelte";
+  import { prefs } from "./lib/prefs.svelte";
+  import { followTheme } from "./lib/theme";
 
   type View = "loading" | "setup" | "locked" | "unlocked";
-  type Page = "mail" | "settings";
 
   let view = $state<View>("loading");
-  let page = $state<Page>("mail");
+  let settingsOpen = $state(false);
   let busy = $state(false);
   let error = $state("");
   let info = $state("");
@@ -41,14 +43,14 @@
   const doSetup = () =>
     run(async () => {
       await api.setup(password, confirm);
-      page = "settings"; // als Nächstes ein Konto anlegen
+      settingsOpen = true; // als Nächstes ein Konto anlegen
       await refresh();
     });
 
   const doUnlock = () =>
     run(async () => {
       await api.unlock(password);
-      page = "mail";
+      settingsOpen = false;
       await refresh();
     });
 
@@ -65,15 +67,22 @@
   }
 
   onMount(() => {
+    // Erscheinungsbild: gespeicherte Wahl laden, „System“ folgt live.
+    const stopTheme = followTheme(() => prefs.theme);
+    void prefs.load();
     const unlisten = api.onLocked((reason) => {
       // Ansichten leeren: Mail- und Einstellungsbereich werden entfernt.
       password = confirm = "";
       view = "locked";
+      settingsOpen = false;
       error = "";
       info = api.lockReasonText[reason];
     });
     refresh().catch((e) => (error = api.errorText(e)));
-    return () => void unlisten.then((f) => f());
+    return () => {
+      stopTheme();
+      void unlisten.then((f) => f());
+    };
   });
 </script>
 
@@ -81,34 +90,23 @@
 
 {#if view === "unlocked"}
   <div class="app">
-    <header class="topbar">
-      <strong>Secure Mailclient</strong>
-      <nav>
-        <button type="button" class="tab" class:active={page === "mail"} onclick={() => (page = "mail")}>Post</button>
-        <button type="button" class="tab" class:active={page === "settings"} onclick={() => (page = "settings")}>
-          Einstellungen
-        </button>
-      </nav>
-      <button type="button" onclick={doLock} disabled={busy}>Sperren</button>
-    </header>
-    <main class="content">
-      {#if page === "mail"}
-        <Mailbox />
-      {:else}
-        <Settings {autoLockMinutes} />
-      {/if}
-    </main>
+    <Mailbox onsettings={() => (settingsOpen = true)} onlock={doLock} />
+    {#if settingsOpen}
+      <Settings {autoLockMinutes} onclose={() => (settingsOpen = false)} />
+    {/if}
   </div>
 {:else}
-  <main class="center">
-    <h1>Secure Mailclient</h1>
+  <div class="gate">
+    <div class="drag" data-tauri-drag-region></div>
+    <main class="card">
+      <div class="logo" aria-hidden="true"><Icon name="lock" size="l" /></div>
+      <h1>Secure Mailclient</h1>
 
-    {#if view === "loading"}
-      <p>Wird geladen …</p>
-    {:else if view === "setup"}
-      <section>
+      {#if view === "loading"}
+        <p class="hint">Wird geladen …</p>
+      {:else if view === "setup"}
         <h2>Tresor einrichten</h2>
-        <p>
+        <p class="hint">
           Lege ein Master-Passwort fest. Es schützt alle lokalen Daten und lässt sich nicht
           wiederherstellen. Mindestens {api.MIN_PASSWORD_CHARS} Zeichen.
         </p>
@@ -121,9 +119,7 @@
           </label>
           <button type="submit" disabled={busy}>{busy ? "Wird eingerichtet …" : "Tresor anlegen"}</button>
         </form>
-      </section>
-    {:else}
-      <section>
+      {:else}
         <h2>Gesperrt</h2>
         <form onsubmit={(e) => { e.preventDefault(); doUnlock(); }}>
           <label>Master-Passwort
@@ -132,10 +128,60 @@
           </label>
           <button type="submit" disabled={busy}>{busy ? "Wird entsperrt …" : "Entsperren"}</button>
         </form>
-      </section>
-    {/if}
+      {/if}
 
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
-    {#if info}<p class="info" role="status">{info}</p>{/if}
-  </main>
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+      {#if info}<p class="info" role="status">{info}</p>{/if}
+    </main>
+  </div>
 {/if}
+
+<style>
+  .app {
+    height: 100%;
+    position: relative;
+  }
+  .gate {
+    height: 100%;
+    display: grid;
+    place-items: center;
+    background: var(--bg-sidebar);
+    position: relative;
+  }
+  .drag {
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: var(--titlebar-h);
+  }
+  .card {
+    width: min(420px, calc(100% - 2 * var(--sp-5)));
+    background: var(--bg-content);
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow-dialog);
+    padding: var(--sp-6) var(--sp-6) var(--sp-5);
+    display: grid;
+    gap: var(--sp-2);
+  }
+  .card h1 {
+    margin: 0;
+  }
+  .card h2 {
+    margin: var(--sp-2) 0 0;
+  }
+  .card form {
+    margin-top: var(--sp-2);
+  }
+  .card form button {
+    justify-self: stretch;
+  }
+  .logo {
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-l);
+    background: var(--accent-soft);
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+</style>

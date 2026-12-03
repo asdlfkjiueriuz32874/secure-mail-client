@@ -14,10 +14,17 @@
     "windows": [
       {
         "title": "Secure Mailclient",
-        "width": 1000,
-        "height": 700,
-        "minWidth": 640,
-        "minHeight": 480
+        "width": 1200,
+        "height": 780,
+        "minWidth": 820,
+        "minHeight": 520,
+        "label": "main",
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 18,
+          "y": 24
+        }
       }
     ],
     "security": {

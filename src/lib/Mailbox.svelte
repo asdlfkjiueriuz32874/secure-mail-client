@@ -1,24 +1,72 @@
 <script lang="ts">
+  // Drei Spalten: Seitenleiste | Nachrichtenliste | Lesebereich.
+  // - Die Liste lässt sich am Zieh-Griff zwischen Min- und Max-Breite ändern.
+  // - Der Lesebereich lässt sich ein- und ausklappen (Knopf oder Strg/⌘+⇧+M);
+  //   die Auswahl bleibt dabei erhalten.
+  // - Breite und Klapp-Zustand speichert der Kern in der App-Konfiguration,
+  //   die zuletzt gewählte Nachricht im Tresor.
   import { onMount } from "svelte";
   import * as api from "./api";
-  import { folderLabel, listDate, listSubject, senderName } from "./format";
+  import { folderLabel } from "./format";
+  import { prefs, LIST_DEFAULT, LIST_MAX, LIST_MIN } from "./prefs.svelte";
   import MessageView from "./MessageView.svelte";
+  import MessageList from "./MessageList.svelte";
+  import Sidebar from "./Sidebar.svelte";
+  import Splitter from "./Splitter.svelte";
   import Compose from "./Compose.svelte";
   import Outbox from "./Outbox.svelte";
   import Drafts from "./Drafts.svelte";
+  import Icon from "./Icon.svelte";
   import { emptyDraft, fromStoredDraft, replyDraft, type ComposeDraft } from "./format";
 
-  type Draft = ComposeDraft;
+  let { onsettings = () => {}, onlock = () => {} }: { onsettings?: () => void; onlock?: () => void } = $props();
+
+  type Place =
+    | { kind: "folder"; accountId: string; folderId: number }
+    | { kind: "drafts"; accountId: string }
+    | { kind: "outbox"; accountId: string };
+
   // Rechter Bereich: Lesen, Schreiben, Entwürfe oder Postausgang.
   let pane = $state<
     | { kind: "read" }
-    | { kind: "compose"; accountId: string; draft: Draft }
+    | { kind: "compose"; accountId: string; draft: ComposeDraft }
     | { kind: "outbox"; accountId: string }
     | { kind: "drafts"; accountId: string }
   >({ kind: "read" });
 
+  let accounts = $state<api.Account[]>([]);
+  let folders = $state<Record<string, api.Folder[]>>({});
+  let selected = $state<{ accountId: string; folderId: number } | null>(null);
+  let messages = $state<api.MessageRow[]>([]);
+  let openId = $state<number | null>(null);
+  let reading = $state<api.ReadResult | null>(null);
+  let syncing = $state<Set<string>>(new Set());
+  let error = $state("");
+  let filter = $state("");
+
+  const current = $derived<Place | null>(
+    pane.kind === "drafts" || pane.kind === "outbox"
+      ? { kind: pane.kind, accountId: pane.accountId }
+      : selected
+        ? { kind: "folder", ...selected }
+        : null,
+  );
+
+  const folder = $derived(selected ? folders[selected.accountId]?.find((f) => f.id === selected!.folderId) : undefined);
+  const account = $derived(selected ? accounts.find((a) => a.id === selected!.accountId) : undefined);
+  const listTitle = $derived(folder ? folderLabel(folder) : "Nachrichten");
+  const listSubtitle = $derived(
+    account ? `${account.name}${folder && folder.unread > 0 ? ` · ${folder.unread} ungelesen` : ""}` : "",
+  );
+
+  // Schreiben, Entwürfe und Postausgang brauchen den Lesebereich.
+  function showPane(p: typeof pane) {
+    pane = p;
+    if (p.kind !== "read" && prefs.readerCollapsed) prefs.setReaderCollapsed(false);
+  }
+
   function compose(accountId: string) {
-    pane = { kind: "compose", accountId, draft: emptyDraft() };
+    showPane({ kind: "compose", accountId, draft: emptyDraft() });
   }
 
   async function reply(all: boolean) {
@@ -29,24 +77,25 @@
     await guard(async () => {
       const info = await api.replyInfo(accountId, messageId);
       const intro = `${info.from || "Absender"} schrieb:`;
-      pane = { kind: "compose", accountId, draft: replyDraft(info, messageId, own, all, intro) };
+      showPane({ kind: "compose", accountId, draft: replyDraft(info, messageId, own, all, intro) });
     });
   }
-
-  let accounts = $state<api.Account[]>([]);
-  let folders = $state<Record<string, api.Folder[]>>({});
-  let selected = $state<{ accountId: string; folderId: number } | null>(null);
-  let messages = $state<api.MessageRow[]>([]);
-  let openId = $state<number | null>(null);
-  let reading = $state<api.ReadResult | null>(null);
-  let syncing = $state<Set<string>>(new Set());
-  let error = $state("");
 
   async function loadAccounts() {
     accounts = await api.listAccounts();
     for (const a of accounts) await loadFolders(a.id);
+    if (selected) return;
+    // Zuletzt gewählte Nachricht aus dem Tresor wiederherstellen.
+    const saved = await api.uiSelectionGet().catch(() => null);
+    if (selected) return; // Nutzer hat inzwischen selbst gewählt
+    if (saved && folders[saved.accountId]?.some((f) => f.id === saved.folderId)) {
+      await selectFolder(saved.accountId, saved.folderId, false);
+      const m = saved.messageId !== null ? messages.find((x) => x.id === saved.messageId) : undefined;
+      if (m) await open(m);
+      return;
+    }
     const first = accounts[0];
-    if (!selected && first) {
+    if (first) {
       const inbox = folders[first.id]?.find((f) => f.specialUse === "inbox");
       if (inbox) await selectFolder(first.id, inbox.id);
     }
@@ -56,17 +105,29 @@
     folders[accountId] = await api.listFolders(accountId);
   }
 
-  async function selectFolder(accountId: string, folderId: number) {
+  function remember() {
+    if (!selected) return;
+    void api.uiSelectionSet({ ...selected, messageId: openId }).catch(() => {});
+  }
+
+  async function selectFolder(accountId: string, folderId: number, save = true) {
     pane = { kind: "read" };
     selected = { accountId, folderId };
     openId = null;
     reading = null;
+    filter = "";
     await loadMessages();
+    if (save) remember();
   }
 
   async function loadMessages() {
     if (!selected) return;
     messages = await api.listMessages(selected.accountId, selected.folderId);
+  }
+
+  function selectPlace(p: Place) {
+    if (p.kind === "folder") void guard(() => selectFolder(p.accountId, p.folderId));
+    else showPane({ kind: p.kind, accountId: p.accountId });
   }
 
   // Löschen: in den Papierkorb ohne Rückfrage (wiederherstellbar); im
@@ -76,8 +137,8 @@
   const permanentHere = $derived.by(() => {
     if (!selected) return false;
     const fs = folders[selected.accountId] ?? [];
-    const current = fs.find((f) => f.id === selected!.folderId);
-    return current?.specialUse === "trash" || !fs.some((f) => f.specialUse === "trash" && f.selectable);
+    const cur = fs.find((f) => f.id === selected!.folderId);
+    return cur?.specialUse === "trash" || !fs.some((f) => f.specialUse === "trash" && f.selectable);
   });
 
   async function removeOpen() {
@@ -95,6 +156,7 @@
       messages = messages.filter((m) => m.id !== id);
       openId = null;
       reading = null;
+      remember();
       await loadFolders(accountId);
     } catch (e) {
       error = api.errorText(e);
@@ -110,11 +172,25 @@
     confirmDelete = false;
     openId = m.id;
     reading = null;
+    remember();
+    if (prefs.readerCollapsed) return; // Auswahl merken, Inhalt erst beim Aufklappen laden
+    await loadOpen();
+  }
+
+  async function loadOpen() {
+    if (!selected || openId === null) return;
+    const id = openId;
     try {
-      reading = await api.readMessage(selected.accountId, m.id);
+      const r = await api.readMessage(selected.accountId, id);
+      if (openId === id) reading = r;
     } catch (e) {
       error = api.errorText(e);
     }
+  }
+
+  function toggleReader() {
+    prefs.toggleReader();
+    if (!prefs.readerCollapsed && openId !== null && !reading) void loadOpen();
   }
 
   async function sync(accountId: string) {
@@ -131,6 +207,14 @@
       await f();
     } catch (e) {
       error = api.errorText(e);
+    }
+  }
+
+  // Tastenkürzel: Strg/⌘ + Umschalt + M blendet den Lesebereich ein/aus.
+  function shortcut(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "m") {
+      e.preventDefault();
+      toggleReader();
     }
   }
 
@@ -157,258 +241,196 @@
   });
 </script>
 
-<div class="mailbox">
-  <nav class="folders" aria-label="Ordner">
-    {#if accounts.length === 0}
-      <p class="hint">Noch kein Konto. Lege unter „Einstellungen“ ein Konto an.</p>
-    {/if}
-    {#each accounts as a (a.id)}
-      <div class="account">
-        <div class="account-head">
-          <strong title={a.email}>{a.name}</strong>
-          <button
-            type="button"
-            class="small secondary"
-            onclick={() => sync(a.id)}
-            disabled={syncing.has(a.id)}
-            title="Jetzt abgleichen"
-          >
-            {syncing.has(a.id) ? "Abgleich …" : "Abgleichen"}
-          </button>
-        </div>
-        <div class="account-tools">
-          <button type="button" class="small" onclick={() => compose(a.id)}>Neue Nachricht</button>
-          <button
-            type="button"
-            class="folder"
-            class:active={pane.kind === "drafts" && pane.accountId === a.id}
-            onclick={() => (pane = { kind: "drafts", accountId: a.id })}>Entwürfe (lokal)</button
-          >
-          <button
-            type="button"
-            class="folder"
-            class:active={pane.kind === "outbox" && pane.accountId === a.id}
-            onclick={() => (pane = { kind: "outbox", accountId: a.id })}>Postausgang</button
-          >
-        </div>
-        <ul>
-          {#each folders[a.id] ?? [] as f (f.id)}
-            <li>
-              <button
-                type="button"
-                class="folder"
-                class:active={selected?.folderId === f.id}
-                disabled={!f.selectable}
-                onclick={() => guard(() => selectFolder(a.id, f.id))}
-              >
-                <span>{folderLabel(f)}</span>
-                {#if f.unread > 0}<span class="badge">{f.unread}</span>{/if}
-              </button>
-            </li>
-          {/each}
-        </ul>
-      </div>
-    {/each}
-  </nav>
+<svelte:window onkeydown={shortcut} />
 
-  <div class="list" role="region" aria-label="Nachrichten">
-    {#if selected && messages.length === 0}
-      <p class="hint pad">Keine Nachrichten in diesem Ordner.</p>
-    {/if}
-    <ul>
-      {#each messages as m (m.id)}
-        <li>
-          <button type="button" class="row" class:unread={!m.seen} class:active={openId === m.id} onclick={() => open(m)}>
-            <span class="from">{senderName(m.from)}</span>
-            <span class="date">{listDate(m.date)}</span>
-            <span class="subj">
-              {#if m.flagged}<span class="flag" title="Markiert">★</span>{/if}
-              {#if m.hasAttachments}<span title="Anhang">📎</span>{/if}
-              {listSubject(m.subject)}
-            </span>
-          </button>
-        </li>
-      {/each}
-    </ul>
-  </div>
+<div class="mailbox" class:collapsed={prefs.readerCollapsed} style:--col-list={`${prefs.listWidth}px`}>
+  <Sidebar
+    {accounts}
+    {folders}
+    {current}
+    {syncing}
+    onselect={selectPlace}
+    onsync={sync}
+    oncompose={compose}
+    {onsettings}
+    {onlock}
+  />
 
-  <div class="reader" role="region" aria-label="Nachricht">
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
-    {#if pane.kind === "compose"}
-      {#key pane}
-        <Compose
-          accountId={pane.accountId}
-          initial={pane.draft}
-          onDone={() => (pane = { kind: "outbox", accountId: (pane as { accountId: string }).accountId })}
-          onCancel={() => (pane = { kind: "read" })}
-        />
-      {/key}
-    {:else if pane.kind === "drafts"}
-      {#key pane.accountId}
-        <Drafts
-          accountId={pane.accountId}
-          onOpen={(d) => (pane = { kind: "compose", accountId: (pane as { accountId: string }).accountId, draft: fromStoredDraft(d) })}
-        />
-      {/key}
-    {:else if pane.kind === "outbox"}
-      {#key pane.accountId}
-        <Outbox accountId={pane.accountId} />
-      {/key}
-    {:else if reading}
-      <div class="msg-tools">
-        <button type="button" class="small secondary" onclick={removeOpen} disabled={deleting} data-testid="loeschen">
-          {#if deleting}
-            Wird gelöscht …
-          {:else if permanentHere}
-            {confirmDelete ? "Endgültig löschen bestätigen" : "Endgültig löschen …"}
-          {:else}
-            In den Papierkorb
-          {/if}
+  <MessageList
+    title={listTitle}
+    subtitle={listSubtitle}
+    {messages}
+    selectedId={openId}
+    readerCollapsed={prefs.readerCollapsed}
+    onopen={(m) => void open(m)}
+    ontogglereader={toggleReader}
+    bind:filter
+  />
+
+  {#if !prefs.readerCollapsed}
+    <Splitter
+      value={prefs.listWidth}
+      min={LIST_MIN}
+      max={LIST_MAX}
+      defaultValue={LIST_DEFAULT}
+      onchange={(w, commit) => prefs.setListWidth(w, commit)}
+    />
+
+    <section class="reader" aria-label="Lesebereich">
+      <div class="toolbar" role="toolbar" aria-label="Nachricht" data-tauri-drag-region>
+        <button type="button" class="iconbtn" aria-label="Antworten" title="Antworten" disabled={!reading || reading.state !== "ok" || pane.kind !== "read"} onclick={() => reply(false)}>
+          <Icon name="reply" />
         </button>
+        <button type="button" class="iconbtn" aria-label="Allen antworten" title="Allen antworten" disabled={!reading || reading.state !== "ok" || pane.kind !== "read"} onclick={() => reply(true)}>
+          <Icon name="replyAll" />
+        </button>
+        <button type="button" class="iconbtn" aria-label="Weiterleiten (folgt)" title="Weiterleiten – folgt in einer späteren Etappe" aria-disabled="true">
+          <Icon name="forward" />
+        </button>
+        <span class="sep" role="separator"></span>
+        <button type="button" class="iconbtn" aria-label="Archivieren (folgt)" title="Archivieren – folgt in einer späteren Etappe" aria-disabled="true">
+          <Icon name="archive" />
+        </button>
+        <button
+          type="button"
+          class="iconbtn"
+          class:danger={confirmDelete}
+          onclick={removeOpen}
+          disabled={deleting || openId === null || !reading || pane.kind !== "read"}
+          title={permanentHere ? "Endgültig löschen" : "In den Papierkorb"}
+          data-testid="loeschen"
+        >
+          <Icon name="trash" />
+          <span class="sr-only">
+            {#if deleting}
+              Wird gelöscht …
+            {:else if permanentHere}
+              {confirmDelete ? "Endgültig löschen bestätigen" : "Endgültig löschen …"}
+            {:else}
+              In den Papierkorb
+            {/if}
+          </span>
+        </button>
+        <button type="button" class="iconbtn" aria-label="Markieren (folgt)" title="Markieren – folgt in einer späteren Etappe" aria-disabled="true">
+          <Icon name="flag" />
+        </button>
+        <span class="grow"></span>
+        <button
+          type="button"
+          class="iconbtn"
+          aria-pressed="true"
+          aria-label="Lesebereich ausblenden"
+          title="Lesebereich ausblenden (Strg/⌘ + Umschalt + M)"
+          onclick={toggleReader}
+          data-testid="lesebereich-umschalten"
+        >
+          <Icon name="pane" />
+        </button>
+      </div>
+
+      <div class="content">
+        {#if error}<p class="error" role="alert">{error}</p>{/if}
         {#if confirmDelete}
-          <button type="button" class="small secondary" onclick={() => (confirmDelete = false)}>Abbrechen</button>
-          <span class="hint" data-testid="loeschen-hinweis">Die Nachricht wird auf dem Server unwiderruflich entfernt.</span>
+          <div class="confirm" role="alertdialog" aria-label="Endgültig löschen">
+            <span data-testid="loeschen-hinweis">Die Nachricht wird auf dem Server unwiderruflich entfernt.</span>
+            <button type="button" class="small danger" onclick={removeOpen} disabled={deleting}>Endgültig löschen</button>
+            <button type="button" class="small secondary" onclick={() => (confirmDelete = false)}>Abbrechen</button>
+          </div>
+        {/if}
+        {#if pane.kind === "compose"}
+          {#key pane}
+            <Compose
+              accountId={pane.accountId}
+              initial={pane.draft}
+              onDone={() => (pane = { kind: "outbox", accountId: (pane as { accountId: string }).accountId })}
+              onCancel={() => (pane = { kind: "read" })}
+            />
+          {/key}
+        {:else if pane.kind === "drafts"}
+          {#key pane.accountId}
+            <Drafts
+              accountId={pane.accountId}
+              onOpen={(d) => showPane({ kind: "compose", accountId: (pane as { accountId: string }).accountId, draft: fromStoredDraft(d) })}
+            />
+          {/key}
+        {:else if pane.kind === "outbox"}
+          {#key pane.accountId}
+            <Outbox accountId={pane.accountId} />
+          {/key}
+        {:else if reading}
+          <MessageView
+            result={reading}
+            onExport={selected && openId !== null
+              ? (index) => api.exportAttachment(selected!.accountId, openId!, index)
+              : undefined}
+          />
+        {:else if openId !== null}
+          <p class="hint">Wird geladen …</p>
+        {:else}
+          <p class="hint empty">Keine Nachricht ausgewählt.</p>
         {/if}
       </div>
-      <MessageView
-        result={reading}
-        onReply={reading.state === "ok" ? () => reply(false) : undefined}
-        onReplyAll={reading.state === "ok" ? () => reply(true) : undefined}
-        onExport={selected && openId !== null
-          ? (index) => api.exportAttachment(selected!.accountId, openId!, index)
-          : undefined}
-      />
-    {:else if openId !== null}
-      <p class="hint">Wird geladen …</p>
-    {:else}
-      <p class="hint">Keine Nachricht ausgewählt.</p>
-    {/if}
-  </div>
+    </section>
+  {/if}
 </div>
 
 <style>
   .mailbox {
     display: grid;
-    grid-template-columns: 220px minmax(260px, 360px) 1fr;
+    grid-template-columns: var(--col-sidebar) var(--col-list) auto minmax(0, 1fr);
     height: 100%;
     min-height: 0;
+    background: var(--bg-content);
   }
-  .folders,
-  .list,
+  .mailbox.collapsed {
+    grid-template-columns: var(--col-sidebar) minmax(0, 1fr);
+  }
   .reader {
-    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
     min-height: 0;
   }
-  .folders {
-    border-right: 1px solid #dde1e6;
-    padding: 0.75rem 0.5rem;
-  }
-  .account-tools {
-    display: grid;
-    gap: 0.2rem;
-    margin: 0.25rem 0 0.4rem;
-  }
-  .account-tools > button.small {
-    justify-self: start;
-    margin-left: 0.25rem;
-  }
-  .account + .account {
-    margin-top: 1rem;
-  }
-  .account-head {
+  .toolbar {
+    height: var(--titlebar-h);
+    flex: none;
     display: flex;
-    justify-content: space-between;
     align-items: center;
-    gap: 0.5rem;
-    padding: 0 0.25rem 0.25rem;
+    gap: 2px;
+    padding: 0 var(--sp-3);
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-toolbar);
   }
-  .account-head strong {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .sep {
+    width: 1px;
+    height: 18px;
+    background: var(--line);
+    margin: 0 6px;
   }
-  ul {
-    list-style: none;
-    margin: 0;
-    padding: 0;
+  .grow {
+    flex: 1;
   }
-  button.folder,
-  button.row {
-    all: unset;
-    box-sizing: border-box;
-    width: 100%;
-    cursor: pointer;
+  .iconbtn.danger {
+    color: var(--danger);
   }
-  button.folder {
+  .content {
+    flex: 1;
+    overflow-y: auto;
+    padding: var(--sp-5) var(--sp-6);
+  }
+  .empty {
+    text-align: center;
+    margin-top: var(--sp-6);
+  }
+  .confirm {
     display: flex;
-    justify-content: space-between;
-    padding: 0.3rem 0.5rem;
-    border-radius: 5px;
-  }
-  button.folder:disabled {
-    color: #9aa1a9;
-    cursor: default;
-  }
-  button.folder.active,
-  button.row.active {
-    background: #dbe7f7;
-  }
-  button.folder:focus-visible,
-  button.row:focus-visible {
-    outline: 2px solid #1f5fbf;
-  }
-  .badge {
-    font-size: 0.8rem;
-    font-weight: 600;
-    color: #1f5fbf;
-  }
-  .list {
-    border-right: 1px solid #dde1e6;
-  }
-  button.row {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 0.1rem 0.5rem;
-    padding: 0.55rem 0.75rem;
-    border-bottom: 1px solid #eceff2;
-  }
-  .row .from,
-  .row .subj {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .row .subj {
-    grid-column: 1 / -1;
-    color: #4a525a;
-    font-size: 0.9rem;
-  }
-  .row .date {
-    font-size: 0.8rem;
-    color: #6b737c;
-  }
-  .row.unread .from,
-  .row.unread .subj {
-    font-weight: 650;
-    color: inherit;
-  }
-  .flag {
-    color: #c78a00;
-  }
-  .reader {
-    padding: 1rem 1.25rem;
-  }
-  .msg-tools {
-    display: flex;
-    gap: 0.5rem;
+    flex-wrap: wrap;
     align-items: center;
-    margin-bottom: 0.5rem;
-  }
-  .pad {
-    padding: 0.75rem;
-  }
-  button.small {
-    padding: 0.2rem 0.5rem;
-    font-size: 0.8rem;
+    gap: var(--sp-2);
+    margin-bottom: var(--sp-4);
+    padding: var(--sp-2) var(--sp-3);
+    border-left: 3px solid var(--danger);
+    background: var(--danger-bg);
+    border-radius: 0 var(--radius-s) var(--radius-s) 0;
   }
 </style>
