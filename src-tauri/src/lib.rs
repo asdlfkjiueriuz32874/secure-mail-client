@@ -2,6 +2,7 @@
 
 mod accounts;
 mod attachments;
+mod drafts;
 mod keys;
 mod mail;
 mod outbox;
@@ -374,6 +375,10 @@ pub fn run() {
             keys::import_found_key,
             keys::publish_key,
             keys::set_key_drop,
+            drafts::list_drafts,
+            drafts::open_draft,
+            drafts::save_draft,
+            drafts::delete_draft,
             attachments::export_attachment,
             keys::list_keys,
             keys::import_keys_text,

@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -373,6 +373,26 @@ const MIGRATIONS: &[&str] = &[
          PRIMARY KEY (fingerprint, email)
      );
      CREATE INDEX pgp_key_emails_email ON pgp_key_emails(email);",
+    // 6: Entwürfe, nur lokal im Tresor. `protected`: Antwort auf eine
+    // verschlüsselte Nachricht; wird nur vom Kern gesetzt und nie gelöscht.
+    "CREATE TABLE drafts (
+         id          INTEGER PRIMARY KEY,
+         account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+         to_addrs    TEXT NOT NULL DEFAULT '',
+         cc_addrs    TEXT NOT NULL DEFAULT '',
+         bcc_addrs   TEXT NOT NULL DEFAULT '',
+         subject     TEXT NOT NULL DEFAULT '',
+         body        TEXT NOT NULL DEFAULT '',
+         encrypt     INTEGER NOT NULL DEFAULT 1 CHECK (encrypt IN (0, 1)),
+         sign        INTEGER NOT NULL DEFAULT 1 CHECK (sign IN (0, 1)),
+         reply_to    INTEGER,
+         protected   INTEGER NOT NULL DEFAULT 0 CHECK (protected IN (0, 1)),
+         in_reply_to TEXT,
+         refs        TEXT NOT NULL DEFAULT '',
+         created     INTEGER NOT NULL DEFAULT (unixepoch()),
+         updated     INTEGER NOT NULL DEFAULT (unixepoch())
+     );
+     CREATE INDEX drafts_account ON drafts(account_id, updated DESC);",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

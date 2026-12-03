@@ -22,6 +22,8 @@ vi.mock("./api", async (orig) => {
       },
     ]),
     importFoundKey: vi.fn(async () => ({ needsPassphrase: false, cancelled: false, results: [] })),
+    saveDraft: vi.fn(async (_a: string, id: number | null) => id ?? 77),
+    deleteDraft: vi.fn(async () => {}),
   };
 });
 
@@ -33,11 +35,16 @@ const fpr = "0123456789ABCDEF0123456789ABCDEF01234567";
 
 beforeEach(() => {
   vi.mocked(api.sendMessage).mockClear();
+  vi.mocked(api.saveDraft).mockClear();
+  vi.mocked(api.deleteDraft).mockClear();
 });
 afterEach(cleanup);
 
-function oeffnen(draft = { ...emptyDraft(), to: "bob@example.org, fremd@example.org", subject: "Hallo" }) {
-  return render(Compose, { accountId: "a", initial: draft, onDone: () => {}, onCancel: () => {} });
+function oeffnen(
+  draft = { ...emptyDraft(), to: "bob@example.org, fremd@example.org", subject: "Hallo" },
+  onCancel: () => void = () => {},
+) {
+  return render(Compose, { accountId: "a", initial: draft, onDone: () => {}, onCancel });
 }
 
 const senden = () => screen.getByRole("button", { name: /senden/i }) as HTMLButtonElement;
@@ -170,5 +177,54 @@ describe("Compose", () => {
     await waitFor(() => expect(api.importFoundKey).toHaveBeenCalledWith("D".repeat(40)));
     await waitFor(() => expect(vi.mocked(api.checkRecipients).mock.calls.length).toBeGreaterThan(vorher));
     await waitFor(() => expect(senden().textContent).toContain("Verschlüsselt senden"));
+  });
+
+  it("speichert Entwürfe automatisch im Tresor und übergibt sie beim Senden", async () => {
+    antwort = {
+      canEncrypt: true,
+      canSign: true,
+      recipients: [{ email: "bob@example.org", fingerprint: fpr, problem: null }],
+    };
+    oeffnen({ ...emptyDraft(), to: "bob@example.org" });
+    await fireEvent.input(screen.getByLabelText("Text"), { target: { value: "Halbfertiger Text" } });
+    await waitFor(() => expect(api.saveDraft).toHaveBeenCalled(), { timeout: 3000 });
+    const [konto, id, bezug, inhalt] = vi.mocked(api.saveDraft).mock.calls.at(-1)!;
+    expect([konto, id, bezug]).toEqual(["a", null, null]);
+    expect(inhalt).toMatchObject({ to: "bob@example.org", body: "Halbfertiger Text", encrypt: true, sign: true });
+    await screen.findByTestId("gespeichert");
+
+    await waitFor(() => expect(senden().disabled).toBe(false));
+    await fireEvent.click(senden());
+    await waitFor(() => expect(api.sendMessage).toHaveBeenCalled());
+    expect(vi.mocked(api.sendMessage).mock.calls[0]![1]).toMatchObject({ draftId: 77 });
+    // Nach dem Senden wird nichts mehr gespeichert (kein neuer Entwurf).
+    const n = vi.mocked(api.saveDraft).mock.calls.length;
+    await new Promise((r) => setTimeout(r, 1800));
+    expect(vi.mocked(api.saveDraft).mock.calls.length).toBe(n);
+  }, 8000);
+
+  it("fortgesetzter Entwurf behält die gespeicherte Wahl und wird ungeändert nicht neu gespeichert", async () => {
+    antwort = {
+      canEncrypt: true,
+      canSign: true,
+      recipients: [{ email: "bob@example.org", fingerprint: fpr, problem: null }],
+    };
+    oeffnen({ ...emptyDraft(), to: "bob@example.org", body: "x", draftId: 5, encrypt: false, sign: true });
+    await waitFor(() => expect(senden().disabled).toBe(false));
+    expect((screen.getByTestId("verschluesseln") as HTMLInputElement).checked).toBe(false);
+    await new Promise((r) => setTimeout(r, 1800));
+    expect(api.saveDraft).not.toHaveBeenCalled();
+  }, 6000);
+
+  it("Verwerfen löscht den Entwurf erst nach Bestätigung", async () => {
+    antwort = { canEncrypt: false, canSign: false, recipients: [] };
+    const zu = vi.fn();
+    oeffnen({ ...emptyDraft(), to: "bob@example.org", body: "x", draftId: 5, encrypt: false, sign: false }, zu);
+    await fireEvent.click(screen.getByTestId("verwerfen"));
+    expect(api.deleteDraft).not.toHaveBeenCalled();
+    expect(zu).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByTestId("verwerfen"));
+    await waitFor(() => expect(api.deleteDraft).toHaveBeenCalledWith("a", 5));
+    expect(zu).toHaveBeenCalled();
   });
 });

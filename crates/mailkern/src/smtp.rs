@@ -4,10 +4,12 @@
 //! ist Pflicht (587); ohne erfolgreiches STARTTLS sendet lettre keine
 //! Anmeldung. Eine unverschlüsselte Variante wird nie gebaut.
 
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
 use lettre::transport::smtp::client::Tls;
+use lettre::transport::smtp::extension::ClientId;
 use lettre::{AsyncSmtpTransport, Tokio1Executor};
 
 use crate::account::{Security, Server};
@@ -32,6 +34,9 @@ pub fn transport(
     Ok(
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(server.host.as_str())
             .port(server.port)
+            // Nie den Rechnernamen senden: Adressliteral wie RFC 5321 4.1.4
+            // für Clients ohne festen Namen vorsieht.
+            .hello_name(ClientId::Ipv4(Ipv4Addr::LOCALHOST))
             .tls(tls)
             .credentials(Credentials::new(username.to_owned(), password.to_owned()))
             .authentication(vec![Mechanism::Plain, Mechanism::Login])

@@ -19,17 +19,32 @@
   // Schutz: Vorgabe aus den eigenen Schlüsseln, bis der Nutzer selbst wählt.
   let encrypt = $state(false);
   let sign = $state(false);
+  let chosen = $state(false);
+  let draftId = $state<number | null>(null);
+  let lastSaved = $state("");
   $effect.pre(() => {
     to = initial.to;
     cc = initial.cc;
+    bcc = initial.bcc;
+    showBcc = initial.bcc.trim() !== "";
     subject = initial.subject;
     body = initial.body;
+    draftId = initial.draftId;
+    if (initial.encrypt !== null && initial.sign !== null) {
+      // Fortgesetzter Entwurf: gespeicherte Wahl gilt.
+      encrypt = initial.encrypt;
+      sign = initial.sign;
+      chosen = true;
+    }
     if (initial.encrypted) encrypt = true;
+    if (initial.draftId !== null) {
+      // Unveränderter Entwurf wird nicht erneut gespeichert.
+      lastSaved = JSON.stringify({ to, cc, bcc, subject, body, encrypt, sign });
+    }
   });
   let busy = $state(false);
   let error = $state("");
 
-  let chosen = $state(false);
   let check = $state<api.KeyCheck | null>(null);
   // Empfängerliste, zu der `check` gehört.
   let checkedFor = $state<string | null>(null);
@@ -92,14 +107,81 @@
   // Entscheidung des Inhabers (AGENTS.md Abschn. 8): Fehlt ein Schlüssel,
   // geht die Nachricht an alle unverschlüsselt. Nicht bei Antworten auf
   // verschlüsselte Nachrichten; die bleiben gesperrt.
-  const fallback = $derived(encrypt && !protectedReply && problems.length > 0);
-  const willEncrypt = $derived(protectedReply || (encrypt && !fallback));
+  const wantEncrypt = $derived(encrypt && !!check?.canEncrypt);
+  const fallback = $derived(wantEncrypt && !protectedReply && problems.length > 0);
+  const willEncrypt = $derived(protectedReply || (wantEncrypt && !fallback));
   const blocked = $derived(protectedReply && (problems.length > 0 || !check?.canEncrypt));
+
+  // ------------------------------------------------ Entwurf (im Tresor)
+  // Automatisch speichern, 1,5 s nach der letzten Änderung. Gespeichert wird
+  // nur im Kern (verschlüsselte Datenbank), nie im Browser-Speicher.
+  let closed = false;
+  let saving: Promise<void> = Promise.resolve();
+  let savedAt = $state<Date | null>(null);
+  const fields = $derived<api.DraftFields>({ to, cc, bcc, subject, body, encrypt, sign });
+  const snapshot = $derived(JSON.stringify(fields));
+  const empty = $derived(!to.trim() && !cc.trim() && !bcc.trim() && !subject.trim() && !body.trim());
+
+  function saveNow(): Promise<void> {
+    const data = fields;
+    const snap = snapshot;
+    saving = saving.then(async () => {
+      if (closed || snap === lastSaved) return;
+      if (draftId === null && empty) return;
+      try {
+        draftId = await api.saveDraft(accountId, draftId, initial.replyTo, data);
+        lastSaved = snap;
+        savedAt = new Date();
+      } catch (e) {
+        error = api.errorText(e);
+      }
+    });
+    return saving;
+  }
+
+  $effect(() => {
+    void snapshot;
+    const t = setTimeout(() => void saveNow(), 1500);
+    return () => clearTimeout(t);
+  });
+
+  async function saveAndClose() {
+    await saveNow();
+    if (!error) {
+      closed = true;
+      onCancel();
+    }
+  }
+
+  let confirmDiscard = $state(false);
+  async function discard() {
+    if (draftId === null && empty) {
+      closed = true;
+      onCancel();
+      return;
+    }
+    if (!confirmDiscard) {
+      confirmDiscard = true;
+      return;
+    }
+    closed = true;
+    await saving;
+    try {
+      if (draftId !== null) await api.deleteDraft(accountId, draftId);
+      onCancel();
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
 
   async function send() {
     if (blocked || !check || stale) return;
     busy = true;
     error = "";
+    // Keine weitere Speicherung; laufende abwarten, damit der Kern den
+    // richtigen Entwurf entfernt.
+    closed = true;
+    await saving;
     try {
       await api.sendMessage(accountId, {
         to: splitRecipients(to),
@@ -108,12 +190,14 @@
         subject,
         body,
         replyTo: initial.replyTo,
+        draftId,
         encrypt: willEncrypt,
         sign,
       });
       onDone();
     } catch (e) {
       error = api.errorText(e);
+      closed = false; // Entwurf weiter speichern
     } finally {
       busy = false;
     }
@@ -226,8 +310,19 @@
     <button type="submit" disabled={busy || blocked || !check || stale || recipients.length === 0}>
       {busy ? "Wird übergeben …" : willEncrypt ? "Verschlüsselt senden" : fallback ? "Unverschlüsselt senden" : "Senden"}
     </button>
-    <button type="button" class="secondary" onclick={onCancel} disabled={busy}>Verwerfen</button>
+    <button type="button" class="secondary" onclick={saveAndClose} disabled={busy} data-testid="entwurf-schliessen">
+      Als Entwurf speichern
+    </button>
+    <button type="button" class="secondary" onclick={discard} disabled={busy} data-testid="verwerfen">
+      {confirmDiscard ? "Entwurf endgültig löschen" : "Verwerfen"}
+    </button>
+    {#if savedAt}
+      <span class="saved" data-testid="gespeichert">Entwurf gespeichert {savedAt.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}</span>
+    {/if}
   </div>
+  {#if confirmDiscard}
+    <p class="hint">Der Entwurf wird aus dem Tresor gelöscht. Zum Bestätigen erneut auf „Entwurf endgültig löschen“ klicken.</p>
+  {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 </form>
 
@@ -287,6 +382,11 @@
   .small {
     padding: 0.15rem 0.5rem;
     font-size: 0.8rem;
+  }
+  .saved {
+    align-self: center;
+    font-size: 0.85rem;
+    color: #4a5560;
   }
   .warning {
     margin: 0;

@@ -72,15 +72,59 @@ export function splitRecipients(s: string): string[] {
 export interface ComposeDraft {
   to: string;
   cc: string;
+  bcc: string;
   subject: string;
   body: string;
   /** Lokale Nachricht, auf die geantwortet wird. */
   replyTo: number | null;
   /** Antwort auf eine verschlüsselte Nachricht. */
   encrypted: boolean;
+  /** Gespeicherter Entwurf, der fortgesetzt wird. */
+  draftId: number | null;
+  /** Gespeicherte Wahl; `null` = Vorgabe aus den eigenen Schlüsseln. */
+  encrypt: boolean | null;
+  sign: boolean | null;
 }
 
-export const emptyDraft = (): ComposeDraft => ({ to: "", cc: "", subject: "", body: "", replyTo: null, encrypted: false });
+export const emptyDraft = (): ComposeDraft => ({
+  to: "",
+  cc: "",
+  bcc: "",
+  subject: "",
+  body: "",
+  replyTo: null,
+  encrypted: false,
+  draftId: null,
+  encrypt: null,
+  sign: null,
+});
+
+/** Gespeicherten Entwurf im Schreibfenster fortsetzen. */
+export function fromStoredDraft(d: {
+  id: number;
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  body: string;
+  encrypt: boolean;
+  sign: boolean;
+  replyTo: number | null;
+  protected: boolean;
+}): ComposeDraft {
+  return {
+    to: d.to,
+    cc: d.cc,
+    bcc: d.bcc,
+    subject: d.subject,
+    body: d.body,
+    replyTo: d.replyTo,
+    encrypted: d.protected,
+    draftId: d.id,
+    encrypt: d.encrypt,
+    sign: d.sign,
+  };
+}
 
 /** Vorbelegung für eine Antwort; eigene Adresse wird bei „Allen antworten“ entfernt. */
 export function replyDraft(
@@ -96,6 +140,7 @@ export function replyDraft(
     ? info.others.filter((a) => a.toLowerCase() !== self && !to.some((t) => t.toLowerCase() === a.toLowerCase()))
     : [];
   return {
+    ...emptyDraft(),
     to: (to.length ? to : info.replyTo).join(", "),
     cc: [...new Set(cc)].join(", "),
     subject: info.subject,
