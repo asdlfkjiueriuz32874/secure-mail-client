@@ -1,6 +1,7 @@
-// Schreibfenster: Ohne gültige Schlüssel aller Empfänger wird nicht
-// verschlüsselt gesendet; eine Antwort auf eine verschlüsselte Nachricht
-// lässt sich nicht unverschlüsselt senden.
+// Schreibfenster: Fehlt ein Empfängerschlüssel, geht die Nachricht nach
+// sichtbarem Hinweis an alle unverschlüsselt (Entscheidung des Inhabers,
+// AGENTS.md Abschn. 8). Eine Antwort auf eine verschlüsselte Nachricht
+// lässt sich nie unverschlüsselt senden.
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KeyCheck } from "./api";
@@ -34,7 +35,7 @@ function oeffnen(draft = { ...emptyDraft(), to: "bob@example.org, fremd@example.
 const senden = () => screen.getByRole("button", { name: /senden/i }) as HTMLButtonElement;
 
 describe("Compose", () => {
-  it("fehlender Schlüssel sperrt, bis Verschlüsselung ausdrücklich abgeschaltet ist", async () => {
+  it("fehlender Schlüssel: an alle unverschlüsselt, mit Hinweis vor dem Senden", async () => {
     antwort = {
       canEncrypt: true,
       canSign: true,
@@ -44,23 +45,24 @@ describe("Compose", () => {
       ],
     };
     oeffnen();
-    await screen.findByTestId("gesperrt");
+    const hinweis = await screen.findByTestId("rueckfall");
+    expect(hinweis.textContent).toContain("fremd@example.org");
+    expect(hinweis.textContent).toContain("alle Empfänger unverschlüsselt");
     expect(screen.getByText("kein Schlüssel")).toBeTruthy();
-    expect(senden().disabled).toBe(true);
-    await fireEvent.submit(senden().closest("form")!);
-    expect(api.sendMessage).not.toHaveBeenCalled();
-
-    const box = screen.getByTestId("verschluesseln") as HTMLInputElement;
-    expect(box.checked).toBe(true);
-    await fireEvent.click(box);
-    await screen.findByTestId("unverschluesselt");
-    expect(senden().disabled).toBe(false);
+    expect(screen.queryByTestId("gesperrt")).toBeNull();
+    expect(senden().textContent).toContain("Unverschlüsselt senden");
+    await waitFor(() => expect(senden().disabled).toBe(false));
     await fireEvent.click(senden());
     await waitFor(() => expect(api.sendMessage).toHaveBeenCalled());
-    expect(vi.mocked(api.sendMessage).mock.calls[0]![1]).toMatchObject({ encrypt: false, sign: true });
+    // Eine Nachricht an alle, unverschlüsselt und signiert.
+    expect(vi.mocked(api.sendMessage).mock.calls[0]![1]).toMatchObject({
+      to: ["bob@example.org", "fremd@example.org"],
+      encrypt: false,
+      sign: true,
+    });
   });
 
-  it("widerrufener Schlüssel wird benannt und sperrt", async () => {
+  it("widerrufener Schlüssel wird benannt", async () => {
     antwort = {
       canEncrypt: true,
       canSign: true,
@@ -68,7 +70,30 @@ describe("Compose", () => {
     };
     oeffnen({ ...emptyDraft(), to: "bob@example.org" });
     await screen.findByText("Schlüssel widerrufen");
+    expect(screen.getByTestId("rueckfall")).toBeTruthy();
+  });
+
+  it("veralteter Schlüsselstatus: Senden wartet auf die neue Prüfung", async () => {
+    antwort = {
+      canEncrypt: true,
+      canSign: true,
+      recipients: [{ email: "bob@example.org", fingerprint: fpr, problem: null }],
+    };
+    oeffnen({ ...emptyDraft(), to: "bob@example.org" });
+    await waitFor(() => expect(senden().disabled).toBe(false));
+    expect(senden().textContent).toContain("Verschlüsselt senden");
+    antwort = {
+      canEncrypt: true,
+      canSign: true,
+      recipients: [
+        { email: "bob@example.org", fingerprint: fpr, problem: null },
+        { email: "neu@example.org", fingerprint: null, problem: "missing" },
+      ],
+    };
+    await fireEvent.input(screen.getByLabelText("An"), { target: { value: "bob@example.org, neu@example.org" } });
     expect(senden().disabled).toBe(true);
+    await screen.findByTestId("rueckfall");
+    await waitFor(() => expect(senden().disabled).toBe(false));
   });
 
   it("Antwort auf verschlüsselte Nachricht: Verschlüsselung lässt sich nicht abschalten", async () => {

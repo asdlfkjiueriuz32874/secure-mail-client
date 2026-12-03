@@ -31,6 +31,8 @@
 
   let chosen = $state(false);
   let check = $state<api.KeyCheck | null>(null);
+  // Empfängerliste, zu der `check` gehört.
+  let checkedFor = $state<string | null>(null);
   let checking = 0;
 
   const recipients = $derived([...splitRecipients(to), ...splitRecipients(cc), ...splitRecipients(bcc)]);
@@ -44,6 +46,7 @@
         const c = await api.checkRecipients(accountId, list);
         if (n !== checking) return; // veraltetes Ergebnis
         check = c;
+        checkedFor = list.join("\n");
         if (!chosen) {
           encrypt = c.canEncrypt;
           sign = c.canSign;
@@ -57,11 +60,18 @@
   });
 
   const problems = $derived(check ? check.recipients.filter((r) => r.problem !== null) : []);
-  const blocked = $derived(encrypt && (problems.length > 0 || !check?.canEncrypt));
   const protectedReply = $derived(initial.encrypted);
+  // Schlüsselstatus passt noch nicht zu den eingegebenen Empfängern.
+  const stale = $derived(checkedFor !== recipients.join("\n"));
+  // Entscheidung des Inhabers (AGENTS.md Abschn. 8): Fehlt ein Schlüssel,
+  // geht die Nachricht an alle unverschlüsselt. Nicht bei Antworten auf
+  // verschlüsselte Nachrichten; die bleiben gesperrt.
+  const fallback = $derived(encrypt && !protectedReply && problems.length > 0);
+  const willEncrypt = $derived(protectedReply || (encrypt && !fallback));
+  const blocked = $derived(protectedReply && (problems.length > 0 || !check?.canEncrypt));
 
   async function send() {
-    if (blocked || !check) return;
+    if (blocked || !check || stale) return;
     busy = true;
     error = "";
     try {
@@ -72,7 +82,7 @@
         subject,
         body,
         replyTo: initial.replyTo,
-        encrypt: encrypt || protectedReply,
+        encrypt: willEncrypt,
         sign,
       });
       onDone();
@@ -140,17 +150,18 @@
           </li>
         {/each}
       </ul>
-      {#if problems.length > 0}
+      {#if blocked && problems.length > 0}
         <p class="error" role="alert" data-testid="gesperrt">
           Für {problems.length === 1 ? "einen Empfänger" : `${problems.length} Empfänger`} gibt es keinen gültigen Schlüssel.
-          {#if protectedReply}
-            Empfänger entfernen oder ihren Schlüssel importieren.
-          {:else}
-            Empfänger entfernen, Schlüssel importieren oder die Verschlüsselung ausdrücklich abschalten.
-          {/if}
+          Eine Antwort auf eine verschlüsselte Nachricht wird nicht unverschlüsselt gesendet. Empfänger entfernen oder ihren Schlüssel importieren.
+        </p>
+      {:else if fallback}
+        <p class="warning" role="status" data-testid="rueckfall">
+          Kein gültiger Schlüssel für {problems.map((p) => p.email).join(", ")}.
+          Die Nachricht wird deshalb an <strong>alle Empfänger unverschlüsselt</strong> gesendet{sign ? " (signiert)" : ""}.
         </p>
       {/if}
-      {#if splitRecipients(bcc).length > 0}
+      {#if willEncrypt && splitRecipients(bcc).length > 0}
         <p class="hint">Jeder Bcc-Empfänger erhält eine eigene verschlüsselte Nachricht.</p>
       {/if}
     {:else if !encrypt}
@@ -159,8 +170,8 @@
   </fieldset>
 
   <div class="actions">
-    <button type="submit" disabled={busy || blocked || !check || recipients.length === 0}>
-      {busy ? "Wird übergeben …" : encrypt ? "Verschlüsselt senden" : "Senden"}
+    <button type="submit" disabled={busy || blocked || !check || stale || recipients.length === 0}>
+      {busy ? "Wird übergeben …" : willEncrypt ? "Verschlüsselt senden" : fallback ? "Unverschlüsselt senden" : "Senden"}
     </button>
     <button type="button" class="secondary" onclick={onCancel} disabled={busy}>Verwerfen</button>
   </div>
@@ -212,6 +223,13 @@
   }
   .keys li.bad strong {
     color: #a3231b;
+  }
+  .warning {
+    margin: 0;
+    padding: 0.4rem 0.6rem;
+    border-left: 3px solid #b26a00;
+    background: #fff6e5;
+    color: #5a3a00;
   }
   .fpr {
     font-family: ui-monospace, monospace;

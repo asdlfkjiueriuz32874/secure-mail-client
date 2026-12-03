@@ -92,6 +92,7 @@ Diese Entscheidungen gelten vor dem Konzept. Sie werden nicht ohne neue Entschei
 | Anhangscanner | Öffnen nur nach lokalem Scan; ohne Scanner gesperrt | Kein Scanner. Anhänge öffnen nach ausdrücklicher Bestätigung. |
 | Merge-Freigabe | Unabhängige Zustimmung durch zweite Person | Der Inhaber prüft und merged selbst; die KI merged nie. |
 | npm audit | Blockiert ab High | Blockiert bereits ab Low (strenger). |
+| Fehlender Empfängerschlüssel | Versand blockieren oder ausdrückliche Wahl | Fehlt für einen Empfänger (auch Bcc) ein gültiger Schlüssel, geht die Nachricht an alle Empfänger unverschlüsselt (mit eigenem Schlüssel signiert). Das Schreibfenster zeigt das vor dem Senden an und nennt die betroffenen Empfänger. Ausnahme: Antworten auf verschlüsselte Nachrichten bleiben gesperrt („Geschütztes Zitat nie in unverschlüsselter Antwort“). |
 
 ## 9. CI-Pflichtprüfungen
 
