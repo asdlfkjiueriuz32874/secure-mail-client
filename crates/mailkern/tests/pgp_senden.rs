@@ -567,6 +567,52 @@ fn veraenderte_signierte_nachricht_ist_ungueltig() {
     ));
 }
 
+#[test]
+fn rueckfall_unverschluesselt_an_alle() {
+    // Entscheidung des Inhabers (AGENTS.md Abschn. 8): Fehlt ein Schlüssel,
+    // sendet die Oberfläche unverschlüsselt und signiert, eine Nachricht an alle.
+    let e = env();
+    let out = e
+        .senden(
+            entwurf(
+                &["bob@example.org", "fremd@example.org"],
+                &[],
+                &["dave@example.org"],
+            ),
+            Protection {
+                encrypt: false,
+                sign: true,
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(out.len(), 1, "eine Nachricht für alle");
+    let o = &out[0];
+    assert!(o.store_copy);
+    assert_eq!(
+        o.env_to,
+        vec!["bob@example.org", "fremd@example.org", "dave@example.org"]
+    );
+    assert!(!enthaelt(&o.raw, "dave@example.org"), "Bcc nur im Umschlag");
+    let m = pgpmime::open(&o.raw, &[], &e.publics()).unwrap();
+    assert!(!m.crypto.encrypted);
+    assert!(m.view.text.contains(KANARIE));
+    assert!(matches!(
+        m.crypto.signatures.as_slice(),
+        [Signature::Good { .. }]
+    ));
+    // Bei einer Antwort auf eine verschlüsselte Nachricht gibt es keinen Rückfall.
+    let r = e.senden(
+        entwurf(&["bob@example.org", "fremd@example.org"], &[], &[]),
+        Protection {
+            encrypt: false,
+            sign: true,
+        },
+        true,
+    );
+    assert!(matches!(r, Err(Error::ProtectedReply)));
+}
+
 // ------------------------------------------------------------- Antworten
 
 #[test]
