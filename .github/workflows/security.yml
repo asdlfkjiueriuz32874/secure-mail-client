@@ -102,19 +102,21 @@ jobs:
 
       - name: Signaturen der Pakete prüfen
         env:
-          # Eigener, leerer npm-Cache: Einige Runner-Images bringen einen
-          # vorbefüllten Cache mit einer veralteten Liste der Registry-
-          # Prüfschlüssel mit; dann scheitert `npm audit signatures` mit
-          # EMISSINGSIGNATUREKEY, obwohl die Pakete in Ordnung sind.
+          # Eigener, leerer npm-Cache je Versuch.
           NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-cache
+        # Die Registry liefert die Prüfschlüssel zeitweise unvollständig aus
+        # (EMISSINGSIGNATUREKEY bei unveränderten Paketen). Deshalb genau ein
+        # zweiter Versuch mit leerem Cache; scheitert auch er, schlägt der
+        # Job fehl. Die Prüfung selbst bleibt unverändert streng.
         run: |
           echo "npm $(npm -v), Registry $(npm config get registry)"
-          # Diagnose für EMISSINGSIGNATUREKEY: abweichende npm-Einstellungen
-          # und die Schlüssel-IDs, die die Registry gerade ausliefert.
-          npm config ls -l 2>/dev/null | grep -iE "registry|key|sign|cafile|offline|prefer" || true
-          curl -fsS https://registry.npmjs.org/-/npm/v1/keys | python3 -c "import sys,json; [print('Registry-Schlüssel', k['keyid'], k.get('expires')) for k in json.load(sys.stdin)['keys']]" || true
           npm ci --ignore-scripts
-          npm audit signatures
+          if ! npm audit signatures; then
+            echo "::warning::npm audit signatures fehlgeschlagen, zweiter Versuch in 30 s"
+            sleep 30
+            rm -rf "$NPM_CONFIG_CACHE"
+            npm audit signatures
+          fi
 
   gitleaks:
     name: Gitleaks
