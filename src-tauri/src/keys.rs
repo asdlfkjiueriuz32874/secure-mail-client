@@ -9,9 +9,10 @@
 use std::sync::{Arc, Mutex};
 
 use mailkern::openpgp::keystore::{self, ImportResult, StoredKey};
+use mailkern::openpgp::online;
 use mailkern::store::{Db, VaultDb};
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 use zeroize::Zeroizing;
 
@@ -36,7 +37,7 @@ impl Pending {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportOutcome {
     /// `true`: Passphrase nötig; danach `import_keys_pending` aufrufen.
@@ -187,4 +188,165 @@ pub fn delete_key(state: State<'_, Arc<AppState>>, fingerprint: String) -> CmdRe
     db(&state)?
         .run(|c| keystore::delete(c, &fingerprint))
         .map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------ Online-Suche
+
+/// Gefundene Schlüssel der letzten Suche. Übernommen wird nur, was hier liegt;
+/// die Oberfläche nennt nur den Fingerabdruck. Bei der Sperre verworfen.
+#[derive(Default)]
+pub(crate) struct FoundKeys(Mutex<Vec<online::Found>>);
+
+impl FoundKeys {
+    pub(crate) fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundKey {
+    #[serde(flatten)]
+    info: mailkern::openpgp::keys::KeyInfo,
+    sources: Vec<online::Source>,
+    /// Bereits im Tresor (gleicher Fingerabdruck).
+    stored: bool,
+}
+
+/// Sucht Schlüssel für eine Adresse im WKD der Domain und bei
+/// keys.openpgp.org. Nur auf ausdrückliche Aktion des Nutzers.
+#[tauri::command]
+pub async fn lookup_keys(
+    state: State<'_, Arc<AppState>>,
+    email: String,
+) -> CmdResult<Vec<FoundKey>> {
+    let db = db(&state)?;
+    let dir = online::Directory::new(&state.trust).map_err(|e| e.to_string())?;
+    let found = crate::cancellable(&state, dir.lookup(&email)).await?;
+    let stored: Vec<String> = db
+        .run(|c| keystore::list(c))
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|k| k.info.fingerprint)
+        .collect();
+    let out = found
+        .iter()
+        .map(|f| FoundKey {
+            info: f.info.clone(),
+            sources: f.sources.clone(),
+            stored: stored.contains(&f.info.fingerprint),
+        })
+        .collect();
+    *state.found_keys.0.lock().unwrap_or_else(|e| e.into_inner()) = found;
+    Ok(out)
+}
+
+/// Übernimmt einen Schlüssel aus der letzten Suche (nur öffentlicher Teil).
+#[tauri::command]
+pub fn import_found_key(
+    state: State<'_, Arc<AppState>>,
+    fingerprint: String,
+) -> CmdResult<ImportOutcome> {
+    let data = state
+        .found_keys
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|f| f.info.fingerprint.eq_ignore_ascii_case(&fingerprint))
+        .ok_or_else(|| "Dieser Schlüssel stammt nicht aus der letzten Suche.".to_owned())?
+        .public_bytes()
+        .map_err(|e| e.to_string())?;
+    let data = Zeroizing::new(data);
+    run_import(&state, data, None, None)
+}
+
+/// Veröffentlicht den öffentlichen Teil des eigenen Schlüssels eines Kontos
+/// bei keys.openpgp.org für die Kontoadresse.
+#[tauri::command]
+pub async fn publish_key(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+) -> CmdResult<online::PublishStatus> {
+    let db = db(&state)?;
+    let acc = db
+        .run(|c| mailkern::account::get(c, &account_id))
+        .map_err(|e| e.to_string())?;
+    let own = db
+        .run(|c| keystore::own_keys(c, &acc.id, keystore::now()))
+        .map_err(|e| e.to_string())?;
+    let cert = own
+        .signer
+        .or(own.encrypt)
+        .ok_or_else(|| mailkern::Error::NoOwnKey.to_string())?
+        .strip_secret_key_material();
+    let email = acc.email.trim().to_lowercase();
+    let info = mailkern::openpgp::keys::evaluate(&cert, keystore::now());
+    if !info.emails.contains(&email) {
+        return Err("Der eigene Schlüssel enthält die Adresse des Kontos nicht.".into());
+    }
+    let dir = online::Directory::new(&state.trust).map_err(|e| e.to_string())?;
+    crate::cancellable(&state, dir.publish(&cert, &[email])).await
+}
+
+// ------------------------------------------------------------ Ablegen
+
+/// Ereignis an die Oberfläche: abgelegte Schlüsseldateien wurden importiert.
+pub const EVENT_KEYS_DROPPED: &str = "schluessel-abgelegt";
+
+/// Höchstzahl an Dateien je Ablegen.
+const MAX_DROPPED: usize = 5;
+
+/// Importiert Dateien, die der Nutzer auf das Fenster gezogen hat. Die Pfade
+/// stammen vom Betriebssystem (Ablegen-Ereignis), nicht von der Oberfläche.
+/// Nur aktiv, solange die Schlüsselverwaltung offen ist; nur öffentliche
+/// Schlüssel (private brauchen eine Kontozuordnung und werden abgelehnt).
+pub(crate) fn import_dropped(app: &AppHandle, state: &AppState, paths: &[std::path::PathBuf]) {
+    if !state.key_drop.load(std::sync::atomic::Ordering::SeqCst) || db(state).is_err() {
+        return;
+    }
+    let mut results = Vec::new();
+    let mut errors = Vec::new();
+    for path in paths.iter().take(MAX_DROPPED) {
+        let ok_ext = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            ["asc", "gpg", "pgp", "key", "pub"].contains(&e.to_ascii_lowercase().as_str())
+        });
+        let meta = std::fs::symlink_metadata(path);
+        let ok = ok_ext
+            && meta
+                .as_ref()
+                .is_ok_and(|m| m.is_file() && m.len() as usize <= keystore::MAX_IMPORT);
+        if !ok {
+            errors.push("Nur Schlüsseldateien (.asc, .gpg, .pgp, .key, .pub) bis 1 MB.".to_owned());
+            continue;
+        }
+        match std::fs::read(path) {
+            Ok(data) => match run_import(state, Zeroizing::new(data), None, None) {
+                Ok(o) => results.extend(o.results),
+                Err(e) => errors.push(e),
+            },
+            Err(_) => errors.push("Datei kann nicht gelesen werden.".to_owned()),
+        }
+    }
+    if paths.len() > MAX_DROPPED {
+        errors.push(format!("Höchstens {MAX_DROPPED} Dateien auf einmal."));
+    }
+    errors.dedup();
+    let _ = app.emit(EVENT_KEYS_DROPPED, DroppedEvent { results, errors });
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DroppedEvent {
+    results: Vec<ImportResult>,
+    errors: Vec<String>,
+}
+
+/// Schaltet das Ablegen von Schlüsseldateien ein, solange die
+/// Schlüsselverwaltung angezeigt wird.
+#[tauri::command]
+pub fn set_key_drop(state: State<'_, Arc<AppState>>, enabled: bool) {
+    state
+        .key_drop
+        .store(enabled, std::sync::atomic::Ordering::SeqCst);
 }
