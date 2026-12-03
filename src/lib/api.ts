@@ -73,3 +73,131 @@ export const defaultPort = {
   imap: { tls: 993, starttls: 143 },
   smtp: { tls: 465, starttls: 587 },
 } as const;
+
+// ---------------------------------------------------------------- Mail
+
+export interface Folder {
+  id: number;
+  name: string;
+  displayName: string;
+  specialUse: "inbox" | "sent" | "drafts" | "trash" | "junk" | "archive" | null;
+  selectable: boolean;
+  total: number;
+  unread: number;
+}
+
+export interface MessageRow {
+  id: number;
+  subject: string;
+  from: string;
+  date: number | null;
+  seen: boolean;
+  flagged: boolean;
+  answered: boolean;
+  hasAttachments: boolean;
+  size: number;
+  state: "ok" | "too_large" | "unparsable";
+}
+
+export interface AttachmentInfo {
+  index: number;
+  name: string;
+  mime: string;
+  size: number;
+}
+
+export interface MessageView {
+  subject: string;
+  from: string;
+  to: string;
+  cc: string;
+  date: number | null;
+  text: string;
+  truncated: boolean;
+  fromHtml: boolean;
+  attachments: AttachmentInfo[];
+}
+
+export interface ReadResult {
+  state: "ok" | "too_large" | "unparsable";
+  view: MessageView | null;
+}
+
+export interface SyncReport {
+  folders: number;
+  newMessages: number;
+  removed: number;
+  resetFolders: number;
+}
+
+export interface SyncEvent {
+  accountId: string;
+  state: "running" | "done" | "error";
+  message: string | null;
+  report: SyncReport | null;
+}
+
+export const syncAccount = (accountId: string) => invoke<SyncReport>("sync_account", { accountId });
+export const listFolders = (accountId: string) => invoke<Folder[]>("list_folders", { accountId });
+export const listMessages = (accountId: string, folderId: number, offset = 0, limit = 200) =>
+  invoke<MessageRow[]>("list_messages", { accountId, folderId, offset, limit });
+export const readMessage = (accountId: string, messageId: number) =>
+  invoke<ReadResult>("read_message", { accountId, messageId });
+export const onSync = (cb: (e: SyncEvent) => void): Promise<UnlistenFn> =>
+  listen<SyncEvent>("abgleich", (e) => cb(e.payload));
+
+// ---------------------------------------------------------------- Senden
+
+export interface DraftInput {
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  body: string;
+  inReplyTo: string | null;
+  references: string[];
+}
+
+export type OutboxStatus = "queued" | "sending" | "accepted" | "unclear" | "rejected";
+
+export interface OutboxItem {
+  id: number;
+  subject: string;
+  recipients: number;
+  status: OutboxStatus;
+  sentCopy: boolean;
+  error: string | null;
+  created: number;
+}
+
+export interface ReplyInfo {
+  replyTo: string[];
+  others: string[];
+  subject: string;
+  messageId: string | null;
+  references: string[];
+  quote: string;
+  from: string;
+  date: number | null;
+}
+
+export const sendMessage = (accountId: string, draft: DraftInput) =>
+  invoke<number>("send_message", { accountId, draft });
+export const listOutbox = (accountId: string) => invoke<OutboxItem[]>("list_outbox", { accountId });
+export const resendOutbox = (accountId: string, id: number) => invoke<void>("resend_outbox", { accountId, id });
+export const discardOutbox = (accountId: string, id: number) => invoke<void>("discard_outbox", { accountId, id });
+export const replyInfo = (accountId: string, messageId: number) =>
+  invoke<ReplyInfo>("reply_info", { accountId, messageId });
+export const onOutbox = (cb: (accountId: string) => void): Promise<UnlistenFn> =>
+  listen<{ accountId: string }>("postausgang", (e) => cb(e.payload.accountId));
+
+// ---------------------------------------------------------------- Anhänge
+
+export interface ExportResult {
+  saved: boolean;
+  path: string | null;
+}
+
+/** Speichert einen Anhang. Den Zielpfad wählt der Nutzer im Systemdialog. */
+export const exportAttachment = (accountId: string, messageId: number, index: number) =>
+  invoke<ExportResult>("export_attachment", { accountId, messageId, index });

@@ -1,7 +1,9 @@
 //! Tauri-Anbindung: Befehle für die Oberfläche und Überwachung der Sperre.
 
 mod accounts;
+mod attachments;
 mod mail;
+mod outbox;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -155,7 +157,9 @@ async fn unlock(
         Ok(())
     })
     .await?;
-    // Nach dem Entsperren Änderungen abgleichen (Konzept Kap. 2).
+    // Unterbrochene Sendevorgänge sind unklar; dann Änderungen abgleichen
+    // (Konzept Kap. 2).
+    outbox::recover(&state);
     let st = Arc::clone(&state);
     tauri::async_runtime::spawn(async move { mail::sync_all(&app, &st).await });
     Ok(())
@@ -297,6 +301,7 @@ fn spawn_sync_timer(app: AppHandle, state: Arc<AppState>) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?.join("tresor");
             let vault = if Vault::exists(&dir) {
@@ -340,7 +345,13 @@ pub fn run() {
             mail::sync_account,
             mail::list_folders,
             mail::list_messages,
-            mail::read_message
+            mail::read_message,
+            outbox::send_message,
+            outbox::list_outbox,
+            outbox::resend_outbox,
+            outbox::discard_outbox,
+            outbox::reply_info,
+            attachments::export_attachment
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der Anwendung");

@@ -6,8 +6,10 @@
 pub mod account;
 pub mod credentials;
 mod error;
+pub mod export;
 pub mod imap;
 pub mod mime;
+pub mod send;
 pub mod smtp;
 pub mod store;
 pub mod sync;
