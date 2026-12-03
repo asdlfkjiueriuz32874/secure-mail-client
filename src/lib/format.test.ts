@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fingerprint, folderLabel, fullDate, listDate, outboxLabel, replyDraft, senderName, size, splitRecipients } from "./format";
+import { fingerprint, folderLabel, listSubject, fullDate, listDate, outboxLabel, replyDraft, senderName, size, splitRecipients } from "./format";
 
 describe("format", () => {
   it("Größen", () => {
@@ -79,5 +79,14 @@ describe("OpenPGP", () => {
       "6386 A1ED E003 04FE BE60 BCCA 1594 0CBF 4566 62E8",
     );
     expect(fingerprint("")).toBe("");
+  });
+});
+
+describe("Liste", () => {
+  it("neutraler Betreff verschlüsselter Nachrichten", () => {
+    expect(listSubject("...")).toBe("Verschlüsselte Nachricht");
+    expect(listSubject("[...]")).toBe("Verschlüsselte Nachricht");
+    expect(listSubject("")).toBe("(kein Betreff)");
+    expect(listSubject("Hallo")).toBe("Hallo");
   });
 });

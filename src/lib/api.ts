@@ -118,9 +118,23 @@ export interface MessageView {
   attachments: AttachmentInfo[];
 }
 
+export type SignatureStatus =
+  | { kind: "good"; fingerprint: string; signer: string; senderMatches: boolean }
+  | { kind: "unknownKey"; issuer: string }
+  | { kind: "bad"; reason: string };
+
+export interface Crypto {
+  encrypted: boolean;
+  decryptError: string | null;
+  signatures: SignatureStatus[];
+  protectedSubject: boolean;
+  inlinePgp: boolean;
+}
+
 export interface ReadResult {
   state: "ok" | "too_large" | "unparsable";
   view: MessageView | null;
+  crypto?: Crypto | null;
 }
 
 export interface SyncReport {

@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use mailkern::store::{self, Db, VaultDb};
+use mailkern::store::VaultDb;
 use mailkern::{export, mime};
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -43,11 +43,16 @@ pub async fn export_attachment(
         .ok_or_else(|| tresor::Error::Locked.to_string())?;
     let db = VaultDb::new(vault.clone()).ok_or_else(|| tresor::Error::Locked.to_string())?;
     let session = vault.current_session();
-    let raw = db
-        .run(|c| store::message_raw(c, &account_id, message_id))
-        .map_err(kern)?
-        .ok_or_else(|| kern(mailkern::Error::MessageTooLarge))?;
-    let att = tauri::async_runtime::spawn_blocking(move || mime::attachment(&raw, index))
+    // Bei verschlüsselten Nachrichten stammen Anhänge aus dem Klartext,
+    // der nur für diesen Vorgang im Arbeitsspeicher entsteht.
+    let opened = crate::mail::open_message(&db, &account_id, message_id)
+        .await?
+        .ok_or_else(|| kern(mailkern::Error::MessageTooLarge))??;
+    if opened.crypto.decrypt_error.is_some() {
+        return Err(kern(mailkern::Error::Decryption));
+    }
+    let content = opened.content;
+    let att = tauri::async_runtime::spawn_blocking(move || mime::attachment(&content, index))
         .await
         .map_err(|_| "Interner Fehler.".to_owned())?
         .map_err(kern)?;
