@@ -246,3 +246,22 @@ export function listSubject(subject: string): string {
   if (s === "..." || s === "[...]" || s === "…") return "Verschlüsselte Nachricht";
   return s || "(kein Betreff)";
 }
+
+/** Zerlegt einen Such-Ausschnitt in Text und Fundstellen (\u0002 … \u0003).
+ *  Ergebnis wird als Text gerendert, nie als HTML. */
+export function snippetParts(snippet: string): { text: string; hit: boolean }[] {
+  const out: { text: string; hit: boolean }[] = [];
+  let hit = false;
+  let buf = "";
+  for (const ch of snippet) {
+    if (ch === "\u0002" || ch === "\u0003") {
+      if (buf) out.push({ text: buf, hit });
+      buf = "";
+      hit = ch === "\u0002";
+    } else {
+      buf += ch;
+    }
+  }
+  if (buf) out.push({ text: buf, hit });
+  return out;
+}

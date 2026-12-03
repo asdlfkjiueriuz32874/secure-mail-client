@@ -3,11 +3,15 @@
   // - Die Liste lässt sich am Zieh-Griff zwischen Min- und Max-Breite ändern.
   // - Der Lesebereich lässt sich ein- und ausklappen (Knopf oder Strg/⌘+⇧+M);
   //   die Auswahl bleibt dabei erhalten.
+  // - Das Suchfeld durchsucht den lokalen Index im Tresor (Ordner, Konto
+  //   oder alle Konten). Treffer können aus anderen Ordnern stammen; die
+  //   geöffnete Nachricht merkt sich deshalb ihren eigenen Fundort.
   // - Breite und Klapp-Zustand speichert der Kern in der App-Konfiguration,
   //   die zuletzt gewählte Nachricht im Tresor.
   import { onMount } from "svelte";
   import * as api from "./api";
   import { folderLabel } from "./format";
+  import type { ListRow, SearchScope } from "./MessageList.svelte";
   import { prefs, LIST_DEFAULT, LIST_MAX, LIST_MIN } from "./prefs.svelte";
   import MessageView from "./MessageView.svelte";
   import MessageList from "./MessageList.svelte";
@@ -42,7 +46,74 @@
   let reading = $state<api.ReadResult | null>(null);
   let syncing = $state<Set<string>>(new Set());
   let error = $state("");
-  let filter = $state("");
+  // Fundort der geöffneten Nachricht (bei Suchtreffern ggf. ein anderer Ordner).
+  let openAt = $state<{ accountId: string; folderId: number } | null>(null);
+
+  // Lokale Suche
+  let query = $state("");
+  let scope = $state<SearchScope>("folder");
+  let hits = $state<api.SearchHit[]>([]);
+  let searching = $state(false);
+  let pending = $state(0);
+  let searchError = $state("");
+  let searchTick = $state(0);
+  let searchSeq = 0;
+
+  $effect(() => {
+    const q = query.trim();
+    const sc = scope;
+    const sel = selected;
+    void searchTick;
+    const seq = ++searchSeq;
+    if (!q) {
+      hits = [];
+      searching = false;
+      searchError = "";
+      pending = 0;
+      return;
+    }
+    searching = true;
+    const t = setTimeout(() => void runSearch(seq, q, sc, sel), 250);
+    return () => clearTimeout(t);
+  });
+
+  async function runSearch(
+    seq: number,
+    q: string,
+    sc: SearchScope,
+    sel: { accountId: string; folderId: number } | null,
+  ) {
+    const accountId = sc === "all" || !sel ? null : sel.accountId;
+    const folderId = sc === "folder" && sel ? sel.folderId : null;
+    try {
+      const r = await api.searchMessages(q, accountId, folderId);
+      if (seq !== searchSeq) return;
+      hits = r.hits;
+      pending = r.pending;
+      searchError = "";
+    } catch (e) {
+      if (seq !== searchSeq) return;
+      hits = [];
+      searchError = api.errorText(e);
+    } finally {
+      if (seq === searchSeq) searching = false;
+    }
+  }
+
+  function placeOf(h: api.SearchHit): string | undefined {
+    if (scope === "folder") return undefined;
+    const f = folders[h.accountId]?.find((x) => x.id === h.folderId);
+    const name = f ? folderLabel(f) : h.folder;
+    if (scope === "all" && accounts.length > 1) {
+      const acc = accounts.find((a) => a.id === h.accountId);
+      if (acc) return `${acc.name} · ${name}`;
+    }
+    return name;
+  }
+
+  const rows = $derived<ListRow[]>(
+    query.trim() ? hits.map((h) => ({ ...h, place: placeOf(h) })) : messages,
+  );
 
   const current = $derived<Place | null>(
     pane.kind === "drafts" || pane.kind === "outbox"
@@ -70,8 +141,9 @@
   }
 
   async function reply(all: boolean) {
-    if (!selected || openId === null) return;
-    const accountId = selected.accountId;
+    const at = openAt ?? selected;
+    if (!at || openId === null) return;
+    const accountId = at.accountId;
     const own = accounts.find((a) => a.id === accountId)?.email ?? "";
     const messageId = openId;
     await guard(async () => {
@@ -106,16 +178,18 @@
   }
 
   function remember() {
-    if (!selected) return;
-    void api.uiSelectionSet({ ...selected, messageId: openId }).catch(() => {});
+    const at = openAt ?? selected;
+    if (!at) return;
+    void api.uiSelectionSet({ ...at, messageId: openId }).catch(() => {});
   }
 
   async function selectFolder(accountId: string, folderId: number, save = true) {
     pane = { kind: "read" };
     selected = { accountId, folderId };
     openId = null;
+    openAt = null;
     reading = null;
-    filter = "";
+    query = "";
     await loadMessages();
     if (save) remember();
   }
@@ -135,25 +209,28 @@
   let confirmDelete = $state(false);
   let deleting = $state(false);
   const permanentHere = $derived.by(() => {
-    if (!selected) return false;
-    const fs = folders[selected.accountId] ?? [];
-    const cur = fs.find((f) => f.id === selected!.folderId);
+    const at = openAt ?? selected;
+    if (!at) return false;
+    const fs = folders[at.accountId] ?? [];
+    const cur = fs.find((f) => f.id === at.folderId);
     return cur?.specialUse === "trash" || !fs.some((f) => f.specialUse === "trash" && f.selectable);
   });
 
   async function removeOpen() {
-    if (!selected || openId === null) return;
+    const at = openAt ?? selected;
+    if (!at || openId === null) return;
     if (permanentHere && !confirmDelete) {
       confirmDelete = true;
       return;
     }
-    const { accountId, folderId } = selected;
+    const { accountId, folderId } = at;
     const id = openId;
     deleting = true;
     error = "";
     try {
       await api.deleteMessages(accountId, folderId, [id], permanentHere);
       messages = messages.filter((m) => m.id !== id);
+      hits = hits.filter((m) => m.id !== id);
       openId = null;
       reading = null;
       remember();
@@ -166,10 +243,12 @@
     }
   }
 
-  async function open(m: api.MessageRow) {
-    if (!selected) return;
+  async function open(m: ListRow | api.SearchHit) {
+    const at = "accountId" in m && "folderId" in m ? { accountId: m.accountId, folderId: m.folderId } : selected;
+    if (!at) return;
     pane = { kind: "read" };
     confirmDelete = false;
+    openAt = at;
     openId = m.id;
     reading = null;
     remember();
@@ -178,10 +257,11 @@
   }
 
   async function loadOpen() {
-    if (!selected || openId === null) return;
+    const at = openAt ?? selected;
+    if (!at || openId === null) return;
     const id = openId;
     try {
-      const r = await api.readMessage(selected.accountId, id);
+      const r = await api.readMessage(at.accountId, id);
       if (openId === id) reading = r;
     } catch (e) {
       error = api.errorText(e);
@@ -234,6 +314,7 @@
           await loadFolders(e.accountId);
           if (!selected) await loadAccounts();
           else if (selected.accountId === e.accountId) await loadMessages();
+          if (query.trim()) searchTick++;
         });
       }
     });
@@ -259,12 +340,16 @@
   <MessageList
     title={listTitle}
     subtitle={listSubtitle}
-    {messages}
+    messages={rows}
     selectedId={openId}
     readerCollapsed={prefs.readerCollapsed}
     onopen={(m) => void open(m)}
     ontogglereader={toggleReader}
-    bind:filter
+    bind:query
+    bind:scope
+    {searching}
+    {pending}
+    {searchError}
   />
 
   {#if !prefs.readerCollapsed}

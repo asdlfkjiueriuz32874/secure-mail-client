@@ -95,6 +95,9 @@
   --warn: #8a5300;
   --warn-bg: #fff4e0;
   --danger: #b3261e;
+  /* Fundstellen der Suche: Text #1d1d1f auf #ffe58a = 14:1 */
+  --mark-bg: #ffe58a;
+  --shadow-s: 0 1px 2px rgb(0 0 0 / 15%);
   --danger-bg: #fcebea;
   --flag: #b07800;
   --shadow-dialog: 0 20px 50px rgb(0 0 0 / 25%), 0 0 0 1px var(--line);
@@ -128,6 +131,9 @@
   --warn: #ffc56b;
   --warn-bg: #3a2e19;
   --danger: #ff8a80;
+  /* Fundstellen: Text #f5f5f7 auf ≈#5c5220 ≥ 7:1 */
+  --mark-bg: rgb(255 214 10 / 30%);
+  --shadow-s: 0 1px 2px rgb(0 0 0 / 50%);
   --danger-bg: #3a1f1d;
   --flag: #ffc84a;
   --shadow-dialog: 0 20px 50px rgb(0 0 0 / 60%), 0 0 0 1px var(--line);

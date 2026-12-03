@@ -32,7 +32,13 @@ pub struct Summary {
     pub preview: String,
     /// PGP/MIME-verschlüsselt (RFC 3156): Inhalt wird nie als Vorschau gezeigt.
     pub encrypted: bool,
+    /// Text für den Suchindex (höchstens [`MAX_SEARCH_TEXT`]); leer bei
+    /// verschlüsselten Nachrichten.
+    pub search_text: String,
 }
+
+/// Höchstlänge des indizierten Texts je Nachricht in Bytes.
+pub const MAX_SEARCH_TEXT: usize = 256 * 1024;
 
 /// Höchstlänge der Vorschauzeile in Zeichen.
 pub const MAX_PREVIEW: usize = 200;
@@ -123,8 +129,8 @@ pub fn preview_of(text: &str) -> String {
 pub fn summarize(raw: &[u8]) -> Result<Summary> {
     let m = parse(raw)?;
     let encrypted = is_encrypted(&m);
-    let preview = if encrypted {
-        String::new()
+    let (preview, search_text) = if encrypted {
+        (String::new(), String::new())
     } else {
         let body = m.body_text(0).map(|c| c.into_owned()).unwrap_or_default();
         // Höchstens die ersten 4 KB betrachten.
@@ -133,9 +139,14 @@ pub fn summarize(raw: &[u8]) -> Result<Summary> {
             .nth(4096)
             .map(|(i, _)| i)
             .unwrap_or(body.len());
-        preview_of(&body[..cut])
+        let mut end = body.len().min(MAX_SEARCH_TEXT);
+        while !body.is_char_boundary(end) {
+            end -= 1;
+        }
+        (preview_of(&body[..cut]), clean_body(&body[..end]).0)
     };
     Ok(Summary {
+        search_text,
         preview,
         encrypted,
         subject: clean_header(m.subject().unwrap_or("")),

@@ -12,6 +12,7 @@ Ein Desktop-Client für macOS, Windows und Linux für E-Mail (IMAP/SMTP), Kalend
 - **Nur verschlüsselte Verbindungen** (TLS, STARTTLS vor der Anmeldung). Ungültige Zertifikate brechen ab.
 - **OpenPGP** für Nachrichten.
 - **Mail-Anzeige** als reiner Text; die HTML-Fassung steht vorerst nur als Anhang bereit.
+- **Lokale Suche** über Betreff, Absender, Empfänger und Text, im Ordner, im Konto oder über alle Konten. Verschlüsselte Nachrichten sind nur über Absender und Empfänger auffindbar.
 - **Oberfläche** in drei Spalten (Ordner, Liste, Lesebereich) mit hellem und dunklem Erscheinungsbild; Vorgaben in `AGENTS.md` Abschnitt 12.
 
 ## Technik

@@ -387,6 +387,7 @@ pub fn run() {
             keys::publish_key,
             keys::set_key_drop,
             mail::delete_messages,
+            mail::search_messages,
             drafts::list_drafts,
             drafts::open_draft,
             drafts::save_draft,

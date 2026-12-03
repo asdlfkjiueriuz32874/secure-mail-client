@@ -2,9 +2,14 @@
   // Nachrichtenliste: Absender (fett bei ungelesen), Betreff, einzeilige
   // Vorschau, Datum rechtsbündig. Auswahl per Maus oder ↑/↓.
   // Verschlüsselte Nachrichten zeigen nie eine Vorschau aus dem Inhalt.
+  // Mit Suchbegriff zeigt die Liste Treffer der lokalen Suche (Mailbox
+  // führt die Suche aus) mit Fundort und Ausschnitt.
   import type * as api from "./api";
-  import { listDate, listSubject, senderName } from "./format";
+  import { listDate, listSubject, senderName, snippetParts } from "./format";
   import Icon from "./Icon.svelte";
+
+  export type ListRow = api.MessageRow & { place?: string; snippet?: string };
+  export type SearchScope = "folder" | "account" | "all";
 
   let {
     title,
@@ -14,41 +19,80 @@
     readerCollapsed,
     onopen,
     ontogglereader,
-    filter = $bindable(""),
+    query = $bindable(""),
+    scope = $bindable<SearchScope>("folder"),
+    searching = false,
+    pending = 0,
+    searchError = "",
   }: {
     title: string;
     subtitle: string;
-    messages: api.MessageRow[];
+    messages: ListRow[];
     selectedId: number | null;
     readerCollapsed: boolean;
-    onopen: (m: api.MessageRow) => void;
+    onopen: (m: ListRow) => void;
     ontogglereader: () => void;
-    filter?: string;
+    query?: string;
+    scope?: SearchScope;
+    searching?: boolean;
+    pending?: number;
+    searchError?: string;
   } = $props();
 
-  const shown = $derived.by(() => {
-    const f = filter.trim().toLowerCase();
-    if (!f) return messages;
-    return messages.filter(
-      (m) => m.from.toLowerCase().includes(f) || m.subject.toLowerCase().includes(f) || m.preview.toLowerCase().includes(f),
-    );
-  });
+  const inSearch = $derived(query.trim() !== "");
+  const scopes: { id: SearchScope; label: string }[] = [
+    { id: "folder", label: "Dieser Ordner" },
+    { id: "account", label: "Dieses Konto" },
+    { id: "all", label: "Alle Konten" },
+  ];
 
   let listEl = $state<HTMLUListElement | null>(null);
 
   function key(e: KeyboardEvent) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
-    const i = shown.findIndex((m) => m.id === selectedId);
-    const next = shown[e.key === "ArrowDown" ? Math.min(shown.length - 1, i + 1) : Math.max(0, i - 1)];
+    const i = messages.findIndex((m) => m.id === selectedId);
+    const next = messages[e.key === "ArrowDown" ? Math.min(messages.length - 1, i + 1) : Math.max(0, i - 1)];
     if (next) {
       onopen(next);
       listEl?.querySelector<HTMLElement>(`[data-id="${next.id}"]`)?.focus();
     }
   }
 
-  const previewOf = (m: api.MessageRow) =>
-    m.encrypted ? "Inhalt verschlüsselt – Vorschau erst nach dem Öffnen" : m.preview;
+  function searchKey(e: KeyboardEvent) {
+    if (e.key === "Escape" && query) {
+      e.preventDefault();
+      query = "";
+    } else if (e.key === "ArrowDown" && messages.length > 0) {
+      e.preventDefault();
+      listEl?.querySelector<HTMLElement>('[role="option"]')?.focus();
+    }
+  }
+
+  function scopeKey(e: KeyboardEvent) {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    const i = scopes.findIndex((s) => s.id === scope);
+    const n = scopes[(i + (e.key === "ArrowRight" ? 1 : scopes.length - 1)) % scopes.length];
+    if (!n) return;
+    scope = n.id;
+    (e.currentTarget as HTMLElement).querySelector<HTMLElement>(`[data-scope="${n.id}"]`)?.focus();
+  }
+
+  const previewOf = (m: ListRow) =>
+    m.encrypted
+      ? inSearch
+        ? "Inhalt verschlüsselt – nur Absender und Empfänger durchsucht"
+        : "Inhalt verschlüsselt – Vorschau erst nach dem Öffnen"
+      : m.preview;
+
+  const emptyText = $derived(
+    inSearch
+      ? searching
+        ? "Suche läuft …"
+        : "Keine Treffer."
+      : "Keine Nachrichten in diesem Ordner.",
+  );
 </script>
 
 <section class="list" aria-label="Nachrichten">
@@ -59,8 +103,8 @@
     </div>
     <label class="search">
       <Icon name="search" size="s" />
-      <span class="sr-only">Nachrichten filtern</span>
-      <input type="search" placeholder="Suchen" bind:value={filter} />
+      <span class="sr-only">Nachrichten durchsuchen</span>
+      <input type="search" placeholder="Suchen" bind:value={query} onkeydown={searchKey} data-testid="suche" />
     </label>
     {#if readerCollapsed}
       <button
@@ -77,17 +121,44 @@
     {/if}
   </div>
 
-  {#if shown.length === 0}
-    <p class="hint empty">{filter ? "Keine Treffer in diesem Ordner." : "Keine Nachrichten in diesem Ordner."}</p>
+  {#if inSearch}
+    <div class="searchbar">
+      <div class="seg" role="radiogroup" aria-label="Suchbereich" tabindex="-1" onkeydown={scopeKey}>
+        {#each scopes as s (s.id)}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={scope === s.id}
+            tabindex={scope === s.id ? 0 : -1}
+            data-scope={s.id}
+            onclick={() => (scope = s.id)}>{s.label}</button
+          >
+        {/each}
+      </div>
+      <p class="status" role="status">
+        {#if searchError}
+          <span class="err">{searchError}</span>
+        {:else if !searching}
+          {messages.length === 1 ? "1 Treffer" : `${messages.length} Treffer`}{#if messages.length >= 200}&nbsp;(die neuesten 200){/if}
+        {/if}
+        {#if pending > 0}
+          <span class="pend">· Suchindex wird aufgebaut, noch {pending} Nachrichten – Treffer können fehlen.</span>
+        {/if}
+      </p>
+    </div>
+  {/if}
+
+  {#if messages.length === 0}
+    <p class="hint empty">{emptyText}</p>
   {/if}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <ul class="rows" role="listbox" aria-label={title} bind:this={listEl} onkeydown={key}>
-    {#each shown as m (m.id)}
+    {#each messages as m (m.id)}
       {@const sel = m.id === selectedId}
       <li
         role="option"
         aria-selected={sel}
-        tabindex={sel || (selectedId === null && m === shown[0]) ? 0 : -1}
+        tabindex={sel || (selectedId === null && m === messages[0]) ? 0 : -1}
         data-id={m.id}
         class="row"
         class:sel
@@ -109,7 +180,14 @@
           {#if m.hasAttachments}<Icon name="clip" size="s" label="Anhang" />{/if}
           <span class="subj-text">{listSubject(m.subject)}</span>
         </span>
-        <span class="prev">{previewOf(m)}</span>
+        {#if m.place}<span class="place"><Icon name="folder" size="s" />{m.place}</span>{/if}
+        {#if m.snippet}
+          <span class="prev snip">
+            {#each snippetParts(m.snippet) as p, i (i)}{#if p.hit}<mark>{p.text}</mark>{:else}{p.text}{/if}{/each}
+          </span>
+        {:else}
+          <span class="prev">{previewOf(m)}</span>
+        {/if}
       </li>
     {/each}
   </ul>
@@ -176,6 +254,67 @@
   }
   .search input::placeholder {
     color: var(--text-2);
+  }
+  .searchbar {
+    flex: none;
+    padding: var(--sp-2) var(--sp-3) var(--sp-1);
+    border-bottom: 1px solid var(--line);
+    display: grid;
+    gap: var(--sp-1);
+  }
+  .seg {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--radius-m);
+    background: var(--bg-subtle);
+  }
+  .seg button {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-size: var(--fs-xs);
+    padding: 3px 6px;
+    border-radius: calc(var(--radius-m) - 2px);
+    min-height: 22px;
+  }
+  .seg button[aria-checked="true"] {
+    background: var(--bg-content);
+    box-shadow: var(--shadow-s);
+    font-weight: 600;
+  }
+  .status {
+    margin: 0;
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+  }
+  .status .err {
+    color: var(--danger);
+  }
+  .place {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .sel .place {
+    color: inherit;
+    opacity: 0.85;
+  }
+  .snip mark {
+    background: var(--mark-bg);
+    color: inherit;
+    border-radius: 2px;
+    padding: 0 1px;
+  }
+  .sel .snip mark {
+    background: rgb(255 255 255 / 0.28);
   }
   .empty {
     padding: var(--sp-4);

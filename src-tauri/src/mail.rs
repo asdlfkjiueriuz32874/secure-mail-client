@@ -125,6 +125,9 @@ pub(crate) async fn sync_all(app: &AppHandle, state: &AppState) {
         let _ = run_sync(app, state, &a.id).await;
         // Wartende Nachrichten senden, fehlende Kopien nachholen.
         let _ = crate::outbox::process(app, state, &a.id).await;
+        // Suchindex für ältere Nachrichten schrittweise nachholen.
+        let idx = db.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || catch_up(&idx, 25)).await;
         if state.vault().is_none_or(|v| !v.is_unlocked()) {
             return;
         }
@@ -161,6 +164,53 @@ pub fn list_messages(
     db(&state)?
         .run(|c| store::list_messages(c, &account_id, folder_id, offset, limit))
         .map_err(kern)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    hits: Vec<mailkern::search::Hit>,
+    /// Noch nicht indizierte Nachrichten (Treffer können fehlen).
+    pending: i64,
+}
+
+/// Holt einen begrenzten Teil des Index nach (ältere Nachrichten aus der
+/// Zeit vor der Suche). Gibt die noch offene Anzahl zurück.
+fn catch_up(db: &VaultDb, rounds: u32) -> CmdResult<i64> {
+    for _ in 0..rounds {
+        let n = db
+            .run(|c| mailkern::search::index_pending(c, mailkern::search::INDEX_BATCH))
+            .map_err(kern)?;
+        if n == 0 {
+            break;
+        }
+    }
+    db.run(|c| mailkern::search::pending(c)).map_err(kern)
+}
+
+/// Lokale Volltextsuche im Tresor. Ohne Konto: alle Konten; mit Ordner nur
+/// dieser Ordner des Kontos. Suchbegriffe werden nicht gespeichert.
+#[tauri::command]
+pub async fn search_messages(
+    state: State<'_, Arc<AppState>>,
+    query: String,
+    account_id: Option<String>,
+    folder_id: Option<i64>,
+) -> CmdResult<SearchResult> {
+    let db = db(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let pending = catch_up(&db, 5)?;
+        let scope = mailkern::search::Scope {
+            account: account_id,
+            folder: folder_id,
+        };
+        let hits = db
+            .run(|c| mailkern::search::search(c, &query, &scope))
+            .map_err(kern)?;
+        Ok(SearchResult { hits, pending })
+    })
+    .await
+    .map_err(|_| "Interner Fehler.".to_owned())?
 }
 
 #[derive(Serialize)]

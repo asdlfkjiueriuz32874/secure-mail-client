@@ -269,6 +269,25 @@ export const replyInfo = (accountId: string, messageId: number) =>
 export type DeleteOutcome = { kind: "movedToTrash"; count: number } | { kind: "deleted"; count: number };
 
 /** Löscht Nachrichten: in den Papierkorb, oder endgültig (`permanent`, nur nach Bestätigung). */
+/** Treffer der lokalen Suche: Zeile plus Fundort und Ausschnitt. */
+export interface SearchHit extends MessageRow {
+  accountId: string;
+  folderId: number;
+  folder: string;
+  /** Fundstellen zwischen \u0002 und \u0003; leer bei verschlüsselten Nachrichten. */
+  snippet: string;
+}
+
+export interface SearchResult {
+  hits: SearchHit[];
+  /** Noch nicht indizierte Nachrichten (Treffer können fehlen). */
+  pending: number;
+}
+
+/** Lokale Volltextsuche. Ohne Konto: alle Konten; mit Ordner nur dieser Ordner. */
+export const searchMessages = (query: string, accountId: string | null, folderId: number | null) =>
+  invoke<SearchResult>("search_messages", { query, accountId, folderId });
+
 export const deleteMessages = (accountId: string, folderId: number, messageIds: number[], permanent: boolean) =>
   invoke<DeleteOutcome>("delete_messages", { accountId, folderId, messageIds, permanent });
 export const listDrafts = (accountId: string) => invoke<DraftSummary[]>("list_drafts", { accountId });

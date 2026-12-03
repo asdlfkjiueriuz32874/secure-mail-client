@@ -249,7 +249,7 @@ pub fn insert_messages(
             (None, Some(h)) => (crate::mime::summarize(h).unwrap_or_default(), "too_large"),
             (None, None) => (Default::default(), "too_large"),
         };
-        n += tx.execute(
+        let added = tx.execute(
             "INSERT OR IGNORE INTO messages
                  (account_id, folder_id, uid, flags, size, internal_date, date, subject,
                   from_addr, to_addrs, message_id, has_attachments, raw, state, preview, encrypted)
@@ -273,6 +273,19 @@ pub fn insert_messages(
                 summary.encrypted
             ],
         )?;
+        if added == 1 {
+            // Suchindex in derselben Transaktion (nie für verschlüsselte Inhalte).
+            crate::search::index_message(
+                &tx,
+                tx.last_insert_rowid(),
+                &summary.subject,
+                &summary.from,
+                &summary.to,
+                &summary.search_text,
+                summary.encrypted,
+            )?;
+        }
+        n += added;
     }
     tx.commit()?;
     Ok(n)
