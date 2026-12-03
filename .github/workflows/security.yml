@@ -101,6 +101,12 @@ jobs:
         run: npm audit --audit-level=low
 
       - name: Signaturen der Pakete prüfen
+        env:
+          # Eigener, leerer npm-Cache: Einige Runner-Images bringen einen
+          # vorbefüllten Cache mit einer veralteten Liste der Registry-
+          # Prüfschlüssel mit; dann scheitert `npm audit signatures` mit
+          # EMISSINGSIGNATUREKEY, obwohl die Pakete in Ordnung sind.
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-cache
         run: |
           echo "npm $(npm -v), Registry $(npm config get registry)"
           npm ci --ignore-scripts
