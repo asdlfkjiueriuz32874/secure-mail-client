@@ -260,6 +260,12 @@ export const resendOutbox = (accountId: string, id: number) => invoke<void>("res
 export const discardOutbox = (accountId: string, id: number) => invoke<void>("discard_outbox", { accountId, id });
 export const replyInfo = (accountId: string, messageId: number) =>
   invoke<ReplyInfo>("reply_info", { accountId, messageId });
+/** Ergebnis eines Löschauftrags. */
+export type DeleteOutcome = { kind: "movedToTrash"; count: number } | { kind: "deleted"; count: number };
+
+/** Löscht Nachrichten: in den Papierkorb, oder endgültig (`permanent`, nur nach Bestätigung). */
+export const deleteMessages = (accountId: string, folderId: number, messageIds: number[], permanent: boolean) =>
+  invoke<DeleteOutcome>("delete_messages", { accountId, folderId, messageIds, permanent });
 export const listDrafts = (accountId: string) => invoke<DraftSummary[]>("list_drafts", { accountId });
 export const openDraft = (accountId: string, id: number) => invoke<StoredDraft>("open_draft", { accountId, id });
 export const saveDraft = (accountId: string, id: number | null, replyTo: number | null, draft: DraftFields) =>

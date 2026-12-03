@@ -11,6 +11,7 @@ pub mod export;
 pub mod imap;
 pub mod mime;
 pub mod openpgp;
+pub mod remove;
 pub mod send;
 pub mod smtp;
 pub mod store;

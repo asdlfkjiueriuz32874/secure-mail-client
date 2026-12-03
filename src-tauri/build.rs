@@ -25,6 +25,7 @@ const COMMANDS: &[&str] = &[
     "check_recipients",
     "update_account",
     "account_deletion_summary",
+    "delete_messages",
     "list_drafts",
     "open_draft",
     "save_draft",

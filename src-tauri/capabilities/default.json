@@ -29,6 +29,7 @@
     "allow-check-recipients",
     "allow-update-account",
     "allow-account-deletion-summary",
+    "allow-delete-messages",
     "allow-list-drafts",
     "allow-open-draft",
     "allow-save-draft",
