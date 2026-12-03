@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-publish-key"
+description = "Enables the publish_key command without any pre-configured scope."
+commands.allow = ["publish_key"]
+
+[[permission]]
+identifier = "deny-publish-key"
+description = "Denies the publish_key command without any pre-configured scope."
+commands.deny = ["publish_key"]

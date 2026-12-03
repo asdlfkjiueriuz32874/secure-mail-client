@@ -168,6 +168,18 @@ export function outboxLabel(status: string, sentCopy: boolean): string {
   }
 }
 
+export const keySourceLabel: Record<string, string> = {
+  wkd: "Web Key Directory der Domain",
+  keyserver: "keys.openpgp.org",
+};
+
+export const publishStateLabel: Record<string, string> = {
+  unpublished: "nicht veröffentlicht",
+  pending: "Bestätigungsmail verschickt",
+  published: "veröffentlicht",
+  revoked: "widerrufen",
+};
+
 /** Grund, warum für einen Empfänger nicht verschlüsselt werden kann. */
 export const keyProblemLabel: Record<string, string> = {
   missing: "kein Schlüssel",

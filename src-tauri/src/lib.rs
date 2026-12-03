@@ -38,6 +38,9 @@ pub(crate) struct AppState {
     pub(crate) trust: Trust,
     pub(crate) running: mail::Running,
     pub(crate) pending_keys: keys::Pending,
+    pub(crate) found_keys: keys::FoundKeys,
+    /// Ablegen von Schlüsseldateien aktiv (Schlüsselverwaltung offen).
+    pub(crate) key_drop: std::sync::atomic::AtomicBool,
 }
 
 impl AppState {
@@ -54,6 +57,7 @@ impl AppState {
         }
         self.session_creds.clear();
         self.pending_keys.clear();
+        self.found_keys.clear();
     }
 }
 
@@ -329,11 +333,21 @@ pub fn run() {
                 trust: Trust::Platform,
                 running: Default::default(),
                 pending_keys: Default::default(),
+                found_keys: Default::default(),
+                key_drop: Default::default(),
             });
             spawn_lock_watcher(app.handle().clone(), Arc::clone(&state));
             spawn_sync_timer(app.handle().clone(), Arc::clone(&state));
             app.manage(state);
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                let app = window.app_handle();
+                if let Some(state) = app.try_state::<Arc<AppState>>() {
+                    keys::import_dropped(app, &state, paths);
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             status,
@@ -359,6 +373,10 @@ pub fn run() {
             outbox::check_recipients,
             accounts::update_account,
             accounts::account_deletion_summary,
+            keys::lookup_keys,
+            keys::import_found_key,
+            keys::publish_key,
+            keys::set_key_drop,
             mail::delete_messages,
             drafts::list_drafts,
             drafts::open_draft,

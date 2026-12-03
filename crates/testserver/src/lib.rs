@@ -6,6 +6,7 @@
 //! Fehlverhalten zeigen (fehlendes STARTTLS, eingeschleuste Daten usw.).
 //! Nur synthetische Konten und Daten.
 
+pub mod http;
 pub mod imap;
 pub mod smtp;
 

@@ -52,8 +52,12 @@
 
   const recipients = $derived([...splitRecipients(to), ...splitRecipients(cc), ...splitRecipients(bcc)]);
 
+  // Erneute Prüfung erzwingen (z. B. nach Übernahme eines Schlüssels).
+  let recheck = $state(0);
+
   // Schlüsselstatus neu prüfen, sobald sich Empfänger ändern (gebündelt).
   $effect(() => {
+    void recheck;
     const list = recipients;
     const n = ++checking;
     const t = setTimeout(async () => {
@@ -73,6 +77,28 @@
     }, 250);
     return () => clearTimeout(t);
   });
+
+  // Fehlenden Schlüssel online suchen: nur auf Knopfdruck je Empfänger.
+  let lookup = $state<Record<string, api.FoundKey[] | "laeuft" | string>>({});
+  async function searchKey(email: string) {
+    lookup = { ...lookup, [email]: "laeuft" };
+    try {
+      lookup = { ...lookup, [email]: await api.lookupKeys(email) };
+    } catch (e) {
+      lookup = { ...lookup, [email]: api.errorText(e) };
+    }
+  }
+  async function takeKey(email: string, fpr: string) {
+    try {
+      await api.importFoundKey(fpr);
+      const { [email]: _, ...rest } = lookup;
+      lookup = rest;
+      checkedFor = null;
+      recheck++;
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
 
   const problems = $derived(check ? check.recipients.filter((r) => r.problem !== null) : []);
   const protectedReply = $derived(initial.encrypted);
@@ -228,12 +254,39 @@
             <span>{r.email}</span>
             {#if r.problem}
               <strong>{keyProblemLabel[r.problem] ?? r.problem}</strong>
+              {#if r.problem === "missing" && lookup[r.email] === undefined}
+                <button type="button" class="link" onclick={() => searchKey(r.email)} data-testid="online-suchen">Online suchen</button>
+              {/if}
             {:else if r.fingerprint}
               <span class="fpr" title={fingerprint(r.fingerprint)}>Schlüssel …{fingerprint(r.fingerprint).slice(-9)}</span>
             {/if}
           </li>
         {/each}
       </ul>
+      {#each Object.entries(lookup) as [email, res] (email)}
+        <div class="found" data-testid="suche-ergebnis">
+          {#if res === "laeuft"}
+            <span class="hint">Suche Schlüssel für {email} …</span>
+          {:else if typeof res === "string"}
+            <span class="error">{email}: {res}</span>
+          {:else if res.length === 0}
+            <span class="hint">Für {email} wurde online kein Schlüssel gefunden.</span>
+          {:else}
+            {#each res as k (k.fingerprint)}
+              <div>
+                <span>{k.userIds[0] ?? email}</span>
+                <code class="fpr">{fingerprint(k.fingerprint)}</code>
+                {#if k.status === "valid" && k.canEncrypt}
+                  <button type="button" class="small secondary" onclick={() => takeKey(email, k.fingerprint)}>Übernehmen</button>
+                {:else}
+                  <span class="hint">nicht nutzbar: {k.problems.join(" ")}</span>
+                {/if}
+              </div>
+            {/each}
+            <span class="hint">Fingerabdruck vor dem Übernehmen mit dem Empfänger vergleichen.</span>
+          {/if}
+        </div>
+      {/each}
       {#if blocked && problems.length > 0}
         <p class="error" role="alert" data-testid="gesperrt">
           Für {problems.length === 1 ? "einen Empfänger" : `${problems.length} Empfänger`} gibt es keinen gültigen Schlüssel.
@@ -318,6 +371,17 @@
   }
   .keys li.bad strong {
     color: #a3231b;
+  }
+  .found {
+    display: grid;
+    gap: 0.2rem;
+    font-size: 0.9rem;
+    padding: 0.3rem 0.5rem;
+    border-left: 3px solid #c4cad1;
+  }
+  .small {
+    padding: 0.15rem 0.5rem;
+    font-size: 0.8rem;
   }
   .saved {
     align-self: center;
