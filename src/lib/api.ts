@@ -201,3 +201,49 @@ export interface ExportResult {
 /** Speichert einen Anhang. Den Zielpfad wählt der Nutzer im Systemdialog. */
 export const exportAttachment = (accountId: string, messageId: number, index: number) =>
   invoke<ExportResult>("export_attachment", { accountId, messageId, index });
+
+// ---------------------------------------------------------------- OpenPGP-Schlüssel
+
+export type KeyStatus = "valid" | "revoked" | "expired" | "weak";
+
+export interface KeyInfo {
+  fingerprint: string;
+  userIds: string[];
+  emails: string[];
+  algorithm: string;
+  created: number;
+  expires: number | null;
+  status: KeyStatus;
+  canEncrypt: boolean;
+  canSign: boolean;
+  problems: string[];
+}
+
+export interface StoredKey extends KeyInfo {
+  secret: boolean;
+  accountId: string | null;
+}
+
+export type ImportAction = "added" | "updated" | "unchanged" | "rejected";
+
+export interface ImportResult {
+  fingerprint: string | null;
+  action: ImportAction;
+  secret: boolean;
+  info: KeyInfo | null;
+  message: string | null;
+}
+
+export interface ImportOutcome {
+  needsPassphrase: boolean;
+  cancelled: boolean;
+  results: ImportResult[];
+}
+
+export const listKeys = () => invoke<StoredKey[]>("list_keys");
+export const importKeysText = (text: string, passphrase: string | null, accountId: string | null) =>
+  invoke<ImportOutcome>("import_keys_text", { text, passphrase, accountId });
+export const importKeysFile = (accountId: string | null) => invoke<ImportOutcome>("import_keys_file", { accountId });
+export const importKeysPending = (passphrase: string) => invoke<ImportOutcome>("import_keys_pending", { passphrase });
+export const cancelKeyImport = () => invoke<void>("cancel_key_import");
+export const deleteKey = (fingerprint: string) => invoke<void>("delete_key", { fingerprint });

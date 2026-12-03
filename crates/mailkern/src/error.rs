@@ -59,6 +59,15 @@ pub enum Error {
     #[error("Nachricht oder Ordner nicht gefunden.")]
     NotFound,
 
+    #[error("OpenPGP-Schlüssel ungültig: {0}")]
+    InvalidKey(&'static str),
+
+    #[error("Der private Schlüssel ist mit einer Passphrase geschützt. Bitte Passphrase angeben.")]
+    PassphraseRequired,
+
+    #[error("Die Passphrase des Schlüssels ist falsch.")]
+    WrongPassphrase,
+
     #[error("Datenbankfehler: {0}")]
     Database(#[from] rusqlite::Error),
 }

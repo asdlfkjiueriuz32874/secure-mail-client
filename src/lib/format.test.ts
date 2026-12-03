@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { folderLabel, fullDate, listDate, outboxLabel, replyDraft, senderName, size, splitRecipients } from "./format";
+import { fingerprint, folderLabel, fullDate, listDate, outboxLabel, replyDraft, senderName, size, splitRecipients } from "./format";
 
 describe("format", () => {
   it("Größen", () => {
@@ -70,5 +70,14 @@ describe("Senden", () => {
     expect(outboxLabel("unclear", false)).toBe("Versandstatus unklar");
     expect(outboxLabel("accepted", true)).toBe("Gesendet");
     expect(outboxLabel("accepted", false)).toContain("nachgeholt");
+  });
+});
+
+describe("OpenPGP", () => {
+  it("Fingerabdruck in Vierergruppen", () => {
+    expect(fingerprint("6386a1ede00304febe60bcca15940cbf456662e8")).toBe(
+      "6386 A1ED E003 04FE BE60 BCCA 1594 0CBF 4566 62E8",
+    );
+    expect(fingerprint("")).toBe("");
   });
 });

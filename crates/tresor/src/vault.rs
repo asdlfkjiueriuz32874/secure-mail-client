@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -357,6 +357,22 @@ const MIGRATIONS: &[&str] = &[
          created    INTEGER NOT NULL DEFAULT (unixepoch()),
          updated    INTEGER NOT NULL DEFAULT (unixepoch())
      );",
+    // 5: OpenPGP-Schlüssel. Private Schlüssel gehören zu genau einem Konto
+    // und liegen ohne eigene Passphrase hier (der Tresor schützt sie).
+    "CREATE TABLE pgp_keys (
+         fingerprint TEXT PRIMARY KEY CHECK (length(fingerprint) IN (40, 64)),
+         account_id  TEXT REFERENCES accounts(id) ON DELETE CASCADE,
+         secret      INTEGER NOT NULL CHECK (secret IN (0, 1)),
+         data        BLOB NOT NULL,
+         imported    INTEGER NOT NULL DEFAULT (unixepoch()),
+         CHECK (secret = 0 OR account_id IS NOT NULL)
+     );
+     CREATE TABLE pgp_key_emails (
+         fingerprint TEXT NOT NULL REFERENCES pgp_keys(fingerprint) ON DELETE CASCADE,
+         email       TEXT NOT NULL,
+         PRIMARY KEY (fingerprint, email)
+     );
+     CREATE INDEX pgp_key_emails_email ON pgp_key_emails(email);",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

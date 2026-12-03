@@ -23,6 +23,12 @@ const COMMANDS: &[&str] = &[
     "discard_outbox",
     "reply_info",
     "export_attachment",
+    "list_keys",
+    "import_keys_text",
+    "import_keys_file",
+    "import_keys_pending",
+    "cancel_key_import",
+    "delete_key",
 ];
 
 fn main() {
