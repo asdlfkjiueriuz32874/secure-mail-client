@@ -409,11 +409,26 @@ pub fn enqueue(conn: &Connection, account: &str, o: &Outgoing) -> Result<i64> {
 
 /// Legt alle Teile eines Versands gemeinsam ab (alles oder nichts).
 pub fn enqueue_all(conn: &Connection, account: &str, items: &[Outgoing]) -> Result<Vec<i64>> {
+    enqueue_draft(conn, account, items, None)
+}
+
+/// Wie [`enqueue_all`]; entfernt zusätzlich den gesendeten Entwurf in
+/// derselben Transaktion. So gibt es nie Entwurf und Postausgang doppelt
+/// oder keines von beiden.
+pub fn enqueue_draft(
+    conn: &Connection,
+    account: &str,
+    items: &[Outgoing],
+    draft: Option<i64>,
+) -> Result<Vec<i64>> {
     let tx = conn.unchecked_transaction()?;
     let ids = items
         .iter()
         .map(|o| enqueue(&tx, account, o))
         .collect::<Result<Vec<_>>>()?;
+    if let Some(d) = draft {
+        crate::drafts::delete(&tx, account, d)?;
+    }
     tx.commit()?;
     Ok(ids)
 }

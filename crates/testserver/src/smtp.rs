@@ -45,6 +45,8 @@ pub struct Log {
     pub auths: usize,
     pub failed_auths: usize,
     pub tls_handshakes: usize,
+    /// Argumente von EHLO/HELO (Name, den der Client von sich angibt).
+    pub hello: Vec<String>,
     /// Vom Server bestätigte Nachrichten.
     pub accepted: Vec<Received>,
     /// Empfangen, aber nicht bestätigt (Abbruch oder Ablehnung).
@@ -159,6 +161,10 @@ async fn command<S: AsyncRead + AsyncWrite + Unpin>(
     let verb = upper.split(' ').next().unwrap_or("");
     match verb {
         "EHLO" | "HELO" => {
+            log.lock()
+                .unwrap()
+                .hello
+                .push(line.split(' ').nth(1).unwrap_or("").to_owned());
             let mut r = String::from("250-localhost\r\n");
             if !encrypted && cfg.misbehavior != Misbehavior::NoStartTls {
                 r.push_str("250-STARTTLS\r\n");

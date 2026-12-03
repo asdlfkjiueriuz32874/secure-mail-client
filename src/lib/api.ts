@@ -170,8 +170,37 @@ export interface DraftInput {
   body: string;
   /** Lokale Nachricht, auf die geantwortet wird; Bezüge setzt der Kern. */
   replyTo: number | null;
+  /** Gespeicherter Entwurf; der Kern entfernt ihn nach dem Ablegen im Postausgang. */
+  draftId: number | null;
   encrypt: boolean;
   sign: boolean;
+}
+
+/** Entwurfsinhalt (Empfängerfelder als eingegebener Text). */
+export interface DraftFields {
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  body: string;
+  encrypt: boolean;
+  sign: boolean;
+}
+
+export interface StoredDraft extends DraftFields {
+  id: number;
+  replyTo: number | null;
+  /** Antwort auf eine verschlüsselte Nachricht. */
+  protected: boolean;
+  updated: number;
+}
+
+export interface DraftSummary {
+  id: number;
+  to: string;
+  subject: string;
+  protected: boolean;
+  updated: number;
 }
 
 export type KeyProblem = "missing" | "revoked" | "expired" | "weak" | "noEncryption";
@@ -226,6 +255,11 @@ export type DeleteOutcome = { kind: "movedToTrash"; count: number } | { kind: "d
 /** Löscht Nachrichten: in den Papierkorb, oder endgültig (`permanent`, nur nach Bestätigung). */
 export const deleteMessages = (accountId: string, folderId: number, messageIds: number[], permanent: boolean) =>
   invoke<DeleteOutcome>("delete_messages", { accountId, folderId, messageIds, permanent });
+export const listDrafts = (accountId: string) => invoke<DraftSummary[]>("list_drafts", { accountId });
+export const openDraft = (accountId: string, id: number) => invoke<StoredDraft>("open_draft", { accountId, id });
+export const saveDraft = (accountId: string, id: number | null, replyTo: number | null, draft: DraftFields) =>
+  invoke<number>("save_draft", { accountId, id, replyTo, draft });
+export const deleteDraft = (accountId: string, id: number) => invoke<void>("delete_draft", { accountId, id });
 export const checkRecipients = (accountId: string, addresses: string[]) =>
   invoke<KeyCheck>("check_recipients", { accountId, addresses });
 export const onOutbox = (cb: (accountId: string) => void): Promise<UnlistenFn> =>

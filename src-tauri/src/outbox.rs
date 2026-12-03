@@ -12,8 +12,9 @@ use std::sync::Arc;
 
 use mailkern::account::{self, Account};
 use mailkern::credentials::{CredentialKey, Service};
+use mailkern::drafts::{self, ReplyMeta};
 use mailkern::imap;
-use mailkern::mime::{self, ReplyInfo};
+use mailkern::mime::ReplyInfo;
 use mailkern::openpgp::{keystore, pgpmime};
 use mailkern::send::{self, Draft, KeyCheck, OutboxItem, Protection};
 use mailkern::store::{self, Db, VaultDb};
@@ -99,6 +100,8 @@ pub struct DraftInput {
     body: String,
     /// Lokale Nachricht, auf die geantwortet wird.
     reply_to: Option<i64>,
+    /// Gespeicherter Entwurf; wird nach dem Ablegen im Postausgang entfernt.
+    draft_id: Option<i64>,
     encrypt: bool,
     sign: bool,
 }
@@ -126,23 +129,18 @@ pub async fn send_message(
     let db = db(&state)?;
     let acc = db.run(|c| account::get(c, &account_id)).map_err(kern)?;
 
-    // Bezug und Schutzpflicht aus der Originalnachricht, nicht aus der Oberfläche.
-    let (in_reply_to, references, protected_reply) = match draft.reply_to {
-        None => (None, Vec::new(), false),
-        Some(mid) => {
-            let raw = db
-                .run(|c| store::message_raw(c, &acc.id, mid))
-                .map_err(kern)?
-                .ok_or_else(|| kern(mailkern::Error::NotFound))?;
-            let raw = Zeroizing::new(raw);
-            let info = mime::reply_info(&raw).map_err(kern)?;
-            (
-                info.message_id,
-                info.references,
-                pgpmime::is_encrypted(&raw),
-            )
-        }
+    // Bezug und Schutzpflicht ermittelt der Kern: aus dem gespeicherten
+    // Entwurf (beim Anlegen festgelegt) oder aus der Originalnachricht.
+    let meta = match draft.draft_id {
+        Some(id) => db.run(|c| drafts::get(c, &acc.id, id)).map_err(kern)?.meta,
+        None => ReplyMeta::default(),
     };
+    let meta = match (meta.reply_to, draft.reply_to) {
+        (None, Some(mid)) if !meta.protected => crate::drafts::reply_meta(&db, &acc.id, mid)?,
+        _ => meta,
+    };
+    let (in_reply_to, references, protected_reply) =
+        (meta.in_reply_to, meta.references, meta.protected);
 
     let all: Vec<String> = draft
         .to
@@ -177,7 +175,7 @@ pub async fn send_message(
     .map_err(kern)?;
     // Erst ablegen, wenn alle Teile gebaut sind (alles oder nichts).
     let ids = db
-        .run(|c| send::enqueue_all(c, &acc.id, &items))
+        .run(|c| send::enqueue_draft(c, &acc.id, &items, draft.draft_id))
         .map_err(kern)?;
     let st = Arc::clone(&state);
     let app2 = app.clone();
