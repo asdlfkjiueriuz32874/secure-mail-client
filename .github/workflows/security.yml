@@ -78,6 +78,10 @@ jobs:
     name: npm audit
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      # Ausdrücklich die öffentliche npm-Registry: Prüfschlüssel und Pakete
+      # kommen dann sicher aus derselben Quelle wie im package-lock.json.
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
     steps:
       - name: Code auschecken
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -98,6 +102,7 @@ jobs:
 
       - name: Signaturen der Pakete prüfen
         run: |
+          echo "npm $(npm -v), Registry $(npm config get registry)"
           npm ci --ignore-scripts
           npm audit signatures
 
