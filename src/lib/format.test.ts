@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { folderLabel, fullDate, listDate, senderName, size } from "./format";
+import { folderLabel, fullDate, listDate, outboxLabel, replyDraft, senderName, size, splitRecipients } from "./format";
 
 describe("format", () => {
   it("Größen", () => {
@@ -32,5 +32,43 @@ describe("format", () => {
     expect(listDate(frueher, now)).toBe("30.11.2026");
     expect(listDate(null, now)).toBe("");
     expect(fullDate(null)).toBe("unbekannt");
+  });
+});
+
+
+describe("Senden", () => {
+  it("Empfänger zerlegen", () => {
+    expect(splitRecipients("a@example.org, b@example.org; c@example.org\n d@example.org,,")).toEqual([
+      "a@example.org",
+      "b@example.org",
+      "c@example.org",
+      "d@example.org",
+    ]);
+    expect(splitRecipients("  ")).toEqual([]);
+  });
+
+  it("Antwort: eigene Adresse entfernt, keine Doppelten", () => {
+    const info = {
+      replyTo: ["bob@example.org"],
+      others: ["Alice@example.org", "carol@example.org", "bob@example.org", "carol@example.org"],
+      subject: "Re: Frage",
+      messageId: "<2@example.org>",
+      references: ["<1@example.org>", "<2@example.org>"],
+      quote: "> Hallo\n",
+      from: "Bob <bob@example.org>",
+    };
+    const einfach = replyDraft(info, "alice@example.org", false, "Bob schrieb:");
+    expect(einfach.to).toBe("bob@example.org");
+    expect(einfach.cc).toBe("");
+    expect(einfach.inReplyTo).toBe("<2@example.org>");
+    expect(einfach.body).toContain("> Hallo");
+    const alle = replyDraft(info, "alice@example.org", true, "Bob schrieb:");
+    expect(alle.cc).toBe("carol@example.org");
+  });
+
+  it("Postausgang-Status", () => {
+    expect(outboxLabel("unclear", false)).toBe("Versandstatus unklar");
+    expect(outboxLabel("accepted", true)).toBe("Gesendet");
+    expect(outboxLabel("accepted", false)).toContain("nachgeholt");
   });
 });

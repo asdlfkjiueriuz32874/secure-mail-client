@@ -82,6 +82,10 @@ fn mutate(rng: &mut Rng, input: &[u8]) -> Vec<u8> {
 fn pruefe(raw: &[u8]) {
     let t = Instant::now();
     let _ = mime::summarize(raw);
+    if let Ok(r) = mime::reply_info(raw) {
+        assert!(r.references.len() <= 50);
+        assert!(r.reply_to.iter().all(|a| !a.contains('\n')));
+    }
     if let Ok(v) = mime::view(raw) {
         // Ausgaben bleiben bereinigt und begrenzt.
         assert!(v.text.len() <= mime::MAX_TEXT);

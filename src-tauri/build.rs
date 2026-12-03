@@ -17,6 +17,11 @@ const COMMANDS: &[&str] = &[
     "list_folders",
     "list_messages",
     "read_message",
+    "send_message",
+    "list_outbox",
+    "resend_outbox",
+    "discard_outbox",
+    "reply_info",
 ];
 
 fn main() {

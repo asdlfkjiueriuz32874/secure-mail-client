@@ -20,6 +20,11 @@
     "allow-sync-account",
     "allow-list-folders",
     "allow-list-messages",
-    "allow-read-message"
+    "allow-read-message",
+    "allow-send-message",
+    "allow-list-outbox",
+    "allow-resend-outbox",
+    "allow-discard-outbox",
+    "allow-reply-info"
   ]
 }

@@ -42,7 +42,7 @@ pub fn transport(
 
 /// Ordnet einen lettre-Fehler ein. Zertifikatsfehler werden über die
 /// Fehlerkette erkannt (rustls-Fehler im io::Error).
-pub(crate) fn classify(e: &lettre::transport::smtp::Error) -> Error {
+pub fn classify(e: &lettre::transport::smtp::Error) -> Error {
     if let Some(tls_err) = find_rustls(e) {
         return match tls_err {
             rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => {

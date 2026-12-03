@@ -2,6 +2,7 @@
 
 mod accounts;
 mod mail;
+mod outbox;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -155,7 +156,9 @@ async fn unlock(
         Ok(())
     })
     .await?;
-    // Nach dem Entsperren Änderungen abgleichen (Konzept Kap. 2).
+    // Unterbrochene Sendevorgänge sind unklar; dann Änderungen abgleichen
+    // (Konzept Kap. 2).
+    outbox::recover(&state);
     let st = Arc::clone(&state);
     tauri::async_runtime::spawn(async move { mail::sync_all(&app, &st).await });
     Ok(())
@@ -340,7 +343,12 @@ pub fn run() {
             mail::sync_account,
             mail::list_folders,
             mail::list_messages,
-            mail::read_message
+            mail::read_message,
+            outbox::send_message,
+            outbox::list_outbox,
+            outbox::resend_outbox,
+            outbox::discard_outbox,
+            outbox::reply_info
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der Anwendung");

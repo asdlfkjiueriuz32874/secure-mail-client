@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-discard-outbox"
+description = "Enables the discard_outbox command without any pre-configured scope."
+commands.allow = ["discard_outbox"]
+
+[[permission]]
+identifier = "deny-discard-outbox"
+description = "Denies the discard_outbox command without any pre-configured scope."
+commands.deny = ["discard_outbox"]
