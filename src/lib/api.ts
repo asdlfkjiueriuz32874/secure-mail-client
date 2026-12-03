@@ -220,6 +220,12 @@ export const resendOutbox = (accountId: string, id: number) => invoke<void>("res
 export const discardOutbox = (accountId: string, id: number) => invoke<void>("discard_outbox", { accountId, id });
 export const replyInfo = (accountId: string, messageId: number) =>
   invoke<ReplyInfo>("reply_info", { accountId, messageId });
+/** Ergebnis eines Löschauftrags. */
+export type DeleteOutcome = { kind: "movedToTrash"; count: number } | { kind: "deleted"; count: number };
+
+/** Löscht Nachrichten: in den Papierkorb, oder endgültig (`permanent`, nur nach Bestätigung). */
+export const deleteMessages = (accountId: string, folderId: number, messageIds: number[], permanent: boolean) =>
+  invoke<DeleteOutcome>("delete_messages", { accountId, folderId, messageIds, permanent });
 export const checkRecipients = (accountId: string, addresses: string[]) =>
   invoke<KeyCheck>("check_recipients", { accountId, addresses });
 export const onOutbox = (cb: (accountId: string) => void): Promise<UnlistenFn> =>

@@ -65,9 +65,45 @@
     messages = await api.listMessages(selected.accountId, selected.folderId);
   }
 
+  // Löschen: in den Papierkorb ohne Rückfrage (wiederherstellbar); im
+  // Papierkorb oder ohne Papierkorb endgültig, nur nach Bestätigung.
+  let confirmDelete = $state(false);
+  let deleting = $state(false);
+  const permanentHere = $derived.by(() => {
+    if (!selected) return false;
+    const fs = folders[selected.accountId] ?? [];
+    const current = fs.find((f) => f.id === selected!.folderId);
+    return current?.specialUse === "trash" || !fs.some((f) => f.specialUse === "trash" && f.selectable);
+  });
+
+  async function removeOpen() {
+    if (!selected || openId === null) return;
+    if (permanentHere && !confirmDelete) {
+      confirmDelete = true;
+      return;
+    }
+    const { accountId, folderId } = selected;
+    const id = openId;
+    deleting = true;
+    error = "";
+    try {
+      await api.deleteMessages(accountId, folderId, [id], permanentHere);
+      messages = messages.filter((m) => m.id !== id);
+      openId = null;
+      reading = null;
+      await loadFolders(accountId);
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      deleting = false;
+      confirmDelete = false;
+    }
+  }
+
   async function open(m: api.MessageRow) {
     if (!selected) return;
     pane = { kind: "read" };
+    confirmDelete = false;
     openId = m.id;
     reading = null;
     try {
@@ -202,6 +238,21 @@
         <Outbox accountId={pane.accountId} />
       {/key}
     {:else if reading}
+      <div class="msg-tools">
+        <button type="button" class="small secondary" onclick={removeOpen} disabled={deleting} data-testid="loeschen">
+          {#if deleting}
+            Wird gelöscht …
+          {:else if permanentHere}
+            {confirmDelete ? "Endgültig löschen bestätigen" : "Endgültig löschen …"}
+          {:else}
+            In den Papierkorb
+          {/if}
+        </button>
+        {#if confirmDelete}
+          <button type="button" class="small secondary" onclick={() => (confirmDelete = false)}>Abbrechen</button>
+          <span class="hint" data-testid="loeschen-hinweis">Die Nachricht wird auf dem Server unwiderruflich entfernt.</span>
+        {/if}
+      </div>
       <MessageView
         result={reading}
         onReply={reading.state === "ok" ? () => reply(false) : undefined}
@@ -329,6 +380,12 @@
   }
   .reader {
     padding: 1rem 1.25rem;
+  }
+  .msg-tools {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    margin-bottom: 0.5rem;
   }
   .pad {
     padding: 0.75rem;

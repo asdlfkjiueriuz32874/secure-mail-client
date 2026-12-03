@@ -27,6 +27,7 @@
     "allow-discard-outbox",
     "allow-reply-info",
     "allow-check-recipients",
+    "allow-delete-messages",
     "allow-export-attachment",
     "allow-list-keys",
     "allow-import-keys-text",

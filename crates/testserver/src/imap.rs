@@ -71,6 +71,11 @@ pub struct Mailstore {
     pub write_commands: usize,
     /// APPEND schlägt fehl (z. B. Ordner voll).
     pub append_fails: bool,
+    /// Server ohne MOVE (RFC 6851) bzw. ohne UIDPLUS (RFC 4315).
+    pub no_move: bool,
+    pub no_uidplus: bool,
+    /// Empfangene EXPUNGE ohne UID (entfernen alle `\Deleted`).
+    pub plain_expunges: usize,
 }
 
 impl Default for Mailstore {
@@ -81,6 +86,9 @@ impl Default for Mailstore {
             body_fetches: 0,
             write_commands: 0,
             append_fails: false,
+            no_move: false,
+            no_uidplus: false,
+            plain_expunges: 0,
         };
         s.create("INBOX", &[]);
         s
@@ -242,6 +250,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> std::io::Result<()> {
     let mut authed = false;
     let mut selected: Option<String> = None;
+    let mut read_write = false;
     loop {
         let Some(line) = read_line(s).await? else {
             return Ok(());
@@ -282,6 +291,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                     match out {
                         Some(o) => {
                             selected = Some(name);
+                            read_write = cmd == "SELECT";
                             let mode = if cmd == "EXAMINE" {
                                 "READ-ONLY"
                             } else {
@@ -304,7 +314,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                             .await?;
                         continue;
                     };
-                    uid_command(s, cfg, &tag, &rest, &sel).await?;
+                    uid_command(s, cfg, &tag, &rest, &line, &sel, read_write).await?;
                     continue;
                 }
                 "APPEND" => {
@@ -312,7 +322,13 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                     continue;
                 }
                 "STORE" | "EXPUNGE" | "COPY" | "MOVE" | "DELETE" | "RENAME" | "CREATE" => {
-                    cfg.store.lock().unwrap().write_commands += 1;
+                    {
+                        let mut st = cfg.store.lock().unwrap();
+                        st.write_commands += 1;
+                        if cmd == "EXPUNGE" {
+                            st.plain_expunges += 1;
+                        }
+                    }
                     s.write_all(format!("{tag} OK\r\n").as_bytes()).await?;
                     continue;
                 }
@@ -400,12 +416,15 @@ async fn append<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn uid_command<S: AsyncWrite + Unpin>(
     s: &mut S,
     cfg: &Config,
     tag: &str,
     rest: &str,
+    line: &str,
     selected: &str,
+    read_write: bool,
 ) -> std::io::Result<()> {
     let mut it = rest.splitn(3, ' ');
     let sub = it.next().unwrap_or("").to_ascii_uppercase();
@@ -481,12 +500,125 @@ async fn uid_command<S: AsyncWrite + Unpin>(
             s.write_all(format!("{tag} OK FETCH\r\n").as_bytes())
                 .await?;
         }
+        "MOVE" | "COPY" | "STORE" | "EXPUNGE" => {
+            let args = parse_args(line);
+            let set = args.get(1).cloned().unwrap_or_default();
+            let reply = {
+                let mut st = cfg.store.lock().unwrap();
+                st.write_commands += 1;
+                let allowed = match sub.as_str() {
+                    "MOVE" => !st.no_move,
+                    "EXPUNGE" => !st.no_uidplus,
+                    _ => true,
+                };
+                if !read_write {
+                    format!("{tag} NO nur lesend gewaehlt\r\n")
+                } else if !allowed {
+                    format!("{tag} BAD nicht unterstuetzt\r\n")
+                } else {
+                    uid_write(&mut st, &sub, &set, &args, selected)
+                        .map(|untagged| format!("{untagged}{tag} OK {sub} erledigt\r\n"))
+                        .unwrap_or_else(|| format!("{tag} NO {sub} fehlgeschlagen\r\n"))
+                }
+            };
+            s.write_all(reply.as_bytes()).await?;
+        }
         _ => {
             cfg.store.lock().unwrap().write_commands += 1;
             s.write_all(format!("{tag} OK\r\n").as_bytes()).await?;
         }
     }
     Ok(())
+}
+
+/// Führt UID MOVE/COPY/STORE/EXPUNGE aus. Gibt die ungetaggten Antworten
+/// zurück (`* n EXPUNGE`), `None` bei unbekanntem Zielordner.
+fn uid_write(
+    st: &mut Mailstore,
+    sub: &str,
+    set: &str,
+    args: &[String],
+    selected: &str,
+) -> Option<String> {
+    let max = st
+        .mailbox(selected)
+        .messages
+        .iter()
+        .map(|m| m.uid)
+        .max()
+        .unwrap_or(0);
+    let mut out = String::new();
+    match sub {
+        "COPY" | "MOVE" => {
+            let dest = args.get(2)?.clone();
+            if !st.mailboxes.iter().any(|m| m.name == dest) {
+                return None;
+            }
+            let picked: Vec<Msg> = st
+                .mailbox(selected)
+                .messages
+                .iter()
+                .filter(|m| in_set(set, m.uid, max))
+                .cloned()
+                .collect();
+            for m in &picked {
+                let flags: Vec<&str> = m
+                    .flags
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|f| *f != "\\Deleted")
+                    .collect();
+                st.add(&dest, &m.raw, &flags);
+            }
+            if sub == "MOVE" {
+                out = remove(st.mailbox(selected), |m| in_set(set, m.uid, max));
+            }
+        }
+        "STORE" => {
+            let op = args
+                .get(2)
+                .map(|a| a.to_ascii_uppercase())
+                .unwrap_or_default();
+            let flags: Vec<String> = args[3..]
+                .iter()
+                .map(|f| f.trim_matches(|c| c == '(' || c == ')').to_owned())
+                .filter(|f| !f.is_empty())
+                .collect();
+            for m in st
+                .mailbox(selected)
+                .messages
+                .iter_mut()
+                .filter(|m| in_set(set, m.uid, max))
+            {
+                for f in &flags {
+                    if op.starts_with('+') && !m.flags.contains(f) {
+                        m.flags.push(f.clone());
+                    } else if op.starts_with('-') {
+                        m.flags.retain(|x| x != f);
+                    }
+                }
+            }
+        }
+        "EXPUNGE" => {
+            out = remove(st.mailbox(selected), |m| {
+                in_set(set, m.uid, max) && m.flags.iter().any(|f| f == "\\Deleted")
+            });
+        }
+        _ => {}
+    }
+    Some(out)
+}
+
+/// Entfernt Nachrichten und meldet sie als `* n EXPUNGE` (absteigend).
+fn remove(mb: &mut Mailbox, pick: impl Fn(&Msg) -> bool) -> String {
+    let mut out = String::new();
+    for i in (0..mb.messages.len()).rev() {
+        if pick(&mb.messages[i]) {
+            mb.messages.remove(i);
+            out.push_str(&format!("* {} EXPUNGE\r\n", i + 1));
+        }
+    }
+    out
 }
 
 /// Beantwortet einen Befehl. `false` = Verbindung beenden.
@@ -503,9 +635,17 @@ async fn respond<S: AsyncWrite + Unpin>(
     match cmd {
         "CAPABILITY" => {
             let caps = if login_disabled {
-                "IMAP4rev1 LOGINDISABLED"
+                "IMAP4rev1 LOGINDISABLED".to_owned()
             } else {
-                "IMAP4rev1 AUTH=PLAIN"
+                let st = cfg.store.lock().unwrap();
+                let mut c = String::from("IMAP4rev1 AUTH=PLAIN");
+                if !st.no_move {
+                    c.push_str(" MOVE");
+                }
+                if !st.no_uidplus {
+                    c.push_str(" UIDPLUS");
+                }
+                c
             };
             s.write_all(
                 format!("* CAPABILITY {caps}\r\n{tag} OK CAPABILITY erledigt\r\n").as_bytes(),
