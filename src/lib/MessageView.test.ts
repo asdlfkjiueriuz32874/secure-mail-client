@@ -1,6 +1,6 @@
 // Sicherheitstests der Leseansicht: Fremder Inhalt darf nie als HTML wirken.
-import { cleanup, render, screen } from "@testing-library/svelte";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReadResult } from "./api";
 import MessageView from "./MessageView.svelte";
 
@@ -77,5 +77,31 @@ describe("MessageView", () => {
     expect(container.textContent).toContain("rechnung.pdf");
     expect(container.textContent).toContain("2 KB");
     expect(container.querySelector("a, iframe, object, embed")).toBeNull();
+  });
+
+  it("Anhang speichern erst nach Hinweis und Bestätigung", async () => {
+    const onExport = vi.fn(async () => ({ saved: true, path: "/home/test/Downloads/rechnung.pdf" }));
+    render(MessageView, {
+      result: result("x", { attachments: [{ index: 0, name: "rechnung.pdf", mime: "application/pdf", size: 10 }] }),
+      onExport,
+    });
+    await fireEvent.click(screen.getByText("Speichern …"));
+    expect(onExport).not.toHaveBeenCalled();
+    expect(screen.getByText(/nicht auf Schadsoftware geprüft/)).toBeTruthy();
+    expect(screen.getByText(/unverschlüsselte Kopie/)).toBeTruthy();
+    await fireEvent.click(screen.getByText("Ungeprüft speichern …"));
+    expect(onExport).toHaveBeenCalledWith(0);
+    expect(await screen.findByText(/Gespeichert unter/)).toBeTruthy();
+  });
+
+  it("Abbrechen speichert nichts", async () => {
+    const onExport = vi.fn(async () => ({ saved: true, path: "/x" }));
+    render(MessageView, {
+      result: result("x", { attachments: [{ index: 0, name: "a.bin", mime: "application/octet-stream", size: 1 }] }),
+      onExport,
+    });
+    await fireEvent.click(screen.getByText("Speichern …"));
+    await fireEvent.click(screen.getByText("Abbrechen"));
+    expect(onExport).not.toHaveBeenCalled();
   });
 });

@@ -22,6 +22,7 @@ const COMMANDS: &[&str] = &[
     "resend_outbox",
     "discard_outbox",
     "reply_info",
+    "export_attachment",
 ];
 
 fn main() {

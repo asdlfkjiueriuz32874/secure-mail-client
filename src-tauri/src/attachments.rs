@@ -1,0 +1,95 @@
+//! Anhänge speichern (Klartextkopie auf ausdrückliche Anweisung).
+//!
+//! Entscheidung des Inhabers (AGENTS.md Abschn. 8): kein Virenscanner;
+//! Anhänge nur nach ausdrücklicher Bestätigung. Die Oberfläche fragt vorher
+//! nach und weist auf die ungeprüfte Klartextkopie hin. Den Zielpfad wählt
+//! der Nutzer im Systemdialog, den der Kern öffnet; die Oberfläche kann
+//! keinen Pfad vorgeben.
+//! Sicherer Fehlerzustand: Wird während des Dialogs gesperrt, wird nichts
+//! geschrieben.
+
+use std::sync::Arc;
+
+use mailkern::store::{self, Db, VaultDb};
+use mailkern::{export, mime};
+use serde::Serialize;
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
+
+use crate::{AppState, CmdResult};
+
+fn kern(e: mailkern::Error) -> String {
+    e.to_string()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportResult {
+    /// `false`: im Dialog abgebrochen.
+    saved: bool,
+    path: Option<String>,
+}
+
+#[tauri::command]
+pub async fn export_attachment(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    message_id: i64,
+    index: usize,
+) -> CmdResult<ExportResult> {
+    let vault = state
+        .vault()
+        .ok_or_else(|| tresor::Error::Locked.to_string())?;
+    let db = VaultDb::new(vault.clone()).ok_or_else(|| tresor::Error::Locked.to_string())?;
+    let session = vault.current_session();
+    let raw = db
+        .run(|c| store::message_raw(c, &account_id, message_id))
+        .map_err(kern)?
+        .ok_or_else(|| kern(mailkern::Error::MessageTooLarge))?;
+    let att = tauri::async_runtime::spawn_blocking(move || mime::attachment(&raw, index))
+        .await
+        .map_err(|_| "Interner Fehler.".to_owned())?
+        .map_err(kern)?;
+
+    // Systemdialog im Kern; Name nur als bereinigter Vorschlag.
+    let name = att.name.clone();
+    let app2 = app.clone();
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        let mut d = app2
+            .dialog()
+            .file()
+            .set_file_name(&name)
+            .set_title("Anhang speichern");
+        if let Ok(dl) = tauri::Manager::path(&app2).download_dir() {
+            d = d.set_directory(dl);
+        }
+        d.blocking_save_file()
+    })
+    .await
+    .map_err(|_| "Interner Fehler.".to_owned())?;
+
+    let Some(chosen) = chosen else {
+        return Ok(ExportResult {
+            saved: false,
+            path: None,
+        });
+    };
+    let path = chosen
+        .into_path()
+        .map_err(|_| "Dieser Speicherort wird nicht unterstützt.".to_owned())?;
+
+    // Nach dem Dialog: nur schreiben, wenn dieselbe Sitzung noch entsperrt ist.
+    if vault.current_session() != session || session.is_none() {
+        return Err(kern(mailkern::Error::Cancelled));
+    }
+    let shown = path.display().to_string();
+    tauri::async_runtime::spawn_blocking(move || export::write(&path, &att.data))
+        .await
+        .map_err(|_| "Interner Fehler.".to_owned())?
+        .map_err(kern)?;
+    Ok(ExportResult {
+        saved: true,
+        path: Some(shown),
+    })
+}
