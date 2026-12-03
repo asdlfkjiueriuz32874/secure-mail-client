@@ -101,10 +101,33 @@ jobs:
         run: npm audit --audit-level=low
 
       - name: Signaturen der Pakete prüfen
+        env:
+          # Eigener, leerer npm-Cache.
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-cache
+        # Bei EMISSINGSIGNATUREKEY zeigt die Diagnose, welche Schlüssel und
+        # Attestierungen die Registry diesem Runner liefert. Der Job scheitert
+        # trotzdem; die Prüfung bleibt unverändert streng.
         run: |
           echo "npm $(npm -v), Registry $(npm config get registry)"
+          set -o pipefail
           npm ci --ignore-scripts
-          npm audit signatures
+          if npm audit signatures 2>&1 | tee "$RUNNER_TEMP/signatures.log"; then
+            exit 0
+          fi
+          echo "::group::Diagnose: Antworten der Registry"
+          curl -sS -D - -o "$RUNNER_TEMP/keys.json" https://registry.npmjs.org/-/npm/v1/keys \
+            | grep -iE '^(cf-ray|cf-cache-status|age|date|etag|last-modified):' || true
+          jq -c '[.keys[] | {keyid, expires}]' "$RUNNER_TEMP/keys.json" || true
+          grep -oE '[^ ]+@[0-9][^ ]* has attestations' "$RUNNER_TEMP/signatures.log" \
+            | sed 's/ has attestations//' | sort -u | while read -r spec; do
+              echo "--- $spec"
+              curl -sS -D - -o "$RUNNER_TEMP/att.json" "https://registry.npmjs.org/-/npm/v1/attestations/$spec" \
+                | grep -iE '^(cf-ray|cf-cache-status|age|date|etag|last-modified):' || true
+              jq -c '[.attestations[] | {predicateType, hint: .bundle.verificationMaterial.publicKey.hint}]' \
+                "$RUNNER_TEMP/att.json" || true
+            done
+          echo "::endgroup::"
+          exit 1
 
   gitleaks:
     name: Gitleaks
