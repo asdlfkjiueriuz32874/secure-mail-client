@@ -355,6 +355,7 @@ pub fn run() {
             outbox::resend_outbox,
             outbox::discard_outbox,
             outbox::reply_info,
+            outbox::check_recipients,
             attachments::export_attachment,
             keys::list_keys,
             keys::import_keys_text,

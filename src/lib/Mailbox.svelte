@@ -5,26 +5,27 @@
   import MessageView from "./MessageView.svelte";
   import Compose from "./Compose.svelte";
   import Outbox from "./Outbox.svelte";
-  import { replyDraft } from "./format";
+  import { emptyDraft, replyDraft, type ComposeDraft } from "./format";
 
-  type Draft = { to: string; cc: string; subject: string; body: string; inReplyTo: string | null; references: string[] };
+  type Draft = ComposeDraft;
   // Rechter Bereich: Lesen, Schreiben oder Postausgang.
   let pane = $state<
     { kind: "read" } | { kind: "compose"; accountId: string; draft: Draft } | { kind: "outbox"; accountId: string }
   >({ kind: "read" });
 
   function compose(accountId: string) {
-    pane = { kind: "compose", accountId, draft: { to: "", cc: "", subject: "", body: "", inReplyTo: null, references: [] } };
+    pane = { kind: "compose", accountId, draft: emptyDraft() };
   }
 
   async function reply(all: boolean) {
     if (!selected || openId === null) return;
     const accountId = selected.accountId;
     const own = accounts.find((a) => a.id === accountId)?.email ?? "";
+    const messageId = openId;
     await guard(async () => {
-      const info = await api.replyInfo(accountId, openId!);
+      const info = await api.replyInfo(accountId, messageId);
       const intro = `${info.from || "Absender"} schrieb:`;
-      pane = { kind: "compose", accountId, draft: replyDraft(info, own, all, intro) };
+      pane = { kind: "compose", accountId, draft: replyDraft(info, messageId, own, all, intro) };
     });
   }
 

@@ -26,6 +26,7 @@
     "allow-resend-outbox",
     "allow-discard-outbox",
     "allow-reply-info",
+    "allow-check-recipients",
     "allow-export-attachment",
     "allow-list-keys",
     "allow-import-keys-text",

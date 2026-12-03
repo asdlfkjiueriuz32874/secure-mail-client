@@ -22,7 +22,7 @@ use openpgp::parse::stream::{
     VerificationError, VerificationHelper,
 };
 use openpgp::serialize::stream::{Armorer, Encryptor, LiteralWriter, Message, Recipient, Signer};
-use openpgp::types::SymmetricAlgorithm;
+use openpgp::types::{HashAlgorithm, SymmetricAlgorithm};
 use sequoia_openpgp as openpgp;
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -320,7 +320,9 @@ pub fn encrypt(data: &[u8], recipients: &[Cert], signer: Option<&Cert>) -> Resul
                     .map_err(|_| Error::NoSecretKey)?;
                 // Absichtlicher Empfänger (Intended Recipient) gegen
                 // Weiterleitungsangriffe.
-                let mut s = Signer::new(m, pair).map_err(|_| Error::Encryption)?;
+                let mut s = Signer::new(m, pair)
+                    .and_then(|s| s.hash_algo(HashAlgorithm::SHA512))
+                    .map_err(|_| Error::Encryption)?;
                 for r in recipients {
                     s = s.add_intended_recipient(r);
                 }
@@ -363,6 +365,7 @@ pub fn sign_detached(data: &[u8], signer: &Cert) -> Result<Vec<u8>> {
             .build()
             .map_err(|_| Error::Encryption)?;
         let mut s = Signer::new(m, pair)
+            .and_then(|s| s.hash_algo(HashAlgorithm::SHA512))
             .map_err(|_| Error::Encryption)?
             .detached()
             .build()

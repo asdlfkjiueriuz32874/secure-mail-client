@@ -136,7 +136,18 @@ fn store(
         "DELETE FROM pgp_key_emails WHERE fingerprint = ?1",
         [&info.fingerprint],
     )?;
-    for e in &info.emails {
+    // Index auch für widerrufene oder unsichere Schlüssel (deren gültige
+    // Adressen leer sind), damit der Versand den Grund nennen kann. Ob ein
+    // Schlüssel nutzbar ist, entscheidet immer `keys::evaluate`.
+    let mut emails: Vec<String> = info
+        .user_ids
+        .iter()
+        .filter_map(|u| keys::email_of(u))
+        .chain(info.emails.iter().cloned())
+        .collect();
+    emails.sort();
+    emails.dedup();
+    for e in &emails {
         conn.execute(
             "INSERT OR IGNORE INTO pgp_key_emails (fingerprint, email) VALUES (?1, ?2)",
             params![info.fingerprint, e],
@@ -363,4 +374,109 @@ pub fn public_keys(conn: &Connection) -> Result<Vec<Cert>> {
         .into_iter()
         .map(|(_, d, _)| Ok(parse_cert(&d)?.strip_secret_key_material()))
         .collect()
+}
+
+/// Warum für einen Empfänger kein nutzbarer Schlüssel vorhanden ist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyProblem {
+    /// Kein Schlüssel mit dieser Adresse.
+    Missing,
+    /// Schlüssel oder Benutzerkennung widerrufen.
+    Revoked,
+    Expired,
+    /// Unsicheres Verfahren oder ungenügende Selbstsignatur.
+    Weak,
+    /// Gültig, aber ohne Unterschlüssel zum Verschlüsseln.
+    NoEncryption,
+}
+
+/// Schlüsselstatus eines Empfängers (für Oberfläche und Versandsperre).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipientKey {
+    pub email: String,
+    /// Gewählter Schlüssel, wenn nutzbar.
+    pub fingerprint: Option<String>,
+    pub problem: Option<KeyProblem>,
+}
+
+/// Schlüssel für einen Empfänger: der neueste nutzbare, sonst der Grund,
+/// warum keiner nutzbar ist (Grund des neuesten vorhandenen Schlüssels).
+pub fn recipient_key(
+    conn: &Connection,
+    email: &str,
+    now: i64,
+) -> Result<(RecipientKey, Option<Cert>)> {
+    let email = email.trim().to_lowercase();
+    if let Some((cert, info)) = encryption_key(conn, &email, now)? {
+        return Ok((
+            RecipientKey {
+                email,
+                fingerprint: Some(info.fingerprint),
+                problem: None,
+            },
+            Some(cert),
+        ));
+    }
+    let mut newest: Option<KeyInfo> = None;
+    for (_, data, _) in rows(
+        conn,
+        "SELECT k.secret, k.data, k.account_id FROM pgp_keys k
+         JOIN pgp_key_emails e ON e.fingerprint = k.fingerprint WHERE e.email = ?1",
+        &[&email],
+    )? {
+        let info = keys::evaluate(&parse_cert(&data)?, now);
+        if newest.as_ref().is_none_or(|n| info.created > n.created) {
+            newest = Some(info);
+        }
+    }
+    let problem = match newest {
+        None => KeyProblem::Missing,
+        Some(i) => match i.status {
+            Status::Revoked => KeyProblem::Revoked,
+            Status::Expired => KeyProblem::Expired,
+            Status::Weak => KeyProblem::Weak,
+            // Gültig, aber die Adresse gehört nicht (mehr) dazu: Benutzerkennung widerrufen.
+            Status::Valid if !i.emails.contains(&email) => KeyProblem::Revoked,
+            Status::Valid => KeyProblem::NoEncryption,
+        },
+    };
+    Ok((
+        RecipientKey {
+            email,
+            fingerprint: None,
+            problem: Some(problem),
+        },
+        None,
+    ))
+}
+
+/// Eigene Schlüssel eines Kontos für den Versand.
+#[derive(Clone, Debug, Default)]
+pub struct OwnKeys {
+    /// Zum Signieren (mit privaten Teilen).
+    pub signer: Option<Cert>,
+    /// Zum Verschlüsseln an sich selbst (nur öffentlicher Teil).
+    pub encrypt: Option<Cert>,
+}
+
+pub fn own_keys(conn: &Connection, account: &str, now: i64) -> Result<OwnKeys> {
+    let signer = signing_key(conn, account, now)?.map(|(c, _)| c);
+    let mut encrypt: Option<(Cert, KeyInfo)> = None;
+    for cert in secret_keys(conn, account)? {
+        let info = keys::evaluate(&cert, now);
+        if info.status == Status::Valid
+            && info.can_encrypt
+            && encrypt
+                .as_ref()
+                .is_none_or(|(_, b)| info.created > b.created)
+        {
+            encrypt = Some((cert.strip_secret_key_material(), info));
+        }
+    }
+    Ok(OwnKeys {
+        signer,
+        encrypt: encrypt.map(|(c, _)| c),
+    })
 }

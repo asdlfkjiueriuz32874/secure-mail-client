@@ -273,6 +273,29 @@ pub fn open(raw: &[u8], secrets: &[Cert], publics: &[Cert]) -> Result<Opened> {
     })
 }
 
+/// Ist die Nachricht nach RFC 3156 verschlüsselt? (Ohne Entschlüsseln.)
+pub fn is_encrypted(raw: &[u8]) -> bool {
+    matches!(
+        content_type(raw),
+        Some((ct, Some(p), _)) if ct == "multipart/encrypted" && p == "application/pgp-encrypted"
+    )
+}
+
+/// Angaben für eine Antwort. Betreff und Zitat stammen aus dem geöffneten
+/// (ggf. entschlüsselten) Inhalt, nie aus dem Geheimtext. Lässt sich eine
+/// verschlüsselte Nachricht nicht entschlüsseln, gibt es keine Antwortvorlage.
+pub fn reply_info(raw: &[u8], secrets: &[Cert], publics: &[Cert]) -> Result<mime::ReplyInfo> {
+    let opened = open(raw, secrets, publics)?;
+    if opened.crypto.decrypt_error.is_some() {
+        return Err(Error::Decryption);
+    }
+    let mut info = mime::reply_info(raw)?;
+    info.subject = mime::reply_subject(&opened.view.subject);
+    info.quote = mime::quote(&opened.view.text);
+    info.encrypted = opened.crypto.encrypted || is_encrypted(raw);
+    Ok(info)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

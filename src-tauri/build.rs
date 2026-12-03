@@ -22,6 +22,7 @@ const COMMANDS: &[&str] = &[
     "resend_outbox",
     "discard_outbox",
     "reply_info",
+    "check_recipients",
     "export_attachment",
     "list_keys",
     "import_keys_text",

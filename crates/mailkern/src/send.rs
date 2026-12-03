@@ -13,18 +13,23 @@
 //! 3. Nach `accepted` wird die Kopie in „Gesendet“ abgelegt (`sent_copy`).
 //!    Schlägt das fehl, wird nur die Kopie später nachgeholt.
 //!
-//! Bcc-Empfänger stehen nur im Umschlag, nicht in der Nachricht.
+//! Bcc-Empfänger stehen nur im Umschlag, nicht in der Nachricht. Verschlüsselt
+//! erhält jeder Bcc-Empfänger eine eigene Nachricht (siehe [`compose`]).
 
 use lettre::address::Envelope;
-use lettre::message::header::ContentType;
+use lettre::message::header::{ContentTransferEncoding, ContentType};
 use lettre::message::{Mailbox, MessageBuilder};
 use lettre::{Address, AsyncTransport};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
+use sequoia_openpgp::Cert;
+
 use crate::account::Account;
 use crate::error::{Error, Result};
 use crate::imap::ImapSession;
+use crate::openpgp::keystore::{self, OwnKeys, RecipientKey};
+use crate::openpgp::outgoing;
 use crate::store::Db;
 use crate::sync::imap_err;
 use crate::tls::Trust;
@@ -75,10 +80,30 @@ pub struct Outgoing {
     pub env_from: String,
     pub env_to: Vec<String>,
     pub subject: String,
+    /// Kopie in „Gesendet“ ablegen. Getrennte Bcc-Kopien werden nicht abgelegt.
+    pub store_copy: bool,
 }
 
-/// Baut die Nachricht. Prüft alle Eingaben.
-pub fn build(account: &Account, d: Draft) -> Result<Outgoing> {
+/// Schutz einer Nachricht, wie in der Oberfläche gewählt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Protection {
+    pub encrypt: bool,
+    pub sign: bool,
+}
+
+/// Geprüfter Entwurf.
+struct Parsed {
+    from: Mailbox,
+    to: Vec<Mailbox>,
+    cc: Vec<Mailbox>,
+    bcc: Vec<Mailbox>,
+    subject: String,
+    in_reply_to: Option<String>,
+    references: Vec<String>,
+    body: String,
+}
+
+fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
     let to: Vec<Mailbox> = d.to.iter().map(|s| mailbox(s)).collect::<Result<_>>()?;
     let cc: Vec<Mailbox> = d.cc.iter().map(|s| mailbox(s)).collect::<Result<_>>()?;
     let bcc: Vec<Mailbox> = d.bcc.iter().map(|s| mailbox(s)).collect::<Result<_>>()?;
@@ -102,49 +127,223 @@ pub fn build(account: &Account, d: Draft) -> Result<Outgoing> {
         .parse()
         .or_else(|_| account.email.parse())
         .map_err(|_| Error::InvalidInput("Absenderadresse ist ungültig"))?;
-
-    let mut b: MessageBuilder = lettre::Message::builder()
-        .from(from.clone())
-        .subject(subject.clone());
-    for m in &to {
-        b = b.to(m.clone());
-    }
-    for m in &cc {
-        b = b.cc(m.clone());
-    }
-    if let Some(id) = &d.in_reply_to {
-        b = b.in_reply_to(message_id_token(id)?);
-    }
-    let refs: Vec<String> = d
+    let in_reply_to = d.in_reply_to.as_deref().map(message_id_token).transpose()?;
+    let references: Vec<String> = d
         .references
         .iter()
         .map(|r| message_id_token(r))
         .collect::<Result<_>>()?;
-    if !refs.is_empty() {
-        b = b.references(refs.join(" "));
-    }
+    Ok(Parsed {
+        from,
+        to,
+        cc,
+        bcc,
+        subject,
+        in_reply_to,
+        references,
+        // Zeilenenden vereinheitlichen.
+        body: d.body.replace("\r\n", "\n"),
+    })
+}
 
-    let env_to: Vec<Address> = to
-        .iter()
-        .chain(&cc)
-        .chain(&bcc)
-        .map(|m| m.email.clone())
-        .collect();
-    let envelope = Envelope::new(Some(from.email.clone()), env_to.clone())
+/// Message-ID mit Zufallsteil und der Domain des Absenders. Verrät weder
+/// Rechnernamen noch Uhrzeit.
+fn new_message_id(from: &Mailbox) -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("Zufallsquelle nicht verfügbar");
+    let r: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("<{r}@{}>", from.email.domain())
+}
+
+/// Klartextnachricht (`text/plain`, quoted-printable). Bcc steht nur im Umschlag.
+fn plain(p: &Parsed) -> Result<Vec<u8>> {
+    let mut b: MessageBuilder = lettre::Message::builder()
+        .from(p.from.clone())
+        .subject(p.subject.clone())
+        .message_id(Some(new_message_id(&p.from)));
+    for m in &p.to {
+        b = b.to(m.clone());
+    }
+    for m in &p.cc {
+        b = b.cc(m.clone());
+    }
+    if let Some(id) = &p.in_reply_to {
+        b = b.in_reply_to(id.clone());
+    }
+    if !p.references.is_empty() {
+        b = b.references(p.references.join(" "));
+    }
+    let env_to: Vec<Address> =
+        p.to.iter()
+            .chain(&p.cc)
+            .chain(&p.bcc)
+            .map(|m| m.email.clone())
+            .collect();
+    let envelope = Envelope::new(Some(p.from.email.clone()), env_to)
         .map_err(|_| Error::InvalidInput("Empfängeradresse ist ungültig"))?;
-    // Bcc nur im Umschlag; Zeilenenden vereinheitlichen.
-    let body = d.body.replace("\r\n", "\n");
     let msg = b
         .envelope(envelope)
         .header(ContentType::TEXT_PLAIN)
-        .body(body)
+        .header(ContentTransferEncoding::QuotedPrintable)
+        .body(p.body.clone())
         .map_err(|_| Error::InvalidInput("Nachricht kann nicht erstellt werden"))?;
-    Ok(Outgoing {
-        raw: msg.formatted(),
-        env_from: from.email.to_string(),
-        env_to: env_to.iter().map(Address::to_string).collect(),
-        subject,
+    Ok(msg.formatted())
+}
+
+fn addr(m: &Mailbox) -> String {
+    m.email.to_string()
+}
+
+/// Baut die unverschlüsselte, unsignierte Nachricht. Prüft alle Eingaben.
+pub fn build(account: &Account, d: Draft) -> Result<Outgoing> {
+    compose(account, d, Protection::default(), false, &KeySet::default()).map(|mut v| v.remove(0))
+}
+
+/// Empfängeradressen (klein geschrieben) für die Schlüsselsuche. Ungültige
+/// Eingaben werden übersprungen; `compose` lehnt sie später ab.
+pub fn recipient_emails(addresses: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = addresses
+        .iter()
+        .take(MAX_RECIPIENTS)
+        .filter_map(|s| mailbox(s).ok())
+        .map(|m| addr(&m).to_lowercase())
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Schlüsselstatus für die Oberfläche: eigene Schlüssel und je Empfänger.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyCheck {
+    pub can_encrypt: bool,
+    pub can_sign: bool,
+    pub recipients: Vec<RecipientKey>,
+}
+
+/// Vom Kern ermittelte Schlüssel für einen Versand.
+#[derive(Clone, Debug, Default)]
+pub struct KeySet {
+    pub own: OwnKeys,
+    pub recipients: Vec<(RecipientKey, Option<Cert>)>,
+}
+
+impl KeySet {
+    fn cert(&self, m: &Mailbox) -> Option<&Cert> {
+        let e = addr(m).to_lowercase();
+        self.recipients
+            .iter()
+            .find(|(r, _)| r.email == e)
+            .and_then(|(_, c)| c.as_ref())
+    }
+}
+
+/// Sucht eigene Schlüssel und Empfängerschlüssel im Tresor.
+pub fn keyset(conn: &Connection, account: &str, emails: &[String], now: i64) -> Result<KeySet> {
+    Ok(KeySet {
+        own: keystore::own_keys(conn, account, now)?,
+        recipients: emails
+            .iter()
+            .map(|e| keystore::recipient_key(conn, e, now))
+            .collect::<Result<_>>()?,
     })
+}
+
+pub fn check_keys(
+    conn: &Connection,
+    account: &str,
+    addresses: &[String],
+    now: i64,
+) -> Result<KeyCheck> {
+    let ks = keyset(conn, account, &recipient_emails(addresses), now)?;
+    Ok(KeyCheck {
+        can_encrypt: ks.own.encrypt.is_some(),
+        can_sign: ks.own.signer.is_some(),
+        recipients: ks.recipients.into_iter().map(|(r, _)| r).collect(),
+    })
+}
+
+fn with_own(mut certs: Vec<Cert>, own: &Cert) -> Vec<Cert> {
+    certs.push(own.clone());
+    let mut seen = std::collections::HashSet::new();
+    certs.retain(|c| seen.insert(c.fingerprint()));
+    certs
+}
+
+/// Baut die zu sendenden Nachrichten.
+///
+/// - Verschlüsselt: Jeder Empfänger inkl. Bcc braucht einen gültigen
+///   Schlüssel, sonst wird nichts gebaut. Der eigene Schlüssel ist immer
+///   Empfänger. Bcc-Empfänger erhalten je eine eigene Kopie, damit weder
+///   Schlüsselkennung noch Signatur sie gegenüber To/Cc verrät.
+/// - `protected_reply`: Antwort auf eine verschlüsselte Nachricht; nur
+///   verschlüsselt zulässig.
+pub fn compose(
+    account: &Account,
+    d: Draft,
+    protection: Protection,
+    protected_reply: bool,
+    keys: &KeySet,
+) -> Result<Vec<Outgoing>> {
+    if protected_reply && !protection.encrypt {
+        return Err(Error::ProtectedReply);
+    }
+    let p = parse(account, &d)?;
+    let full = plain(&p)?;
+    let env_from = addr(&p.from);
+    let subject = p.subject.clone();
+    let one = |raw: Vec<u8>, env_to: Vec<String>, store_copy: bool| Outgoing {
+        raw,
+        env_from: env_from.clone(),
+        env_to,
+        subject: subject.clone(),
+        store_copy,
+    };
+
+    if !protection.encrypt {
+        let all: Vec<String> = p.to.iter().chain(&p.cc).chain(&p.bcc).map(addr).collect();
+        let raw = if protection.sign {
+            let signer = keys.own.signer.as_ref().ok_or(Error::NoOwnKey)?;
+            outgoing::signed(&full, signer)?
+        } else {
+            full
+        };
+        return Ok(vec![one(raw, all, true)]);
+    }
+
+    let own = keys.own.encrypt.as_ref().ok_or(Error::NoOwnKey)?;
+    let signer = if protection.sign {
+        Some(keys.own.signer.as_ref().ok_or(Error::NoOwnKey)?)
+    } else {
+        None
+    };
+    let missing: Vec<String> =
+        p.to.iter()
+            .chain(&p.cc)
+            .chain(&p.bcc)
+            .filter(|m| keys.cert(m).is_none())
+            .map(addr)
+            .collect();
+    if !missing.is_empty() {
+        return Err(Error::RecipientKeys(missing.join(", ")));
+    }
+    let cert = |m: &Mailbox| keys.cert(m).cloned().ok_or(Error::RecipientKey);
+
+    let visible: Vec<&Mailbox> = p.to.iter().chain(&p.cc).collect();
+    let mut out = Vec::new();
+    if !visible.is_empty() {
+        let certs = with_own(visible.iter().map(|m| cert(m)).collect::<Result<_>>()?, own);
+        let raw = outgoing::encrypted(&full, &certs, signer)?;
+        out.push(one(raw, visible.iter().map(|m| addr(m)).collect(), true));
+    }
+    for (i, m) in p.bcc.iter().enumerate() {
+        let certs = with_own(vec![cert(m)?], own);
+        let raw = outgoing::encrypted(&full, &certs, signer)?;
+        // Ohne sichtbare Empfänger wird die erste Bcc-Kopie abgelegt.
+        out.push(one(raw, vec![addr(m)], visible.is_empty() && i == 0));
+    }
+    Ok(out)
 }
 
 // --------------------------------------------------------------- Postausgang
@@ -194,11 +393,29 @@ pub struct OutboxItem {
 
 pub fn enqueue(conn: &Connection, account: &str, o: &Outgoing) -> Result<i64> {
     conn.execute(
-        "INSERT INTO outbox (account_id, raw, env_from, env_to, subject, status)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'queued')",
-        params![account, o.raw, o.env_from, o.env_to.join("\n"), o.subject],
+        "INSERT INTO outbox (account_id, raw, env_from, env_to, subject, status, sent_copy)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6)",
+        params![
+            account,
+            o.raw,
+            o.env_from,
+            o.env_to.join("\n"),
+            o.subject,
+            !o.store_copy
+        ],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// Legt alle Teile eines Versands gemeinsam ab (alles oder nichts).
+pub fn enqueue_all(conn: &Connection, account: &str, items: &[Outgoing]) -> Result<Vec<i64>> {
+    let tx = conn.unchecked_transaction()?;
+    let ids = items
+        .iter()
+        .map(|o| enqueue(&tx, account, o))
+        .collect::<Result<Vec<_>>>()?;
+    tx.commit()?;
+    Ok(ids)
 }
 
 pub fn list(conn: &Connection, account: &str) -> Result<Vec<OutboxItem>> {
