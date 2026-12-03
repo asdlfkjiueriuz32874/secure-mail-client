@@ -375,6 +375,7 @@ pub fn run() {
             keys::import_found_key,
             keys::publish_key,
             keys::set_key_drop,
+            mail::delete_messages,
             drafts::list_drafts,
             drafts::open_draft,
             drafts::save_draft,

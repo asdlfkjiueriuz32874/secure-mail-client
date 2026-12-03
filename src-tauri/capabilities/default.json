@@ -31,6 +31,7 @@
     "allow-import-found-key",
     "allow-publish-key",
     "allow-set-key-drop",
+    "allow-delete-messages",
     "allow-list-drafts",
     "allow-open-draft",
     "allow-save-draft",

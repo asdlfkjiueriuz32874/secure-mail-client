@@ -100,6 +100,14 @@ pub enum Error {
     #[error("Das Veröffentlichen beim Schlüsselserver ist fehlgeschlagen.")]
     Publish,
 
+    #[error("Endgültiges Löschen muss ausdrücklich bestätigt werden.")]
+    ConfirmPermanentDelete,
+
+    #[error(
+        "Der Server unterstützt kein sicheres Löschen einzelner Nachrichten (MOVE oder UIDPLUS fehlt). Es wurde nichts gelöscht."
+    )]
+    DeleteUnsupported,
+
     #[error("Verschlüsseln oder Signieren ist fehlgeschlagen.")]
     Encryption,
 

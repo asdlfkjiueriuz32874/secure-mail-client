@@ -17,6 +17,7 @@ use mailkern::imap;
 use mailkern::mime::View;
 use mailkern::openpgp::keystore;
 use mailkern::openpgp::pgpmime::{self, Crypto, Opened};
+use mailkern::remove::{self, Outcome};
 use mailkern::store::{self, Db, FolderView, MessageRow, VaultDb};
 use mailkern::sync::{self, Report};
 use serde::Serialize;
@@ -221,4 +222,45 @@ pub async fn read_message(
             crypto: None,
         },
     })
+}
+
+/// Löscht Nachrichten: in den Papierkorb, im Papierkorb (oder ohne einen)
+/// endgültig, das nur mit `permanent` nach Bestätigung in der Oberfläche.
+/// Welche UIDs und Ordner betroffen sind, ermittelt der Kern aus dem Tresor.
+#[tauri::command]
+pub async fn delete_messages(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    folder_id: i64,
+    message_ids: Vec<i64>,
+    permanent: bool,
+) -> CmdResult<Outcome> {
+    let db = db(&state)?;
+    let acc = db.run(|c| account::get(c, &account_id)).map_err(kern)?;
+    let plan = db
+        .run(|c| remove::plan(c, &acc.id, folder_id, &message_ids, permanent))
+        .map_err(kern)?;
+    // Nicht gleichzeitig mit einem Abgleich desselben Kontos.
+    if !state.running.start(&acc.id) {
+        return Err(
+            "Für dieses Konto läuft gerade ein Abgleich. Bitte gleich erneut versuchen.".into(),
+        );
+    }
+    let result = async {
+        let password = state
+            .creds
+            .load(&CredentialKey::new(&acc, Service::Imap))
+            .map_err(kern)?
+            .ok_or_else(|| kern(mailkern::Error::MissingCredentials))?;
+        crate::cancellable(&state, async {
+            let mut s = imap::connect(&acc.imap, &acc.username, &password, &state.trust).await?;
+            let r = remove::execute(&db, &mut s, &acc.id, &plan).await;
+            let _ = s.logout().await;
+            r
+        })
+        .await
+    }
+    .await;
+    state.running.stop(&acc.id);
+    result
 }

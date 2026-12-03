@@ -27,6 +27,7 @@ const COMMANDS: &[&str] = &[
     "import_found_key",
     "publish_key",
     "set_key_drop",
+    "delete_messages",
     "list_drafts",
     "open_draft",
     "save_draft",
