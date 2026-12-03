@@ -1,6 +1,7 @@
 <script lang="ts">
   import * as api from "./api";
   import Accounts from "./Accounts.svelte";
+  import Keys from "./Keys.svelte";
 
   let props: { autoLockMinutes: number } = $props();
 
@@ -34,6 +35,8 @@
 
 <div class="settings">
   <Accounts />
+
+  <Keys />
 
   <section>
     <h2>Automatische Sperre</h2>

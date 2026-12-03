@@ -1,0 +1,366 @@
+//! Schlüsselablage im Tresor.
+//!
+//! - Öffentliche Schlüssel (Kontakte) gelten für alle Konten.
+//! - Private Schlüssel gehören zu genau einem Konto (Kontotrennung). Eine
+//!   eigene Passphrase wird beim Import einmalig entfernt; geschützt sind sie
+//!   danach durch den Tresor (SQLCipher).
+//! - Ein erneuter Import wird mit dem vorhandenen Schlüssel zusammengeführt
+//!   (Vereinigung der Signaturen). Ein Widerruf geht dabei nie verloren.
+
+use openpgp::cert::prelude::*;
+use openpgp::crypto::Password;
+use openpgp::packet::{Key, Packet, key};
+use openpgp::parse::Parse;
+use openpgp::serialize::SerializeInto;
+use rusqlite::{Connection, OptionalExtension, params};
+use sequoia_openpgp as openpgp;
+use serde::Serialize;
+use zeroize::Zeroizing;
+
+use super::keys::{self, KeyInfo, Status};
+use crate::error::{Error, Result};
+
+/// Größte Importdatei.
+pub const MAX_IMPORT: usize = 1024 * 1024;
+/// Höchstzahl an Schlüsseln je Import.
+pub const MAX_KEYS_PER_IMPORT: usize = 50;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportAction {
+    Added,
+    Updated,
+    Unchanged,
+    Rejected,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub fingerprint: Option<String>,
+    pub action: ImportAction,
+    pub secret: bool,
+    pub info: Option<KeyInfo>,
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredKey {
+    #[serde(flatten)]
+    pub info: KeyInfo,
+    pub secret: bool,
+    pub account_id: Option<String>,
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn corrupt() -> Error {
+    Error::InvalidKey("gespeicherter Schlüssel ist beschädigt")
+}
+
+fn parse_cert(data: &[u8]) -> Result<Cert> {
+    Cert::from_bytes(data).map_err(|_| corrupt())
+}
+
+/// Bytes zum Speichern: mit privaten Teilen nur, wenn `secret`.
+fn to_bytes(cert: &Cert, secret: bool) -> Result<Zeroizing<Vec<u8>>> {
+    let v = if secret {
+        cert.as_tsk().to_vec()
+    } else {
+        cert.to_vec()
+    };
+    v.map(Zeroizing::new)
+        .map_err(|_| Error::InvalidKey("Schlüssel kann nicht gespeichert werden"))
+}
+
+/// Entfernt eine Passphrase von allen privaten Teilen.
+fn remove_passphrase(cert: Cert, passphrase: Option<&str>) -> Result<Cert> {
+    let encrypted: Vec<Key<key::SecretParts, key::UnspecifiedRole>> = cert
+        .keys()
+        .secret()
+        .filter(|ka| !ka.key().has_unencrypted_secret())
+        .map(|ka| ka.key().clone())
+        .collect();
+    if encrypted.is_empty() {
+        return Ok(cert);
+    }
+    let pw = Password::from(passphrase.ok_or(Error::PassphraseRequired)?);
+    let primary_fpr = cert.fingerprint();
+    let mut packets: Vec<Packet> = Vec::new();
+    for k in encrypted {
+        let is_primary = k.fingerprint() == primary_fpr;
+        let k = k.decrypt_secret(&pw).map_err(|_| Error::WrongPassphrase)?;
+        packets.push(if is_primary {
+            k.role_into_primary().into()
+        } else {
+            k.role_into_subordinate().into()
+        });
+    }
+    cert.insert_packets(packets)
+        .map(|(c, _)| c)
+        .map_err(|_| Error::InvalidKey("privater Schlüssel kann nicht übernommen werden"))
+}
+
+type Existing = (bool, Vec<u8>, Option<String>);
+
+fn existing(conn: &Connection, fpr: &str) -> Result<Option<Existing>> {
+    Ok(conn
+        .query_row(
+            "SELECT secret, data, account_id FROM pgp_keys WHERE fingerprint = ?1",
+            [fpr],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?)
+}
+
+fn store(
+    conn: &Connection,
+    info: &KeyInfo,
+    secret: bool,
+    data: &[u8],
+    account: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO pgp_keys (fingerprint, account_id, secret, data) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(fingerprint) DO UPDATE SET account_id = excluded.account_id,
+             secret = excluded.secret, data = excluded.data, imported = unixepoch()",
+        params![info.fingerprint, account, secret, data],
+    )?;
+    conn.execute(
+        "DELETE FROM pgp_key_emails WHERE fingerprint = ?1",
+        [&info.fingerprint],
+    )?;
+    for e in &info.emails {
+        conn.execute(
+            "INSERT OR IGNORE INTO pgp_key_emails (fingerprint, email) VALUES (?1, ?2)",
+            params![info.fingerprint, e],
+        )?;
+    }
+    Ok(())
+}
+
+/// Importiert Schlüssel (ASCII oder binär). Private Schlüssel werden dem
+/// Konto `account` zugeordnet; ohne Konto werden sie abgelehnt.
+pub fn import(
+    conn: &mut Connection,
+    data: &[u8],
+    passphrase: Option<&str>,
+    account: Option<&str>,
+) -> Result<Vec<ImportResult>> {
+    import_at(conn, data, passphrase, account, now())
+}
+
+pub fn import_at(
+    conn: &mut Connection,
+    data: &[u8],
+    passphrase: Option<&str>,
+    account: Option<&str>,
+    now: i64,
+) -> Result<Vec<ImportResult>> {
+    if data.is_empty() || data.len() > MAX_IMPORT {
+        return Err(Error::InvalidKey(
+            "Datei ist leer oder zu groß (höchstens 1 MB)",
+        ));
+    }
+    if let Some(a) = account {
+        crate::account::get(conn, a)?;
+    }
+    let parser = CertParser::from_bytes(data)
+        .map_err(|_| Error::InvalidKey("keine OpenPGP-Schlüssel erkannt"))?;
+    let parsed: Vec<_> = parser.take(MAX_KEYS_PER_IMPORT + 1).collect();
+    if parsed.is_empty() || parsed.iter().all(|r| r.is_err()) {
+        return Err(Error::InvalidKey("keine OpenPGP-Schlüssel erkannt"));
+    }
+    if parsed.len() > MAX_KEYS_PER_IMPORT {
+        return Err(Error::InvalidKey(
+            "zu viele Schlüssel in einer Datei (höchstens 50)",
+        ));
+    }
+
+    let tx = conn.transaction()?;
+    let mut results = Vec::new();
+    for item in parsed {
+        let rejected = |msg: &str| ImportResult {
+            fingerprint: None,
+            action: ImportAction::Rejected,
+            secret: false,
+            info: None,
+            message: Some(msg.to_owned()),
+        };
+        let Ok(cert) = item else {
+            results.push(rejected("Schlüssel ist beschädigt und wurde übersprungen."));
+            continue;
+        };
+        let secret = cert.is_tsk();
+        if secret && account.is_none() {
+            results.push(rejected("Privater Schlüssel: bitte ein Konto zuordnen."));
+            continue;
+        }
+        let cert = if secret {
+            match remove_passphrase(cert, passphrase) {
+                Ok(c) => c,
+                Err(e) => {
+                    // Ganz oder gar nicht: nichts halb importieren.
+                    tx.rollback()?;
+                    return Err(e);
+                }
+            }
+        } else {
+            cert
+        };
+        let fpr = cert.fingerprint().to_hex();
+
+        let (merged, was_secret, old_account, old_data) = match existing(&tx, &fpr)? {
+            None => (cert, false, None, None),
+            Some((old_secret, old_data, old_account)) => {
+                let old_data = Zeroizing::new(old_data);
+                let old = parse_cert(&old_data)?;
+                let m = old.merge_public_and_secret(cert).map_err(|_| {
+                    Error::InvalidKey("Schlüssel kann nicht zusammengeführt werden")
+                })?;
+                (m, old_secret, old_account, Some(old_data))
+            }
+        };
+        if was_secret && secret && old_account.as_deref() != account {
+            results.push(rejected(
+                "Dieser private Schlüssel gehört bereits zu einem anderen Konto.",
+            ));
+            continue;
+        }
+        let keep_secret = secret || was_secret;
+        let target_account = if was_secret {
+            old_account.clone()
+        } else if secret {
+            account.map(str::to_owned)
+        } else {
+            None
+        };
+        let info = keys::evaluate(&merged, now);
+        let bytes = to_bytes(&merged, keep_secret)?;
+        let action = match &old_data {
+            None => ImportAction::Added,
+            Some(old) if **old == *bytes => ImportAction::Unchanged,
+            Some(_) => ImportAction::Updated,
+        };
+        if action != ImportAction::Unchanged {
+            store(&tx, &info, keep_secret, &bytes, target_account.as_deref())?;
+        }
+        results.push(ImportResult {
+            fingerprint: Some(fpr),
+            action,
+            secret,
+            info: Some(info),
+            message: None,
+        });
+    }
+    tx.commit()?;
+    Ok(results)
+}
+
+/// Gespeicherte Zeile: privat?, Daten, Konto.
+type Row = (bool, Zeroizing<Vec<u8>>, Option<String>);
+
+fn rows(conn: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<Row>> {
+    let mut st = conn.prepare(sql)?;
+    let v = st
+        .query_map(p, |r| {
+            Ok((
+                r.get::<_, bool>(0)?,
+                Zeroizing::new(r.get::<_, Vec<u8>>(1)?),
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(v)
+}
+
+pub fn list(conn: &Connection) -> Result<Vec<StoredKey>> {
+    list_at(conn, now())
+}
+
+pub fn list_at(conn: &Connection, now: i64) -> Result<Vec<StoredKey>> {
+    rows(
+        conn,
+        "SELECT secret, data, account_id FROM pgp_keys ORDER BY imported DESC, fingerprint",
+        &[],
+    )?
+    .into_iter()
+    .map(|(secret, data, account_id)| {
+        Ok(StoredKey {
+            info: keys::evaluate(&parse_cert(&data)?, now),
+            secret,
+            account_id,
+        })
+    })
+    .collect()
+}
+
+pub fn delete(conn: &Connection, fingerprint: &str) -> Result<()> {
+    if conn.execute("DELETE FROM pgp_keys WHERE fingerprint = ?1", [fingerprint])? == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(())
+}
+
+/// Schlüssel zum Verschlüsseln an `email`: der neueste nutzbare.
+pub fn encryption_key(conn: &Connection, email: &str, now: i64) -> Result<Option<(Cert, KeyInfo)>> {
+    let email = email.trim().to_lowercase();
+    let mut best: Option<(Cert, KeyInfo)> = None;
+    for (_, data, _) in rows(
+        conn,
+        "SELECT k.secret, k.data, k.account_id FROM pgp_keys k
+         JOIN pgp_key_emails e ON e.fingerprint = k.fingerprint WHERE e.email = ?1",
+        &[&email],
+    )? {
+        let cert = parse_cert(&data)?.strip_secret_key_material();
+        let info = keys::evaluate(&cert, now);
+        if info.can_encrypt
+            && info.emails.contains(&email)
+            && best.as_ref().is_none_or(|(_, b)| info.created > b.created)
+        {
+            best = Some((cert, info));
+        }
+    }
+    Ok(best)
+}
+
+/// Privater Schlüssel eines Kontos zum Signieren (der neueste nutzbare).
+pub fn signing_key(conn: &Connection, account: &str, now: i64) -> Result<Option<(Cert, KeyInfo)>> {
+    let mut best: Option<(Cert, KeyInfo)> = None;
+    for cert in secret_keys(conn, account)? {
+        let info = keys::evaluate(&cert, now);
+        if info.status == Status::Valid
+            && info.can_sign
+            && best.as_ref().is_none_or(|(_, b)| info.created > b.created)
+        {
+            best = Some((cert, info));
+        }
+    }
+    Ok(best)
+}
+
+/// Alle privaten Schlüssel eines Kontos (zum Entschlüsseln, auch abgelaufene).
+pub fn secret_keys(conn: &Connection, account: &str) -> Result<Vec<Cert>> {
+    rows(
+        conn,
+        "SELECT secret, data, account_id FROM pgp_keys WHERE account_id = ?1 AND secret = 1",
+        &[&account],
+    )?
+    .into_iter()
+    .map(|(_, d, _)| parse_cert(&d))
+    .collect()
+}
+
+/// Alle Schlüssel ohne private Teile (zum Prüfen von Signaturen).
+pub fn public_keys(conn: &Connection) -> Result<Vec<Cert>> {
+    rows(conn, "SELECT secret, data, account_id FROM pgp_keys", &[])?
+        .into_iter()
+        .map(|(_, d, _)| Ok(parse_cert(&d)?.strip_secret_key_material()))
+        .collect()
+}

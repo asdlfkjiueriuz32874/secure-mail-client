@@ -26,6 +26,12 @@
     "allow-resend-outbox",
     "allow-discard-outbox",
     "allow-reply-info",
-    "allow-export-attachment"
+    "allow-export-attachment",
+    "allow-list-keys",
+    "allow-import-keys-text",
+    "allow-import-keys-file",
+    "allow-import-keys-pending",
+    "allow-cancel-key-import",
+    "allow-delete-key"
   ]
 }

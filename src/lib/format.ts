@@ -107,3 +107,22 @@ export function outboxLabel(status: string, sentCopy: boolean): string {
       return status;
   }
 }
+
+/** Fingerabdruck in Vierergruppen, wie er zum Vergleichen vorgelesen wird. */
+export function fingerprint(fpr: string): string {
+  return (fpr.toUpperCase().match(/.{1,4}/g) ?? []).join(" ");
+}
+
+export const keyStatusLabel: Record<string, string> = {
+  valid: "Gültig",
+  revoked: "Widerrufen",
+  expired: "Abgelaufen",
+  weak: "Unsicher",
+};
+
+export const importActionLabel: Record<string, string> = {
+  added: "hinzugefügt",
+  updated: "aktualisiert",
+  unchanged: "unverändert",
+  rejected: "abgelehnt",
+};

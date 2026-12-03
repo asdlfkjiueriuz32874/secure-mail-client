@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-keys-file"
+description = "Enables the import_keys_file command without any pre-configured scope."
+commands.allow = ["import_keys_file"]
+
+[[permission]]
+identifier = "deny-import-keys-file"
+description = "Denies the import_keys_file command without any pre-configured scope."
+commands.deny = ["import_keys_file"]

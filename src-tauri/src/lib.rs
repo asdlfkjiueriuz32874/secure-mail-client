@@ -2,6 +2,7 @@
 
 mod accounts;
 mod attachments;
+mod keys;
 mod mail;
 mod outbox;
 
@@ -35,6 +36,7 @@ pub(crate) struct AppState {
     pub(crate) lock_gen: watch::Sender<u64>,
     pub(crate) trust: Trust,
     pub(crate) running: mail::Running,
+    pub(crate) pending_keys: keys::Pending,
 }
 
 impl AppState {
@@ -50,6 +52,7 @@ impl AppState {
             v.lock();
         }
         self.session_creds.clear();
+        self.pending_keys.clear();
     }
 }
 
@@ -324,6 +327,7 @@ pub fn run() {
                 lock_gen: watch::channel(0).0,
                 trust: Trust::Platform,
                 running: Default::default(),
+                pending_keys: Default::default(),
             });
             spawn_lock_watcher(app.handle().clone(), Arc::clone(&state));
             spawn_sync_timer(app.handle().clone(), Arc::clone(&state));
@@ -351,7 +355,13 @@ pub fn run() {
             outbox::resend_outbox,
             outbox::discard_outbox,
             outbox::reply_info,
-            attachments::export_attachment
+            attachments::export_attachment,
+            keys::list_keys,
+            keys::import_keys_text,
+            keys::import_keys_file,
+            keys::import_keys_pending,
+            keys::cancel_key_import,
+            keys::delete_key
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der Anwendung");
