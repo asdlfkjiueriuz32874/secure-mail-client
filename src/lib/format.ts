@@ -68,13 +68,28 @@ export function splitRecipients(s: string): string[] {
     .filter((x) => x.length > 0);
 }
 
+/** Vorbelegung des Schreibfensters. */
+export interface ComposeDraft {
+  to: string;
+  cc: string;
+  subject: string;
+  body: string;
+  /** Lokale Nachricht, auf die geantwortet wird. */
+  replyTo: number | null;
+  /** Antwort auf eine verschlüsselte Nachricht. */
+  encrypted: boolean;
+}
+
+export const emptyDraft = (): ComposeDraft => ({ to: "", cc: "", subject: "", body: "", replyTo: null, encrypted: false });
+
 /** Vorbelegung für eine Antwort; eigene Adresse wird bei „Allen antworten“ entfernt. */
 export function replyDraft(
-  info: { replyTo: string[]; others: string[]; subject: string; messageId: string | null; references: string[]; quote: string; from: string },
+  info: { replyTo: string[]; others: string[]; subject: string; quote: string; encrypted: boolean },
+  messageId: number,
   own: string,
   all: boolean,
   intro: string,
-): { to: string; cc: string; subject: string; body: string; inReplyTo: string | null; references: string[] } {
+): ComposeDraft {
   const self = own.toLowerCase();
   const to = info.replyTo.filter((a) => a.toLowerCase() !== self);
   const cc = all
@@ -85,8 +100,8 @@ export function replyDraft(
     cc: [...new Set(cc)].join(", "),
     subject: info.subject,
     body: `\n\n${intro}\n${info.quote}`,
-    inReplyTo: info.messageId,
-    references: info.references,
+    replyTo: messageId,
+    encrypted: info.encrypted,
   };
 }
 
@@ -107,6 +122,15 @@ export function outboxLabel(status: string, sentCopy: boolean): string {
       return status;
   }
 }
+
+/** Grund, warum für einen Empfänger nicht verschlüsselt werden kann. */
+export const keyProblemLabel: Record<string, string> = {
+  missing: "kein Schlüssel",
+  revoked: "Schlüssel widerrufen",
+  expired: "Schlüssel abgelaufen",
+  weak: "Schlüssel unsicher",
+  noEncryption: "Schlüssel kann nicht verschlüsseln",
+};
 
 /** Fingerabdruck in Vierergruppen, wie er zum Vergleichen vorgelesen wird. */
 export function fingerprint(fpr: string): string {

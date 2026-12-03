@@ -1,9 +1,12 @@
 //! Befehle für Schreiben, Antworten und Postausgang.
 //!
 //! Vertrauensgrenze: Entwurf aus der Oberfläche → Kern (alle Felder werden in
-//! `mailkern::send::build` geprüft). Gesendet wird nur im entsperrten Zustand;
-//! eine Sperre bricht den Versand ab, der Eintrag wird beim nächsten
-//! Entsperren als „unklar“ markiert und nie automatisch wiederholt.
+//! `mailkern::send::compose` geprüft). Schlüssel wählt der Kern aus dem
+//! Tresor, nie die Oberfläche. Bei einer Antwort bestimmt der Kern aus der
+//! Originalnachricht, ob sie verschlüsselt war, und setzt die Bezüge selbst.
+//! Gesendet wird nur im entsperrten Zustand; eine Sperre bricht den Versand
+//! ab, der Eintrag wird beim nächsten Entsperren als „unklar“ markiert und nie
+//! automatisch wiederholt.
 
 use std::sync::Arc;
 
@@ -11,7 +14,8 @@ use mailkern::account::{self, Account};
 use mailkern::credentials::{CredentialKey, Service};
 use mailkern::imap;
 use mailkern::mime::{self, ReplyInfo};
-use mailkern::send::{self, Draft, OutboxItem};
+use mailkern::openpgp::{keystore, pgpmime};
+use mailkern::send::{self, Draft, KeyCheck, OutboxItem, Protection};
 use mailkern::store::{self, Db, VaultDb};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -93,8 +97,23 @@ pub struct DraftInput {
     bcc: Vec<String>,
     subject: String,
     body: String,
-    in_reply_to: Option<String>,
-    references: Vec<String>,
+    /// Lokale Nachricht, auf die geantwortet wird.
+    reply_to: Option<i64>,
+    encrypt: bool,
+    sign: bool,
+}
+
+/// Schlüsselstatus für das Schreibfenster.
+#[tauri::command]
+pub fn check_recipients(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    addresses: Vec<String>,
+) -> CmdResult<KeyCheck> {
+    let db = db(&state)?;
+    let acc = db.run(|c| account::get(c, &account_id)).map_err(kern)?;
+    db.run(|c| send::check_keys(c, &acc.id, &addresses, keystore::now()))
+        .map_err(kern)
 }
 
 #[tauri::command]
@@ -106,27 +125,69 @@ pub async fn send_message(
 ) -> CmdResult<i64> {
     let db = db(&state)?;
     let acc = db.run(|c| account::get(c, &account_id)).map_err(kern)?;
-    let out = send::build(
-        &acc,
-        Draft {
-            to: draft.to,
-            cc: draft.cc,
-            bcc: draft.bcc,
-            subject: draft.subject,
-            body: draft.body,
-            in_reply_to: draft.in_reply_to,
-            references: draft.references,
-        },
-    )
+
+    // Bezug und Schutzpflicht aus der Originalnachricht, nicht aus der Oberfläche.
+    let (in_reply_to, references, protected_reply) = match draft.reply_to {
+        None => (None, Vec::new(), false),
+        Some(mid) => {
+            let raw = db
+                .run(|c| store::message_raw(c, &acc.id, mid))
+                .map_err(kern)?
+                .ok_or_else(|| kern(mailkern::Error::NotFound))?;
+            let raw = Zeroizing::new(raw);
+            let info = mime::reply_info(&raw).map_err(kern)?;
+            (
+                info.message_id,
+                info.references,
+                pgpmime::is_encrypted(&raw),
+            )
+        }
+    };
+
+    let all: Vec<String> = draft
+        .to
+        .iter()
+        .chain(&draft.cc)
+        .chain(&draft.bcc)
+        .cloned()
+        .collect();
+    let emails = send::recipient_emails(&all);
+    let keys = db
+        .run(|c| send::keyset(c, &acc.id, &emails, keystore::now()))
+        .map_err(kern)?;
+    let protection = Protection {
+        encrypt: draft.encrypt,
+        sign: draft.sign,
+    };
+    let d = Draft {
+        to: draft.to,
+        cc: draft.cc,
+        bcc: draft.bcc,
+        subject: draft.subject,
+        body: draft.body,
+        in_reply_to,
+        references,
+    };
+    let acc2 = acc.clone();
+    let items = tauri::async_runtime::spawn_blocking(move || {
+        send::compose(&acc2, d, protection, protected_reply, &keys)
+    })
+    .await
+    .map_err(|_| "Interner Fehler.".to_owned())?
     .map_err(kern)?;
-    let id = db.run(|c| send::enqueue(c, &acc.id, &out)).map_err(kern)?;
+    // Erst ablegen, wenn alle Teile gebaut sind (alles oder nichts).
+    let ids = db
+        .run(|c| send::enqueue_all(c, &acc.id, &items))
+        .map_err(kern)?;
     let st = Arc::clone(&state);
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         let _ = process(&app2, &st, &acc.id).await;
     });
     let _ = app.emit(EVENT_OUTBOX, OutboxEvent { account_id });
-    Ok(id)
+    ids.first()
+        .copied()
+        .ok_or_else(|| "Interner Fehler.".to_owned())
 }
 
 #[tauri::command]
@@ -167,17 +228,25 @@ pub fn discard_outbox(
     Ok(())
 }
 
+/// Antwortvorlage. Bei verschlüsselten Nachrichten stammen Betreff und Zitat
+/// aus dem entschlüsselten Inhalt; die Vorlage trägt dann `encrypted`.
 #[tauri::command]
 pub async fn reply_info(
     state: State<'_, Arc<AppState>>,
     account_id: String,
     message_id: i64,
 ) -> CmdResult<ReplyInfo> {
-    let raw = db(&state)?
+    let db = db(&state)?;
+    let raw = db
         .run(|c| store::message_raw(c, &account_id, message_id))
         .map_err(kern)?
         .ok_or_else(|| kern(mailkern::Error::MessageTooLarge))?;
-    tauri::async_runtime::spawn_blocking(move || mime::reply_info(&raw))
+    let secrets = db
+        .run(|c| keystore::secret_keys(c, &account_id))
+        .map_err(kern)?;
+    let publics = db.run(|c| keystore::public_keys(c)).map_err(kern)?;
+    let raw = Zeroizing::new(raw);
+    tauri::async_runtime::spawn_blocking(move || pgpmime::reply_info(&raw, &secrets, &publics))
         .await
         .map_err(|_| "Interner Fehler.".to_owned())?
         .map_err(kern)

@@ -56,14 +56,17 @@ describe("Senden", () => {
       references: ["<1@example.org>", "<2@example.org>"],
       quote: "> Hallo\n",
       from: "Bob <bob@example.org>",
+      encrypted: false,
     };
-    const einfach = replyDraft(info, "alice@example.org", false, "Bob schrieb:");
+    const einfach = replyDraft(info, 42, "alice@example.org", false, "Bob schrieb:");
     expect(einfach.to).toBe("bob@example.org");
     expect(einfach.cc).toBe("");
-    expect(einfach.inReplyTo).toBe("<2@example.org>");
+    expect(einfach.replyTo).toBe(42);
+    expect(einfach.encrypted).toBe(false);
     expect(einfach.body).toContain("> Hallo");
-    const alle = replyDraft(info, "alice@example.org", true, "Bob schrieb:");
+    const alle = replyDraft(info, 42, "alice@example.org", true, "Bob schrieb:");
     expect(alle.cc).toBe("carol@example.org");
+    expect(replyDraft({ ...info, encrypted: true }, 42, "alice@example.org", false, "x").encrypted).toBe(true);
   });
 
   it("Postausgang-Status", () => {

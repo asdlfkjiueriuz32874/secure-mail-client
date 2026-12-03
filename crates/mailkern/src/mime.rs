@@ -166,6 +166,27 @@ pub struct ReplyInfo {
     pub quote: String,
     pub from: String,
     pub date: Option<i64>,
+    /// Originalnachricht war verschlüsselt: Antwort nur verschlüsselt.
+    pub encrypted: bool,
+}
+
+/// Betreff einer Antwort („Re: …“, ohne Doppelung).
+pub fn reply_subject(subject: &str) -> String {
+    let subject = clean_header(subject);
+    let l = subject.to_lowercase();
+    if l.starts_with("re:") || l.starts_with("aw:") {
+        subject
+    } else {
+        format!("Re: {subject}")
+    }
+}
+
+/// Zitat mit „> “ (höchstens 2000 Zeilen).
+pub fn quote(text: &str) -> String {
+    text.lines()
+        .take(2000)
+        .map(|l| format!("> {l}\n"))
+        .collect()
 }
 
 fn emails(a: Option<&Address<'_>>) -> Vec<String> {
@@ -200,13 +221,7 @@ pub fn reply_info(raw: &[u8]) -> Result<ReplyInfo> {
     }
     let mut others = emails(m.to());
     others.extend(emails(m.cc()));
-    let subject = clean_header(m.subject().unwrap_or(""));
-    let subject =
-        if subject.to_lowercase().starts_with("re:") || subject.to_lowercase().starts_with("aw:") {
-            subject
-        } else {
-            format!("Re: {subject}")
-        };
+    let subject = reply_subject(m.subject().unwrap_or(""));
     let message_id = m.message_id().and_then(msg_id);
     let mut references: Vec<String> = m
         .references()
@@ -220,11 +235,7 @@ pub fn reply_info(raw: &[u8]) -> Result<ReplyInfo> {
     references.truncate(50);
     let body = m.body_text(0).map(|c| c.into_owned()).unwrap_or_default();
     let (text, _) = clean_body(&body);
-    let quote: String = text
-        .lines()
-        .take(2000)
-        .map(|l| format!("> {l}\n"))
-        .collect();
+    let quote = quote(&text);
     Ok(ReplyInfo {
         reply_to,
         others,
@@ -234,6 +245,7 @@ pub fn reply_info(raw: &[u8]) -> Result<ReplyInfo> {
         quote,
         from: addresses(m.from()),
         date: m.date().map(|d| d.to_timestamp()),
+        encrypted: false,
     })
 }
 

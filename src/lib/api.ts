@@ -168,8 +168,24 @@ export interface DraftInput {
   bcc: string[];
   subject: string;
   body: string;
-  inReplyTo: string | null;
-  references: string[];
+  /** Lokale Nachricht, auf die geantwortet wird; Bezüge setzt der Kern. */
+  replyTo: number | null;
+  encrypt: boolean;
+  sign: boolean;
+}
+
+export type KeyProblem = "missing" | "revoked" | "expired" | "weak" | "noEncryption";
+
+export interface RecipientKey {
+  email: string;
+  fingerprint: string | null;
+  problem: KeyProblem | null;
+}
+
+export interface KeyCheck {
+  canEncrypt: boolean;
+  canSign: boolean;
+  recipients: RecipientKey[];
 }
 
 export type OutboxStatus = "queued" | "sending" | "accepted" | "unclear" | "rejected";
@@ -193,6 +209,8 @@ export interface ReplyInfo {
   quote: string;
   from: string;
   date: number | null;
+  /** Original war verschlüsselt: Antwort nur verschlüsselt. */
+  encrypted: boolean;
 }
 
 export const sendMessage = (accountId: string, draft: DraftInput) =>
@@ -202,6 +220,8 @@ export const resendOutbox = (accountId: string, id: number) => invoke<void>("res
 export const discardOutbox = (accountId: string, id: number) => invoke<void>("discard_outbox", { accountId, id });
 export const replyInfo = (accountId: string, messageId: number) =>
   invoke<ReplyInfo>("reply_info", { accountId, messageId });
+export const checkRecipients = (accountId: string, addresses: string[]) =>
+  invoke<KeyCheck>("check_recipients", { accountId, addresses });
 export const onOutbox = (cb: (accountId: string) => void): Promise<UnlistenFn> =>
   listen<{ accountId: string }>("postausgang", (e) => cb(e.payload.accountId));
 

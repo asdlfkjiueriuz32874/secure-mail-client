@@ -79,6 +79,19 @@ pub enum Error {
     #[error("Für mindestens einen Empfänger gibt es keinen gültigen Schlüssel.")]
     RecipientKey,
 
+    #[error("Kein gültiger Schlüssel für: {0}. Verschlüsselt senden ist so nicht möglich.")]
+    RecipientKeys(String),
+
+    #[error(
+        "Für dieses Konto gibt es keinen gültigen eigenen Schlüssel zum Verschlüsseln oder Signieren."
+    )]
+    NoOwnKey,
+
+    #[error(
+        "Die Antwort bezieht sich auf eine verschlüsselte Nachricht und wird nur verschlüsselt gesendet."
+    )]
+    ProtectedReply,
+
     #[error("Verschlüsseln oder Signieren ist fehlgeschlagen.")]
     Encryption,
 
