@@ -14,11 +14,14 @@ use std::time::Duration;
 use mailkern::account;
 use mailkern::credentials::{CredentialKey, Service};
 use mailkern::imap;
-use mailkern::mime::{self, View};
+use mailkern::mime::View;
+use mailkern::openpgp::keystore;
+use mailkern::openpgp::pgpmime::{self, Crypto, Opened};
 use mailkern::store::{self, Db, FolderView, MessageRow, VaultDb};
 use mailkern::sync::{self, Report};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
+use zeroize::Zeroizing;
 
 use crate::{AppState, CmdResult};
 
@@ -165,6 +168,33 @@ pub struct ReadResult {
     /// `ok`, `too_large` (nur Kopfzeilen geladen) oder `unparsable`.
     state: &'static str,
     view: Option<View>,
+    /// Verschlüsselung und Signaturen; getrennt vom Inhalt anzuzeigen.
+    crypto: Option<Crypto>,
+}
+
+/// Öffnet eine Nachricht des Kontos: entschlüsselt mit den privaten
+/// Schlüsseln genau dieses Kontos und prüft Signaturen gegen alle bekannten
+/// öffentlichen Schlüssel. Klartext bleibt im Arbeitsspeicher.
+pub(crate) async fn open_message(
+    db: &VaultDb,
+    account_id: &str,
+    message_id: i64,
+) -> CmdResult<Option<CmdResult<Opened>>> {
+    let raw = db
+        .run(|c| store::message_raw(c, account_id, message_id))
+        .map_err(kern)?;
+    let Some(raw) = raw else { return Ok(None) };
+    let secrets = db
+        .run(|c| keystore::secret_keys(c, account_id))
+        .map_err(kern)?;
+    let publics = db.run(|c| keystore::public_keys(c)).map_err(kern)?;
+    let raw = Zeroizing::new(raw);
+    let opened = tauri::async_runtime::spawn_blocking(move || {
+        pgpmime::open(&raw, &secrets, &publics).map_err(kern)
+    })
+    .await
+    .map_err(|_| "Interner Fehler.".to_owned())?;
+    Ok(Some(opened))
 }
 
 #[tauri::command]
@@ -173,27 +203,22 @@ pub async fn read_message(
     account_id: String,
     message_id: i64,
 ) -> CmdResult<ReadResult> {
-    let raw = db(&state)?
-        .run(|c| store::message_raw(c, &account_id, message_id))
-        .map_err(kern)?;
-    let Some(raw) = raw else {
-        return Ok(ReadResult {
+    let db = db(&state)?;
+    Ok(match open_message(&db, &account_id, message_id).await? {
+        None => ReadResult {
             state: "too_large",
             view: None,
-        });
-    };
-    // Einlesen außerhalb des UI-Threads.
-    let view = tauri::async_runtime::spawn_blocking(move || mime::view(&raw))
-        .await
-        .map_err(|_| "Interner Fehler.".to_owned())?;
-    Ok(match view {
-        Ok(v) => ReadResult {
-            state: "ok",
-            view: Some(v),
+            crypto: None,
         },
-        Err(_) => ReadResult {
+        Some(Ok(o)) => ReadResult {
+            state: "ok",
+            view: Some(o.view),
+            crypto: Some(o.crypto),
+        },
+        Some(Err(_)) => ReadResult {
             state: "unparsable",
             view: None,
+            crypto: None,
         },
     })
 }

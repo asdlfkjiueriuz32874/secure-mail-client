@@ -126,3 +126,10 @@ export const importActionLabel: Record<string, string> = {
   unchanged: "unverändert",
   rejected: "abgelehnt",
 };
+
+/** Betreff für die Liste: neutraler Platzhalter verschlüsselter Nachrichten (RFC 9788). */
+export function listSubject(subject: string): string {
+  const s = subject.trim();
+  if (s === "..." || s === "[...]" || s === "…") return "Verschlüsselte Nachricht";
+  return s || "(kein Betreff)";
+}

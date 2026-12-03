@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./api";
-  import { folderLabel, listDate, senderName } from "./format";
+  import { folderLabel, listDate, listSubject, senderName } from "./format";
   import MessageView from "./MessageView.svelte";
   import Compose from "./Compose.svelte";
   import Outbox from "./Outbox.svelte";
@@ -177,7 +177,7 @@
             <span class="subj">
               {#if m.flagged}<span class="flag" title="Markiert">★</span>{/if}
               {#if m.hasAttachments}<span title="Anhang">📎</span>{/if}
-              {m.subject || "(kein Betreff)"}
+              {listSubject(m.subject)}
             </span>
           </button>
         </li>

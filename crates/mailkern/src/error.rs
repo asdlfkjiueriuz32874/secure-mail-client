@@ -68,6 +68,20 @@ pub enum Error {
     #[error("Die Passphrase des Schlüssels ist falsch.")]
     WrongPassphrase,
 
+    #[error("Für diese Nachricht ist kein passender privater Schlüssel vorhanden.")]
+    NoSecretKey,
+
+    #[error(
+        "Die Nachricht konnte nicht entschlüsselt werden oder ist beschädigt. Es wird nichts angezeigt."
+    )]
+    Decryption,
+
+    #[error("Für mindestens einen Empfänger gibt es keinen gültigen Schlüssel.")]
+    RecipientKey,
+
+    #[error("Verschlüsseln oder Signieren ist fehlgeschlagen.")]
+    Encryption,
+
     #[error("Datenbankfehler: {0}")]
     Database(#[from] rusqlite::Error),
 }

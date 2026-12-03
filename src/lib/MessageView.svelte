@@ -4,7 +4,7 @@
   // - Links werden nicht anklickbar gemacht, externe Inhalte nie geladen.
   // - Statushinweise stehen außerhalb des Nachrichteninhalts in der App-Leiste.
   import type { ExportResult, ReadResult } from "./api";
-  import { fullDate, size } from "./format";
+  import { fingerprint, fullDate, size } from "./format";
 
   let {
     result,
@@ -18,6 +18,7 @@
     onExport?: (index: number) => Promise<ExportResult>;
   } = $props();
   const v = $derived(result.view);
+  const c = $derived(result.crypto ?? null);
 
   // Speichern in zwei Schritten: erst Hinweis, dann ausdrückliche Bestätigung.
   let confirmIndex = $state<number | null>(null);
@@ -71,9 +72,40 @@
 
     <!-- Statuszeile der App, nicht Teil des Nachrichteninhalts -->
     <div class="status" data-testid="status">
-      Angezeigt als reiner Text.
-      {#if v.fromHtml}Die Nachricht war HTML; Formatierung, Bilder und Skripte wurden entfernt.{/if}
-      {#if v.truncated}Der Text wurde gekürzt.{/if}
+      {#if c?.encrypted && !c.decryptError}
+        <div class="crypto ok" data-testid="crypto-encrypted">
+          Verschlüsselt (OpenPGP).{#if c.protectedSubject} Betreff geschützt.{/if}
+        </div>
+      {/if}
+      {#if c?.decryptError}
+        <div class="crypto bad" data-testid="crypto-error">{c.decryptError}</div>
+      {/if}
+      {#each c?.signatures ?? [] as s, i (i)}
+        {#if s.kind === "good" && s.senderMatches}
+          <div class="crypto ok" data-testid="sig-good">
+            Gültig signiert von {s.signer}<br /><code>{fingerprint(s.fingerprint)}</code>
+          </div>
+        {:else if s.kind === "good"}
+          <div class="crypto warn" data-testid="sig-mismatch">
+            Signatur gültig, aber der Schlüssel ({s.signer}) gehört nicht zur Absenderadresse.
+            <br /><code>{fingerprint(s.fingerprint)}</code>
+          </div>
+        {:else if s.kind === "unknownKey"}
+          <div class="crypto warn" data-testid="sig-unknown">
+            Signiert mit einem unbekannten Schlüssel ({s.issuer}). Echtheit nicht prüfbar.
+          </div>
+        {:else}
+          <div class="crypto bad" data-testid="sig-bad">Signatur ungültig: {s.reason}</div>
+        {/if}
+      {/each}
+      {#if c?.inlinePgp}
+        <div class="crypto warn">Enthält Inline-PGP. Das wird noch nicht unterstützt; angezeigt wird der Rohtext.</div>
+      {/if}
+      {#if !c?.decryptError}
+        Angezeigt als reiner Text.
+        {#if v.fromHtml}Die Nachricht war HTML; Formatierung, Bilder und Skripte wurden entfernt.{/if}
+        {#if v.truncated}Der Text wurde gekürzt.{/if}
+      {/if}
     </div>
 
     {#if v.attachments.length > 0}
@@ -105,7 +137,9 @@
       </section>
     {/if}
 
-    <pre class="body" data-testid="body">{v.text}</pre>
+    {#if !c?.decryptError}
+      <pre class="body" data-testid="body">{v.text}</pre>
+    {/if}
   </article>
 {/if}
 
@@ -149,6 +183,23 @@
     border-left: 3px solid #1f5fbf;
     padding: 0.4rem 0.6rem;
     border-radius: 4px;
+  }
+  .crypto {
+    margin-bottom: 0.3rem;
+    font-weight: 600;
+  }
+  .crypto code {
+    font-weight: 400;
+    font-size: 0.8rem;
+  }
+  .crypto.ok {
+    color: #1e7a3c;
+  }
+  .crypto.warn {
+    color: #8a5a00;
+  }
+  .crypto.bad {
+    color: #b3261e;
   }
   .status.warn {
     background: #fbeeee;

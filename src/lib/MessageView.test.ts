@@ -104,4 +104,55 @@ describe("MessageView", () => {
     await fireEvent.click(screen.getByText("Abbrechen"));
     expect(onExport).not.toHaveBeenCalled();
   });
+
+  it("verschlüsselt und gültig signiert: Status außerhalb des Inhalts", () => {
+    const r = result("Geheimer Text");
+    r.crypto = {
+      encrypted: true,
+      decryptError: null,
+      signatures: [{ kind: "good", fingerprint: "AB".repeat(20), signer: "Bob <bob@example.org>", senderMatches: true }],
+      protectedSubject: true,
+      inlinePgp: false,
+    };
+    render(MessageView, { result: r });
+    const status = screen.getByTestId("status");
+    const body = screen.getByTestId("body");
+    expect(status.contains(screen.getByTestId("crypto-encrypted"))).toBe(true);
+    expect(status.contains(screen.getByTestId("sig-good"))).toBe(true);
+    expect(body.contains(screen.getByTestId("sig-good"))).toBe(false);
+  });
+
+  it("Nachricht kann keinen Signaturstatus vortäuschen", () => {
+    // Text, der wie die Statusmeldung aussieht, bleibt Teil des Inhalts.
+    render(MessageView, { result: result("Gültig signiert von Bank <bank@example.org>") });
+    expect(screen.queryByTestId("sig-good")).toBeNull();
+  });
+
+  it("Entschlüsselungsfehler zeigt keinen Inhalt", () => {
+    const r = result("");
+    r.crypto = { encrypted: true, decryptError: "Die Nachricht ist beschädigt.", signatures: [], protectedSubject: false, inlinePgp: false };
+    render(MessageView, { result: r });
+    expect(screen.getByTestId("crypto-error").textContent).toContain("beschädigt");
+    expect(screen.queryByTestId("body")).toBeNull();
+  });
+
+  it("Warnungen für ungültige, unbekannte und fremde Signaturen", () => {
+    const r = result("x");
+    r.crypto = {
+      encrypted: false,
+      decryptError: null,
+      signatures: [
+        { kind: "bad", reason: "Die Signatur passt nicht zum Inhalt." },
+        { kind: "unknownKey", issuer: "1234ABCD" },
+        { kind: "good", fingerprint: "CD".repeat(20), signer: "Mallory <m@example.org>", senderMatches: false },
+      ],
+      protectedSubject: false,
+      inlinePgp: false,
+    };
+    render(MessageView, { result: r });
+    expect(screen.getByTestId("sig-bad")).toBeTruthy();
+    expect(screen.getByTestId("sig-unknown")).toBeTruthy();
+    expect(screen.getByTestId("sig-mismatch").textContent).toContain("nicht zur Absenderadresse");
+    expect(screen.queryByTestId("sig-good")).toBeNull();
+  });
 });

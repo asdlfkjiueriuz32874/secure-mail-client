@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+anyhow = "1"
 futures = "0.3"
 sequoia-openpgp = { version = "2", default-features = false, features = ["crypto-openssl", "compression-deflate"] }
 openssl-sys = { version = "0.9", features = ["vendored"] }

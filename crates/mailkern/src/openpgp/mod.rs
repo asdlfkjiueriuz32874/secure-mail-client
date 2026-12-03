@@ -2,3 +2,5 @@
 
 pub mod keys;
 pub mod keystore;
+pub mod message;
+pub mod pgpmime;
