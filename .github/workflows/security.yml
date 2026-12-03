@@ -109,6 +109,10 @@ jobs:
           NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-cache
         run: |
           echo "npm $(npm -v), Registry $(npm config get registry)"
+          # Diagnose für EMISSINGSIGNATUREKEY: abweichende npm-Einstellungen
+          # und die Schlüssel-IDs, die die Registry gerade ausliefert.
+          npm config ls -l 2>/dev/null | grep -iE "registry|key|sign|cafile|offline|prefer" || true
+          curl -fsS https://registry.npmjs.org/-/npm/v1/keys | python3 -c "import sys,json; [print('Registry-Schlüssel', k['keyid'], k.get('expires')) for k in json.load(sys.stdin)['keys']]" || true
           npm ci --ignore-scripts
           npm audit signatures
 
