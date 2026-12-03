@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-message"
+description = "Enables the read_message command without any pre-configured scope."
+commands.allow = ["read_message"]
+
+[[permission]]
+identifier = "deny-read-message"
+description = "Denies the read_message command without any pre-configured scope."
+commands.deny = ["read_message"]
