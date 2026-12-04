@@ -114,8 +114,10 @@ pub fn open(secret: &str, data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         parallelism: u(16),
     };
     params.validate()?;
-    let mut salt = [0u8; SALT_LEN];
-    salt.copy_from_slice(&head[20..20 + SALT_LEN]);
+    // Salt aus dem Kopf der Datei (beim Sichern zufällig erzeugt).
+    let salt: [u8; SALT_LEN] = head[20..20 + SALT_LEN]
+        .try_into()
+        .map_err(|_| Error::CorruptHeader)?;
     let nonce = &head[20 + SALT_LEN..HEAD_LEN];
     let key = kdf::derive_kek(secret.as_bytes(), &salt, &params)?;
     let cipher = XChaCha20Poly1305::new(key.as_ref().into());
