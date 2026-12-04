@@ -411,7 +411,15 @@ export interface DavAccount {
   url: string;
   username: string;
   lastSync: number | null;
+  /** Abgleich-Takt in Minuten (1, 5, 10, 30, 60). */
+  syncMinutes: number;
 }
+
+export const SYNC_MINUTES = [1, 5, 10, 30, 60] as const;
+
+/** Ergebnis einer lokalen Änderung. */
+export type Outcome = "sent" | "merged" | "queued";
+export type Pending = "create" | "update" | "delete";
 
 export interface DavAddResult {
   account: DavAccount;
@@ -443,6 +451,8 @@ export interface EventOccurrence {
   /** Wiederholung nur teilweise darstellbar. */
   partial: boolean;
   conflict: boolean;
+  /** Lokale Änderung wartet auf den Server. */
+  pending: boolean;
 }
 
 export interface ContactRow {
@@ -451,6 +461,7 @@ export interface ContactRow {
   name: string;
   subtitle: string;
   conflict: boolean;
+  pending: boolean;
 }
 
 export interface EventView {
@@ -482,9 +493,31 @@ export interface ContactView {
   note: string;
 }
 
+interface ItemCommon {
+  id: number;
+  collectionId: number;
+  /** Offene lokale Änderung (wartet auf den Server). */
+  pending: Pending | null;
+  pendingError: string | null;
+}
+
+/** `server`: gültige Fassung, bei Konflikt die Serverfassung (null: dort gelöscht);
+ *  `mine`: eigene Fassung, die nicht automatisch zusammengeführt werden konnte. */
 export type ItemView =
-  | { kind: "event"; id: number; collectionId: number; server: EventView | null; mine: EventView | null }
-  | { kind: "contact"; id: number; collectionId: number; server: ContactView | null; mine: ContactView | null };
+  | (ItemCommon & { kind: "event"; server: EventView | null; mine: EventView | null })
+  | (ItemCommon & { kind: "contact"; server: ContactView | null; mine: ContactView | null });
+
+export interface SaveResult {
+  id: number;
+  outcome: Outcome;
+}
+
+/** Hinweistext zum Ergebnis einer Änderung (leer: nichts zu melden). */
+export function outcomeText(o: Outcome): string {
+  if (o === "merged") return "Mit Änderungen vom Server zusammengeführt und gespeichert.";
+  if (o === "queued") return "Server nicht erreichbar: Die Änderung ist vorgemerkt und wird automatisch gesendet.";
+  return "";
+}
 
 export interface EventInput {
   summary: string;
@@ -520,7 +553,7 @@ export const davListAccounts = () => invoke<DavAccount[]>("dav_list_accounts");
 export const davAddAccount = (name: string, url: string, username: string, password: string) =>
   invoke<DavAddResult>("dav_add_account", { name, url, username, password });
 export const davDeleteAccount = (id: string) => invoke<void>("dav_delete_account", { id });
-export const davSync = (id: string) => invoke<{ collections: number; changed: number; removed: number }>("dav_sync", { id });
+export const davSync = (id: string) => invoke<{ collections: number; changed: number; removed: number; sent: number; conflicts: number }>("dav_sync", { id });
 export const davListCollections = () => invoke<DavCollection[]>("dav_list_collections");
 export const davSetCollectionEnabled = (id: number, enabled: boolean) =>
   invoke<void>("dav_set_collection_enabled", { id, enabled });
@@ -529,11 +562,14 @@ export const davEvents = (from: number, to: number) =>
 export const davContacts = () => invoke<ContactRow[]>("dav_contacts");
 export const davItem = (id: number) => invoke<ItemView>("dav_item", { id, tz: localZone() });
 export const davSaveEvent = (collectionId: number, id: number | null, event: EventInput) =>
-  invoke<number>("dav_save_event", { collectionId, id, event });
+  invoke<SaveResult>("dav_save_event", { collectionId, id, event });
 export const davSaveContact = (collectionId: number, id: number | null, contact: ContactInput) =>
-  invoke<number>("dav_save_contact", { collectionId, id, contact });
-export const davDeleteItem = (id: number) => invoke<void>("dav_delete_item", { id });
+  invoke<SaveResult>("dav_save_contact", { collectionId, id, contact });
+export const davDeleteItem = (id: number) => invoke<Outcome>("dav_delete_item", { id });
 export const davResolveConflict = (id: number, keepMine: boolean) =>
-  invoke<void>("dav_resolve_conflict", { id, keepMine });
+  invoke<Outcome>("dav_resolve_conflict", { id, keepMine });
+export const davSetSyncInterval = (id: string, minutes: number) =>
+  invoke<void>("dav_set_sync_interval", { id, minutes });
+export const davDiscardPending = (id: number) => invoke<void>("dav_discard_pending", { id });
 export const onDavSync = (cb: (e: DavSyncEvent) => void): Promise<UnlistenFn> =>
   listen<DavSyncEvent>("dav-abgleich", (e) => cb(e.payload));

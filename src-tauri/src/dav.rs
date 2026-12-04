@@ -16,7 +16,7 @@ use mailkern::dav::ical::{self, ContactInput, EventInput, Timing};
 use mailkern::dav::store::{
     self as dstore, CollectionView, ContactRow, DavAccount, EventOccurrence,
 };
-use mailkern::dav::{self, DavReport, ItemView};
+use mailkern::dav::{self, DavReport, ItemView, Outcome};
 use mailkern::store::{Db, VaultDb};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -317,14 +317,23 @@ fn collection_and_client(
     Ok((coll, client))
 }
 
-/// Termin anlegen (`id` fehlt) oder ändern. Gibt die ID zurück.
+/// Ergebnis beim Speichern: ID und ob gesendet, zusammengeführt oder
+/// vorgemerkt (Server nicht erreichbar).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveResult {
+    id: i64,
+    outcome: Outcome,
+}
+
+/// Termin anlegen (`id` fehlt) oder ändern.
 #[tauri::command]
 pub async fn dav_save_event(
     state: State<'_, Arc<AppState>>,
     collection_id: i64,
     id: Option<i64>,
     event: EventDto,
-) -> CmdResult<i64> {
+) -> CmdResult<SaveResult> {
     let input = event.into_input()?;
     let db = db(&state)?;
     match id {
@@ -338,7 +347,9 @@ pub async fn dav_save_event(
             let uid = dav::new_uid();
             let data = ical::new_event(&format!("{uid}@secure-mail-client"), &input, now())
                 .map_err(kern)?;
-            crate::cancellable(&state, dav::create(&client, &db, &coll, &uid, &data)).await
+            let (id, outcome) =
+                crate::cancellable(&state, dav::create(&client, &db, &coll, &uid, &data)).await?;
+            Ok(SaveResult { id, outcome })
         }
         Some(id) => {
             let (item, client) = item_and_client(&state, &db, id)?;
@@ -346,20 +357,21 @@ pub async fn dav_save_event(
                 return Err(kern(mailkern::Error::InvalidInput("Kein Termin")));
             }
             let data = ical::update_event(&item.raw, &input, now()).map_err(kern)?;
-            crate::cancellable(&state, dav::update(&client, &db, &item, &data)).await?;
-            Ok(id)
+            let outcome =
+                crate::cancellable(&state, dav::update(&client, &db, &item, &data)).await?;
+            Ok(SaveResult { id, outcome })
         }
     }
 }
 
-/// Kontakt anlegen (`id` fehlt) oder ändern. Gibt die ID zurück.
+/// Kontakt anlegen (`id` fehlt) oder ändern.
 #[tauri::command]
 pub async fn dav_save_contact(
     state: State<'_, Arc<AppState>>,
     collection_id: i64,
     id: Option<i64>,
     contact: ContactInput,
-) -> CmdResult<i64> {
+) -> CmdResult<SaveResult> {
     let db = db(&state)?;
     match id {
         None => {
@@ -371,7 +383,9 @@ pub async fn dav_save_contact(
             )?;
             let uid = dav::new_uid();
             let data = ical::new_contact(&uid, &contact, now()).map_err(kern)?;
-            crate::cancellable(&state, dav::create(&client, &db, &coll, &uid, &data)).await
+            let (id, outcome) =
+                crate::cancellable(&state, dav::create(&client, &db, &coll, &uid, &data)).await?;
+            Ok(SaveResult { id, outcome })
         }
         Some(id) => {
             let (item, client) = item_and_client(&state, &db, id)?;
@@ -379,14 +393,15 @@ pub async fn dav_save_contact(
                 return Err(kern(mailkern::Error::InvalidInput("Kein Kontakt")));
             }
             let data = ical::update_contact(&item.raw, &contact, now()).map_err(kern)?;
-            crate::cancellable(&state, dav::update(&client, &db, &item, &data)).await?;
-            Ok(id)
+            let outcome =
+                crate::cancellable(&state, dav::update(&client, &db, &item, &data)).await?;
+            Ok(SaveResult { id, outcome })
         }
     }
 }
 
 #[tauri::command]
-pub async fn dav_delete_item(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<()> {
+pub async fn dav_delete_item(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<Outcome> {
     let db = db(&state)?;
     let (item, client) = item_and_client(&state, &db, id)?;
     crate::cancellable(&state, dav::delete(&client, &db, &item)).await
@@ -398,8 +413,95 @@ pub async fn dav_resolve_conflict(
     state: State<'_, Arc<AppState>>,
     id: i64,
     keep_mine: bool,
-) -> CmdResult<()> {
+) -> CmdResult<Outcome> {
     let db = db(&state)?;
     let (item, client) = item_and_client(&state, &db, id)?;
     crate::cancellable(&state, dav::resolve(&client, &db, &item, keep_mine)).await
+}
+
+/// Abgleich-Takt eines DAV-Kontos (1, 5, 10, 30 oder 60 Minuten).
+#[tauri::command]
+pub fn dav_set_sync_interval(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    minutes: u32,
+) -> CmdResult<()> {
+    db(&state)?
+        .run(|c| dstore::set_sync_minutes(c, &id, minutes))
+        .map_err(kern)
+}
+
+/// Offene lokale Änderung verwerfen (Serverfassung gilt wieder).
+#[tauri::command]
+pub fn dav_discard_pending(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<()> {
+    let db = db(&state)?;
+    let item = db.run(|c| dstore::item(c, id)).map_err(kern)?;
+    db.run(|c| dstore::discard_pending(c, &item)).map_err(kern)
+}
+
+/// Fällige DAV-Konten nach ihrem Takt abgleichen. Offene lokale Änderungen
+/// werden spätestens nach einer Minute erneut gesendet. Fehlversuche
+/// zählen wie ein Abgleich, damit ein nicht erreichbarer Server nicht
+/// ständig angefragt wird.
+pub(crate) async fn sync_due(
+    app: &AppHandle,
+    state: &AppState,
+    attempts: &mut std::collections::HashMap<String, i64>,
+) {
+    let Ok(db) = db(state) else { return };
+    let Ok(accounts) = db.run(|c| dstore::list_accounts(c)) else {
+        return;
+    };
+    attempts.retain(|id, _| accounts.iter().any(|a| &a.id == id));
+    let t = now();
+    for a in accounts {
+        let pending = db.run(|c| dstore::pending_count(c, &a.id)).unwrap_or(0) > 0;
+        let attempt = attempts.get(&a.id).copied();
+        if !is_due(t, a.last_sync, attempt, a.sync_minutes, pending) {
+            continue;
+        }
+        attempts.insert(a.id.clone(), t);
+        let _ = run_sync(app, state, &a.id).await;
+        if state.vault().is_none_or(|v| !v.is_unlocked()) {
+            return;
+        }
+    }
+}
+
+/// Ist ein Abgleich fällig? Maßgeblich ist der letzte Abgleich oder
+/// Versuch; offene lokale Änderungen werden spätestens nach 60 s erneut
+/// gesendet.
+fn is_due(
+    now: i64,
+    last_sync: Option<i64>,
+    last_attempt: Option<i64>,
+    minutes: u32,
+    pending: bool,
+) -> bool {
+    let last = last_sync.unwrap_or(0).max(last_attempt.unwrap_or(0));
+    let elapsed = now - last;
+    elapsed >= i64::from(minutes) * 60 || (pending && elapsed >= 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_due;
+
+    #[test]
+    fn faelligkeit_nach_takt() {
+        let t = 10_000;
+        // Noch nie abgeglichen: sofort.
+        assert!(is_due(t, None, None, 10, false));
+        // Takt 1 Minute.
+        assert!(!is_due(t, Some(t - 59), None, 1, false));
+        assert!(is_due(t, Some(t - 60), None, 1, false));
+        // Takt 60 Minuten.
+        assert!(!is_due(t, Some(t - 3599), None, 60, false));
+        assert!(is_due(t, Some(t - 3600), None, 60, false));
+        // Fehlversuch zählt wie ein Abgleich (kein Dauerfeuer).
+        assert!(!is_due(t, Some(t - 7200), Some(t - 30), 30, false));
+        // Offene Änderungen: spätestens nach einer Minute erneut.
+        assert!(is_due(t, Some(t - 61), Some(t - 61), 60, true));
+        assert!(!is_due(t, Some(t - 30), None, 60, true));
+    }
 }

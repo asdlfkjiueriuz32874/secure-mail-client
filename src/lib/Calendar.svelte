@@ -43,6 +43,7 @@
   let events = $state<api.EventOccurrence[]>([]);
   let syncing = $state<Set<string>>(new Set());
   let error = $state("");
+  let notice = $state("");
   // Rechter Bereich: Termin ansehen oder neu anlegen.
   let panel = $state<{ kind: "item"; id: number } | { kind: "new"; day: Date } | null>(null);
 
@@ -199,6 +200,7 @@
     </div>
 
     {#if error}<p class="error banner" role="alert">{error}</p>{/if}
+    {#if notice}<p class="info banner" role="status">{notice}</p>{/if}
 
     {#if view === "month"}
       <div class="month" role="grid" aria-label={rangeTitle("month", cursor)}>
@@ -231,7 +233,7 @@
                   >
                     {#if !ev.allDay}<span class="t">{timeLabel(ev.start)}</span>{/if}
                     <span class="n">{ev.title || "(ohne Titel)"}</span>
-                    {#if ev.conflict}<Icon name="warning" size="s" label="Konflikt" />{/if}
+                    {#if ev.conflict}<Icon name="warning" size="s" label="Konflikt" />{:else if ev.pending}<Icon name="sync" size="s" label="Wartet auf den Server" />{/if}
                   </button>
                 {/each}
                 {#if list.length > 3}
@@ -296,7 +298,9 @@
       day={panel.kind === "new" ? panel.day : null}
       {calendars}
       onclose={() => (panel = null)}
+      onnotice={(m) => (notice = m)}
       onchanged={(id) => {
+        notice = "";
         panel = id === null ? null : { kind: "item", id };
         void loadAll();
       }}

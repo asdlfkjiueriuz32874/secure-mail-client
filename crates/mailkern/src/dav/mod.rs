@@ -3,9 +3,13 @@
 //! - Eigene DAV-Konten, unabhängig von Mailkonten; Zugangsdaten im
 //!   Schlüsselbund, gebunden an Konto, Origin und Benutzer.
 //! - Abgleich über ETags (Multiget nur für geänderte Einträge).
-//! - Schreiben direkt zum Server mit `If-Match` bzw. `If-None-Match: *`.
-//!   Lehnt der Server ab (412), bleiben beide Fassungen sichtbar, bis der
-//!   Nutzer entscheidet.
+//! - Lokale Änderungen werden im Tresor vorgemerkt und sofort mit `If-Match`
+//!   bzw. `If-None-Match: *` gesendet. Ist der Server nicht erreichbar,
+//!   bleiben sie in der Warteschlange und gehen beim nächsten Abgleich raus.
+//! - Hat sich die Serverfassung inzwischen geändert (412), wird je Feld
+//!   zusammengeführt (Drei-Wege mit der Fassung, auf der die Änderung
+//!   beruht). Nur bei echtem Widerspruch bleiben beide Fassungen sichtbar,
+//!   bis der Nutzer entscheidet.
 
 pub mod client;
 pub mod ical;
@@ -17,7 +21,7 @@ use serde::Serialize;
 use crate::error::{Error, Result};
 use crate::store::{Db, VaultDb};
 use client::{CollectionKind, DavClient};
-use store::{Collection, Item};
+use store::{Collection, Item, Pending};
 
 /// Einträge je Multiget-Anfrage.
 const MULTIGET_BATCH: usize = 50;
@@ -28,6 +32,10 @@ pub struct DavReport {
     pub collections: usize,
     pub changed: usize,
     pub removed: usize,
+    /// Gesendete lokale Änderungen.
+    pub sent: usize,
+    /// Neue Konflikte (beide Fassungen sichtbar).
+    pub conflicts: usize,
 }
 
 fn now() -> i64 {
@@ -54,7 +62,18 @@ pub async fn sync_collection(
         collections: 1,
         ..Default::default()
     };
-    let ctag = client.ctag(&coll.href).await.ok().flatten();
+    // Zuerst eigene, noch nicht gesendete Änderungen.
+    let flushed = flush_collection(client, db, coll.id).await?;
+    report.sent = flushed.sent;
+    report.conflicts = flushed.conflicts;
+    if flushed.offline {
+        return Err(Error::Connect);
+    }
+    let ctag = if flushed.sent > 0 {
+        None
+    } else {
+        client.ctag(&coll.href).await.ok().flatten()
+    };
     if ctag.is_some() && ctag == coll.ctag {
         return Ok(report);
     }
@@ -120,6 +139,8 @@ pub async fn sync_account(client: &DavClient, db: &VaultDb, account_id: &str) ->
         total.collections += r.collections;
         total.changed += r.changed;
         total.removed += r.removed;
+        total.sent += r.sent;
+        total.conflicts += r.conflicts;
     }
     db.run(|c| store::set_synced(c, account_id, now()))?;
     Ok(total)
@@ -130,85 +151,243 @@ pub fn new_uid() -> String {
     crate::account::new_id()
 }
 
-/// Neuer Eintrag in einer Sammlung.
+/// Ergebnis einer lokalen Änderung.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    /// Vom Server angenommen.
+    Sent,
+    /// Mit Änderungen vom Server zusammengeführt und angenommen.
+    Merged,
+    /// Server nicht erreichbar: in der Warteschlange.
+    Queued,
+}
+
+/// Vorübergehende Fehler: Änderung bleibt in der Warteschlange.
+fn temporary(e: &Error) -> bool {
+    matches!(e, Error::Connect | Error::Timeout)
+        || matches!(e, Error::DavStatus(s) if *s >= 500 || *s == 408 || *s == 429)
+}
+
+/// Höchstzahl Zusammenführungen, wenn der Server währenddessen weiter ändert.
+const MERGE_ROUNDS: usize = 3;
+
+/// Sendet die offene Änderung eines Eintrags.
+pub async fn flush_item(client: &DavClient, db: &VaultDb, id: i64) -> Result<Outcome> {
+    let item = db.run(|c| store::item(c, id))?;
+    let r = match item.pending {
+        None => return Ok(Outcome::Sent),
+        Some(Pending::Create) => flush_create(client, db, &item).await,
+        Some(Pending::Update) => flush_update(client, db, item.clone()).await,
+        Some(Pending::Delete) => flush_delete(client, db, &item).await,
+    };
+    match r {
+        Err(e) if temporary(&e) => {
+            let _ = db.run(|c| store::set_pending_error(c, id, &e.to_string()));
+            Ok(Outcome::Queued)
+        }
+        Err(e @ (Error::DavConflict | Error::DavDeleteConflict | Error::Cancelled)) => Err(e),
+        Err(e) => {
+            // Dauerhafter Fehler: Änderung bleibt vorgemerkt, Fehler sichtbar.
+            let _ = db.run(|c| store::set_pending_error(c, id, &e.to_string()));
+            Err(e)
+        }
+        ok => ok,
+    }
+}
+
+async fn flush_create(client: &DavClient, db: &VaultDb, item: &Item) -> Result<Outcome> {
+    let etag = match client
+        .put(item.collection.kind, &item.href, &item.raw, None)
+        .await
+    {
+        // Pfad bereits belegt (praktisch ausgeschlossen bei Zufallskennung):
+        // dauerhafter Fehler, Eintrag bleibt vorgemerkt.
+        Err(Error::DavConflict) => return Err(Error::DavStatus(412)),
+        r => r?,
+    };
+    db.run(|c| store::mark_synced(c, item, &item.raw, etag.as_deref()))?;
+    Ok(Outcome::Sent)
+}
+
+async fn flush_update(client: &DavClient, db: &VaultDb, mut item: Item) -> Result<Outcome> {
+    let event = item.collection.kind == CollectionKind::Calendar;
+    let mut merged = false;
+    for _ in 0..MERGE_ROUNDS {
+        let attempt = match &item.etag {
+            Some(e) => {
+                client
+                    .put(item.collection.kind, &item.href, &item.raw, Some(e))
+                    .await
+            }
+            // Ohne bekanntes ETag: wie ein Widerspruch behandeln (Serverstand holen).
+            None => Err(Error::DavConflict),
+        };
+        match attempt {
+            Ok(etag) => {
+                db.run(|c| store::mark_synced(c, &item, &item.raw, etag.as_deref()))?;
+                return Ok(if merged {
+                    Outcome::Merged
+                } else {
+                    Outcome::Sent
+                });
+            }
+            Err(Error::DavConflict) => {}
+            Err(e) => return Err(e),
+        }
+        // Serverfassung hat sich geändert: zusammenführen.
+        let Some((server, setag)) = client.get(&item.href).await? else {
+            db.run(|c| store::set_conflict(c, &item, None, &item.raw))?;
+            return Err(Error::DavConflict);
+        };
+        let result = match &item.base_raw {
+            Some(base) => ical::merge(event, base, &item.raw, &server, now())?,
+            None => ical::Merge::Conflict,
+        };
+        match result {
+            ical::Merge::Clean { changed: false, .. } => {
+                db.run(|c| store::mark_synced(c, &item, &server, setag.as_deref()))?;
+                return Ok(Outcome::Merged);
+            }
+            ical::Merge::Clean {
+                data,
+                changed: true,
+            } => {
+                db.run(|c| store::rebase(c, &item, &server, setag.as_deref(), &data))?;
+                item = db.run(|c| store::item(c, item.id))?;
+                merged = true;
+            }
+            ical::Merge::Conflict => {
+                db.run(|c| {
+                    store::set_conflict(c, &item, Some((&server, setag.as_deref())), &item.raw)
+                })?;
+                return Err(Error::DavConflict);
+            }
+        }
+    }
+    // Server ändert fortlaufend: als Widerspruch anzeigen.
+    let server = client.get(&item.href).await?;
+    db.run(|c| {
+        store::set_conflict(
+            c,
+            &item,
+            server.as_ref().map(|(r, e)| (r.as_str(), e.as_deref())),
+            &item.raw,
+        )
+    })?;
+    Err(Error::DavConflict)
+}
+
+async fn flush_delete(client: &DavClient, db: &VaultDb, item: &Item) -> Result<Outcome> {
+    match client.delete(&item.href, item.etag.as_deref()).await {
+        Ok(()) => {
+            db.run(|c| store::delete_item(c, item.id))?;
+            Ok(Outcome::Sent)
+        }
+        Err(Error::DavConflict) => {
+            // Inzwischen auf dem Server geändert: nicht löschen, Serverfassung gilt.
+            match client.get(&item.href).await? {
+                Some((raw, etag)) => {
+                    db.run(|c| store::mark_synced(c, item, &raw, etag.as_deref()))?
+                }
+                None => db.run(|c| store::delete_item(c, item.id))?,
+            }
+            Err(Error::DavDeleteConflict)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Ergebnis beim Senden der Warteschlange einer Sammlung.
+#[derive(Debug, Default)]
+pub struct Flushed {
+    pub sent: usize,
+    pub conflicts: usize,
+    /// Server nicht erreichbar: Rest bleibt in der Warteschlange.
+    pub offline: bool,
+}
+
+/// Sendet alle offenen Änderungen einer Sammlung. Konflikte und dauerhafte
+/// Fehler einzelner Einträge halten die übrigen nicht auf.
+pub async fn flush_collection(
+    client: &DavClient,
+    db: &VaultDb,
+    collection_id: i64,
+) -> Result<Flushed> {
+    let mut out = Flushed::default();
+    for id in db.run(|c| store::pending_items(c, collection_id))? {
+        match flush_item(client, db, id).await {
+            Ok(Outcome::Queued) => {
+                out.offline = true;
+                break;
+            }
+            Ok(_) => out.sent += 1,
+            Err(Error::DavConflict | Error::DavDeleteConflict) => out.conflicts += 1,
+            Err(
+                e @ (Error::Cancelled
+                | Error::LoginRejected
+                | Error::Certificate
+                | Error::DavRedirect),
+            ) => {
+                return Err(e);
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Neuer Eintrag: lokal anlegen, dann senden.
 pub async fn create(
     client: &DavClient,
     db: &VaultDb,
     coll: &Collection,
     uid: &str,
     data: &str,
-) -> Result<i64> {
+) -> Result<(i64, Outcome)> {
     let ext = match coll.kind {
         CollectionKind::Calendar => "ics",
         CollectionKind::Addressbook => "vcf",
     };
     let href = format!("{}{uid}.{ext}", coll.href);
-    let etag = client.put(coll.kind, &href, data, None).await?;
-    db.run(|c| store::upsert_item(c, coll, &href, etag.as_deref(), data))
+    let id = db.run(|c| store::local_create(c, coll, &href, data))?;
+    Ok((id, flush_item(client, db, id).await?))
 }
 
-/// Schreibt eine geänderte Fassung. Bei 412 wird die Serverfassung geladen
-/// und die eigene als Konflikt aufbewahrt.
-pub async fn update(client: &DavClient, db: &VaultDb, item: &Item, data: &str) -> Result<()> {
-    let etag = match &item.etag {
-        Some(e) => Some(e.clone()),
-        // Ohne bekanntes ETag erst den aktuellen Stand holen.
-        None => client.get(&item.href).await?.and_then(|(_, e)| e),
-    };
-    let Some(etag) = etag else {
-        return Err(Error::DavConflict);
-    };
-    match client
-        .put(item.collection.kind, &item.href, data, Some(&etag))
-        .await
-    {
-        Ok(new_etag) => db.run(|c| {
-            store::upsert_item(c, &item.collection, &item.href, new_etag.as_deref(), data)?;
-            store::clear_conflict(c, item.id)
-        }),
-        Err(Error::DavConflict) => {
-            let server = client.get(&item.href).await?;
-            db.run(|c| {
-                store::set_conflict(
-                    c,
-                    item,
-                    server.as_ref().map(|(r, e)| (r.as_str(), e.as_deref())),
-                    data,
-                )
-            })?;
-            Err(Error::DavConflict)
-        }
-        Err(e) => Err(e),
+/// Geänderte Fassung: lokal vormerken, dann senden (mit Zusammenführen).
+pub async fn update(client: &DavClient, db: &VaultDb, item: &Item, data: &str) -> Result<Outcome> {
+    if item.conflict_raw.is_some() {
+        return Err(Error::InvalidInput("Erst den offenen Konflikt lösen"));
     }
+    db.run(|c| store::local_update(c, item, data))?;
+    flush_item(client, db, item.id).await
 }
 
-/// Löscht einen Eintrag. Wurde er auf dem Server geändert (412), wird die
-/// Serverfassung übernommen und nichts gelöscht.
-pub async fn delete(client: &DavClient, db: &VaultDb, item: &Item) -> Result<()> {
-    match client.delete(&item.href, item.etag.as_deref()).await {
-        Ok(()) => db.run(|c| store::delete_item(c, item.id)),
-        Err(Error::DavConflict) => {
-            if let Some((raw, etag)) = client.get(&item.href).await? {
-                db.run(|c| {
-                    store::upsert_item(c, &item.collection, &item.href, etag.as_deref(), &raw)
-                })?;
-            }
-            Err(Error::DavConflict)
-        }
-        Err(e) => Err(e),
+/// Löschen: lokal vormerken, dann senden.
+pub async fn delete(client: &DavClient, db: &VaultDb, item: &Item) -> Result<Outcome> {
+    if !db.run(|c| store::local_delete(c, item))? {
+        return Ok(Outcome::Sent);
     }
+    flush_item(client, db, item.id).await
 }
 
-/// Löst einen Konflikt: eigene Fassung erneut schreiben (gegen den aktuellen
+/// Löst einen Konflikt: eigene Fassung erneut senden (gegen den aktuellen
 /// Serverstand) oder verwerfen.
-pub async fn resolve(client: &DavClient, db: &VaultDb, item: &Item, keep_mine: bool) -> Result<()> {
-    let Some(mine) = &item.conflict_raw else {
-        return Ok(());
-    };
+pub async fn resolve(
+    client: &DavClient,
+    db: &VaultDb,
+    item: &Item,
+    keep_mine: bool,
+) -> Result<Outcome> {
+    if item.conflict_raw.is_none() {
+        return Ok(Outcome::Sent);
+    }
     if keep_mine {
-        update(client, db, item, mine).await
+        db.run(|c| store::requeue_mine(c, item))?;
+        flush_item(client, db, item.id).await
     } else {
-        db.run(|c| store::clear_conflict(c, item.id))
+        db.run(|c| store::clear_conflict(c, item))?;
+        Ok(Outcome::Sent)
     }
 }
 
@@ -248,15 +427,22 @@ pub enum ItemView {
     Event {
         id: i64,
         collection_id: i64,
+        /// Gültige Fassung; bei Konflikt die Serverfassung (`None`: auf dem
+        /// Server gelöscht).
         server: Option<EventView>,
-        /// Eigene, vom Server abgelehnte Fassung.
+        /// Eigene Fassung, die nicht automatisch zusammengeführt werden konnte.
         mine: Option<EventView>,
+        /// Offene lokale Änderung (wartet auf den Server).
+        pending: Option<Pending>,
+        pending_error: Option<String>,
     },
     Contact {
         id: i64,
         collection_id: i64,
         server: Option<ContactView>,
         mine: Option<ContactView>,
+        pending: Option<Pending>,
+        pending_error: Option<String>,
     },
 }
 
@@ -290,21 +476,26 @@ fn contact_view(raw: &str) -> Option<ContactView> {
 }
 
 pub fn view(item: &Item, local: &jiff::tz::TimeZone) -> ItemView {
+    let current = (!item.server_gone).then_some(item.raw.as_str());
     match item.collection.kind {
         CollectionKind::Calendar => ItemView::Event {
             id: item.id,
             collection_id: item.collection.id,
-            server: event_view(&item.raw, local),
+            server: current.and_then(|r| event_view(r, local)),
             mine: item
                 .conflict_raw
                 .as_deref()
                 .and_then(|r| event_view(r, local)),
+            pending: item.pending,
+            pending_error: item.pending_error.clone(),
         },
         CollectionKind::Addressbook => ItemView::Contact {
             id: item.id,
             collection_id: item.collection.id,
-            server: contact_view(&item.raw),
+            server: current.and_then(contact_view),
             mine: item.conflict_raw.as_deref().and_then(contact_view),
+            pending: item.pending,
+            pending_error: item.pending_error.clone(),
         },
     }
 }

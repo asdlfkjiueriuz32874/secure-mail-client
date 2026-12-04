@@ -13,6 +13,7 @@
     oncompose,
     onchanged,
     oncancel,
+    onnotice = () => {},
   }: {
     itemId: number | null;
     creating: boolean;
@@ -20,6 +21,7 @@
     oncompose: (address: string) => void;
     onchanged: (id: number | null) => void;
     oncancel: () => void;
+    onnotice?: (msg: string) => void;
   } = $props();
 
   const KINDS: { id: api.EntryKind; label: string }[] = [
@@ -34,6 +36,7 @@
   let editing = $state(false);
   let busy = $state(false);
   let error = $state("");
+  let info = $state("");
   let confirmDelete = $state(false);
 
   let given = $state("");
@@ -89,6 +92,7 @@
 
   async function save() {
     error = "";
+    info = "";
     if (!given.trim() && !family.trim() && !org.trim()) {
       error = "Bitte einen Namen oder eine Organisation eingeben.";
       return;
@@ -97,7 +101,7 @@
     if (coll === null) return;
     busy = true;
     try {
-      const id = await api.davSaveContact(coll, item?.id ?? null, {
+      const r = await api.davSaveContact(coll, item?.id ?? null, {
         given,
         family,
         org,
@@ -106,8 +110,9 @@
         phones: phones.filter((p) => p.value.trim()),
       });
       editing = false;
-      onchanged(id);
-      await load(id);
+      onchanged(r.id);
+      await load(r.id);
+      info = api.outcomeText(r.outcome);
     } catch (e) {
       error = api.errorText(e);
       if (item) {
@@ -128,8 +133,9 @@
     busy = true;
     error = "";
     try {
-      await api.davDeleteItem(item.id);
+      const o = await api.davDeleteItem(item.id);
       onchanged(null);
+      if (o === "queued") onnotice("Server nicht erreichbar: Das Löschen ist vorgemerkt und wird automatisch gesendet.");
     } catch (e) {
       error = api.errorText(e);
       await load(item.id);
@@ -139,14 +145,36 @@
     }
   }
 
+  async function discard() {
+    if (!item) return;
+    busy = true;
+    error = "";
+    info = "";
+    try {
+      const id = item.id;
+      await api.davDiscardPending(id);
+      if (item.pending === "create") onchanged(null);
+      else {
+        onchanged(id);
+        await load(id);
+      }
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function resolve(keepMine: boolean) {
     if (!item) return;
     busy = true;
     error = "";
     try {
-      await api.davResolveConflict(item.id, keepMine);
-      onchanged(item.id);
-      await load(item.id);
+      const id = item.id;
+      const o = await api.davResolveConflict(id, keepMine);
+      onchanged(id);
+      await load(id);
+      info = api.outcomeText(o);
     } catch (e) {
       error = api.errorText(e);
       await load(item.id);
@@ -171,6 +199,14 @@
 
   <div class="body">
     {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if info}<p class="info" role="status">{info}</p>{/if}
+    {#if item?.pending && !editing}
+      <div class="queued" role="status">
+        <p class="pill"><Icon name="sync" size="s" /> {item.pending === "delete" ? "Löschen" : "Änderung"} wartet auf den Server</p>
+        {#if item.pendingError}<p class="hint">Letzter Versuch: {item.pendingError}</p>{/if}
+        <button type="button" class="link" disabled={busy} onclick={discard} data-testid="verwerfen">Lokale Änderung verwerfen</button>
+      </div>
+    {/if}
     {#if confirmDelete}
       <p class="warning" role="status">Kontakt wirklich löschen? Er wird auch auf dem Server gelöscht. Erneut auf den Papierkorb klicken.</p>
     {/if}
@@ -426,10 +462,19 @@
     padding: 3px 10px;
     border-radius: var(--radius-pill);
     font-size: var(--fs-s);
+    background: var(--bg-subtle);
   }
   .pill.warn {
     background: var(--warn-bg);
     color: var(--warn);
+  }
+  .queued {
+    display: grid;
+    gap: var(--sp-1);
+    justify-items: start;
+  }
+  .queued .hint {
+    margin: 0;
   }
   .conflict {
     display: grid;

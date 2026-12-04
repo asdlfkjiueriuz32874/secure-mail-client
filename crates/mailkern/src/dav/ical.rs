@@ -827,8 +827,9 @@ pub fn new_event(uid: &str, input: &EventInput, now: i64) -> Result<String> {
     Ok(write(&l))
 }
 
-/// Ändert Titel, Zeit, Ort und Notiz eines bestehenden Termins. Alle anderen
-/// Angaben (Erinnerungen, Teilnehmer, eigene Felder) bleiben erhalten.
+/// Ändert Titel, Zeit, Ort und Notiz eines bestehenden Termins. Nur Felder,
+/// deren Inhalt sich ändert, werden neu geschrieben; alle anderen Angaben
+/// (Erinnerungen, Teilnehmer, eigene Felder, Zeitzone) bleiben unverändert.
 pub fn update_event(raw: &str, input: &EventInput, now: i64) -> Result<String> {
     input.validate()?;
     let current = event(raw)?;
@@ -838,51 +839,61 @@ pub fn update_event(raw: &str, input: &EventInput, now: i64) -> Result<String> {
         ));
     }
     let mut lines = parse(raw)?;
-    let (s, e) = component_ranges(&lines, "VEVENT")
-        .into_iter()
-        .next()
+    let utc = TimeZone::UTC;
+    let same_time = match input.timing {
+        Timing::AllDay { start, end } => {
+            current.start == When::Date(start) && current.end == When::Date(end)
+        }
+        Timing::Timed { start, end } => {
+            !current.all_day()
+                && current.start.epoch(&utc) == start
+                && current.end.epoch(&utc) == end
+        }
+    };
+    let text = |name: &str, v: &str| -> Vec<Line> {
+        if v.trim().is_empty() {
+            vec![]
+        } else {
+            vec![Line::new(name, &escape(v.trim()))]
+        }
+    };
+    if current.summary != input.summary.trim() {
+        replace_field(
+            &mut lines,
+            true,
+            &["SUMMARY"],
+            &text("SUMMARY", &input.summary),
+        )
         .ok_or(Error::Unparsable)?;
-    let drop = [
-        "SUMMARY",
-        "LOCATION",
-        "DESCRIPTION",
-        "DTSTART",
-        "DTEND",
-        "DURATION",
-        "DTSTAMP",
-        "LAST-MODIFIED",
-        "SEQUENCE",
-    ];
-    let seq = own_lines(&lines, (s, e))
-        .iter()
-        .find(|(_, l)| l.name == "SEQUENCE")
-        .and_then(|(_, l)| l.value.trim().parse::<u32>().ok())
-        .unwrap_or(0);
-    let remove: Vec<usize> = own_lines(&lines, (s, e))
-        .iter()
-        .filter(|(_, l)| drop.contains(&l.name.as_str()))
-        .map(|(i, _)| *i)
-        .collect();
-    let mut new = vec![
-        Line::new("DTSTAMP", &utc_stamp(now)),
-        Line::new("LAST-MODIFIED", &utc_stamp(now)),
-        Line::new("SEQUENCE", &(seq + 1).to_string()),
-        Line::new("SUMMARY", &escape(input.summary.trim())),
-    ];
-    new.extend(timing_lines(&input.timing));
-    if !input.location.trim().is_empty() {
-        new.push(Line::new("LOCATION", &escape(input.location.trim())));
     }
-    if !input.description.trim().is_empty() {
-        new.push(Line::new("DESCRIPTION", &escape(input.description.trim())));
+    if current.location != input.location.trim() {
+        replace_field(
+            &mut lines,
+            true,
+            &["LOCATION"],
+            &text("LOCATION", &input.location),
+        )
+        .ok_or(Error::Unparsable)?;
     }
-    // Neue Zeilen direkt nach BEGIN:VEVENT, alte entfernen (von hinten).
-    for i in remove.into_iter().rev() {
-        lines.remove(i);
+    if current.description != input.description.trim() {
+        replace_field(
+            &mut lines,
+            true,
+            &["DESCRIPTION"],
+            &text("DESCRIPTION", &input.description),
+        )
+        .ok_or(Error::Unparsable)?;
     }
-    for (k, l) in new.into_iter().enumerate() {
-        lines.insert(s + 1 + k, l);
+    if !same_time {
+        replace_field(
+            &mut lines,
+            true,
+            &["DTSTART", "DTEND", "DURATION"],
+            &timing_lines(&input.timing),
+        )
+        .ok_or(Error::Unparsable)?;
     }
+    touch(&mut lines, true, now).ok_or(Error::Unparsable)?;
     Ok(write(&lines))
 }
 
@@ -1119,26 +1130,118 @@ pub fn new_contact(uid: &str, input: &ContactInput, now: i64) -> Result<String> 
     Ok(write(&l))
 }
 
-/// Ändert Name, Organisation, Adressen, Nummern und Notiz. Andere Angaben
-/// (Foto, Anschrift, Geburtstag …) bleiben erhalten.
+/// Ändert Name, Organisation, Adressen, Nummern und Notiz. Nur geänderte
+/// Felder werden neu geschrieben; andere Angaben (Foto, Anschrift,
+/// Geburtstag …) bleiben erhalten.
 pub fn update_contact(raw: &str, input: &ContactInput, now: i64) -> Result<String> {
     input.validate()?;
+    let current = contact(raw)?;
     let mut lines = parse(raw)?;
-    let (s, e) = *component_ranges(&lines, "VCARD")
-        .first()
-        .ok_or(Error::Unparsable)?;
-    let drop = ["FN", "N", "ORG", "EMAIL", "TEL", "NOTE", "REV"];
-    let own = own_lines(&lines, (s, e));
-    // Gruppen entfernter Zeilen (z. B. item1.X-ABLabel) mit entfernen.
+    let new = input.lines();
+    let pick = |names: &[&str]| -> Vec<Line> {
+        new.iter()
+            .filter(|l| names.contains(&l.name.as_str()))
+            .cloned()
+            .collect()
+    };
+    let entries = |v: &[Entry]| -> Vec<Entry> {
+        v.iter()
+            .filter(|e| !e.value.trim().is_empty())
+            .map(|e| Entry {
+                kind: e.kind,
+                value: e.value.trim().to_owned(),
+            })
+            .collect()
+    };
+    let changes: [(bool, &[&str]); 5] = [
+        (
+            current.given != input.given.trim()
+                || current.family != input.family.trim()
+                || current.full_name != input.full_name(),
+            &["FN", "N"],
+        ),
+        (current.org != input.org.trim(), &["ORG"]),
+        (
+            entries(&current.emails) != entries(&input.emails),
+            &["EMAIL"],
+        ),
+        (entries(&current.phones) != entries(&input.phones), &["TEL"]),
+        (current.note != input.note.trim(), &["NOTE"]),
+    ];
+    for (changed, names) in changes {
+        if changed {
+            replace_field(&mut lines, false, names, &pick(names)).ok_or(Error::Unparsable)?;
+        }
+    }
+    touch(&mut lines, false, now).ok_or(Error::Unparsable)?;
+    Ok(write(&lines))
+}
+
+// ---------------------------------------------------------------------------
+// Zusammenführen (Drei-Wege, je Feld)
+
+/// Ergebnis des Zusammenführens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Merge {
+    /// Ohne Widerspruch zusammengeführt. `changed = false`: Die Serverfassung
+    /// enthält bereits alle eigenen Änderungen, es ist nichts zu senden.
+    Clean { data: String, changed: bool },
+    /// Dasselbe Feld wurde auf beiden Seiten unterschiedlich geändert.
+    Conflict,
+}
+
+/// Bearbeitbare Felder je Art, jeweils als Gruppe von Eigenschaften.
+const EVENT_FIELDS: &[&[&str]] = &[
+    &["SUMMARY"],
+    &["LOCATION"],
+    &["DESCRIPTION"],
+    &["DTSTART", "DTEND", "DURATION"],
+];
+const CONTACT_FIELDS: &[&[&str]] = &[&["FN", "N"], &["ORG"], &["EMAIL"], &["TEL"], &["NOTE"]];
+
+/// Bereich des Haupteintrags: erster VEVENT ohne RECURRENCE-ID bzw. erste VCARD.
+fn master(lines: &[Line], event: bool) -> Option<(usize, usize)> {
+    let comp = if event { "VEVENT" } else { "VCARD" };
+    component_ranges(lines, comp)
+        .into_iter()
+        .find(|r| !event || get(&own_lines(lines, *r), "RECURRENCE-ID").is_none())
+}
+
+/// Vergleichbare Zeile: Name, sortierte Parameter, Wert.
+type FieldLine = (String, Vec<(String, String)>, String);
+
+/// Vergleichbare Form einer Feldgruppe (ohne vCard-Gruppen, sortiert).
+fn field_key(lines: &[Line], range: (usize, usize), names: &[&str]) -> Vec<FieldLine> {
+    let mut v: Vec<_> = own_lines(lines, range)
+        .into_iter()
+        .filter(|(_, l)| names.contains(&l.name.as_str()))
+        .map(|(_, l)| {
+            let mut p: Vec<(String, String)> = l
+                .params
+                .iter()
+                .map(|(k, v)| (k.clone(), v.to_ascii_uppercase()))
+                .collect();
+            p.sort();
+            (l.name.clone(), p, l.value.clone())
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Ersetzt in `lines` die Feldgruppe durch die Zeilen aus `from`.
+fn replace_field(lines: &mut Vec<Line>, event: bool, names: &[&str], from: &[Line]) -> Option<()> {
+    let (s, e) = master(lines, event)?;
+    let own = own_lines(lines, (s, e));
     let groups: Vec<String> = own
         .iter()
-        .filter(|(_, l)| drop.contains(&l.name.as_str()) && !l.group.is_empty())
+        .filter(|(_, l)| names.contains(&l.name.as_str()) && !l.group.is_empty())
         .map(|(_, l)| l.group.to_ascii_lowercase())
         .collect();
     let remove: Vec<usize> = own
         .iter()
         .filter(|(_, l)| {
-            drop.contains(&l.name.as_str())
+            names.contains(&l.name.as_str())
                 || (!l.group.is_empty() && groups.contains(&l.group.to_ascii_lowercase()))
         })
         .map(|(i, _)| *i)
@@ -1146,17 +1249,100 @@ pub fn update_contact(raw: &str, input: &ContactInput, now: i64) -> Result<Strin
     for i in remove.into_iter().rev() {
         lines.remove(i);
     }
-    // Einfügen vor END:VCARD.
-    let end = component_ranges(&lines, "VCARD")
-        .first()
-        .ok_or(Error::Unparsable)?
-        .1;
-    let mut new = vec![Line::new("REV", &utc_stamp(now))];
-    new.extend(input.lines());
-    for (k, l) in new.into_iter().enumerate() {
-        lines.insert(end + k, l);
+    let (s, e) = master(lines, event)?;
+    let at = if event { s + 1 } else { e };
+    for (k, l) in from.iter().enumerate() {
+        let mut l = l.clone();
+        l.group.clear();
+        lines.insert(at + k, l);
     }
-    Ok(write(&lines))
+    Some(())
+}
+
+/// Ersetzt Verwaltungsangaben (Zeitstempel, Folgenummer).
+fn touch(lines: &mut Vec<Line>, event: bool, now: i64) -> Option<()> {
+    let names: &[&str] = if event {
+        &["DTSTAMP", "LAST-MODIFIED", "SEQUENCE"]
+    } else {
+        &["REV"]
+    };
+    let (s, e) = master(lines, event)?;
+    let seq = own_lines(lines, (s, e))
+        .iter()
+        .find(|(_, l)| l.name == "SEQUENCE")
+        .and_then(|(_, l)| l.value.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    let new: Vec<Line> = if event {
+        vec![
+            Line::new("DTSTAMP", &utc_stamp(now)),
+            Line::new("LAST-MODIFIED", &utc_stamp(now)),
+            Line::new("SEQUENCE", &(seq.saturating_add(1)).to_string()),
+        ]
+    } else {
+        vec![Line::new("REV", &utc_stamp(now))]
+    };
+    replace_field(lines, event, names, &new)
+}
+
+/// Drei-Wege-Zusammenführung je Feld: `base` ist die Serverfassung, auf
+/// der die eigene Änderung beruht; `theirs` die neue Serverfassung. Alle
+/// übrigen Angaben kommen aus `theirs`. Wiederkehrende Termine werden nie
+/// automatisch zusammengeführt.
+pub fn merge(event: bool, base: &str, mine: &str, theirs: &str, now: i64) -> Result<Merge> {
+    let (b, m, t) = (parse(base)?, parse(mine)?, parse(theirs)?);
+    let (Some(rb), Some(rm), Some(rt)) = (master(&b, event), master(&m, event), master(&t, event))
+    else {
+        return Ok(Merge::Conflict);
+    };
+    if event {
+        for x in [base, mine, theirs] {
+            if event_recurring(x) {
+                return Ok(Merge::Conflict);
+            }
+        }
+    }
+    let uid = |l: &[Line], r| get(&own_lines(l, r), "UID").map(|x| x.value.trim().to_owned());
+    if uid(&m, rm) != uid(&t, rt) {
+        return Ok(Merge::Conflict);
+    }
+    let fields = if event { EVENT_FIELDS } else { CONTACT_FIELDS };
+    let mut out = t.clone();
+    let mut changed = false;
+    for names in fields {
+        let (kb, km, kt) = (
+            field_key(&b, rb, names),
+            field_key(&m, rm, names),
+            field_key(&t, rt, names),
+        );
+        if km == kb || km == kt {
+            continue; // eigene Seite unverändert oder gleich: Serverfassung gilt
+        }
+        if kt != kb {
+            return Ok(Merge::Conflict); // beide Seiten unterschiedlich geändert
+        }
+        let from: Vec<Line> = own_lines(&m, rm)
+            .into_iter()
+            .filter(|(_, l)| names.contains(&l.name.as_str()))
+            .map(|(_, l)| l.clone())
+            .collect();
+        replace_field(&mut out, event, names, &from).ok_or(Error::Unparsable)?;
+        changed = true;
+    }
+    if !changed {
+        return Ok(Merge::Clean {
+            data: theirs.to_owned(),
+            changed: false,
+        });
+    }
+    touch(&mut out, event, now).ok_or(Error::Unparsable)?;
+    Ok(Merge::Clean {
+        data: write(&out),
+        changed: true,
+    })
+}
+
+fn event_recurring(raw: &str) -> bool {
+    event(raw).map(|e| e.recurring()).unwrap_or(true)
 }
 
 #[cfg(test)]
@@ -1396,5 +1582,117 @@ mod tests {
         );
         assert_eq!(tz_from_id("Nirgendwo/Gibts"), None);
         assert_eq!(local_zone("kaputt"), TimeZone::UTC);
+    }
+
+    fn feld_aendern(raw: &str, name: &str, value: &str) -> String {
+        raw.lines()
+            .map(|l| {
+                if l.starts_with(&format!("{name}:")) || l.starts_with(&format!("{name};")) {
+                    format!("{name}:{value}")
+                } else {
+                    l.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\r\n")
+            + "\r\n"
+    }
+
+    #[test]
+    fn zusammenfuehren_verschiedene_felder() {
+        let base = TERMIN;
+        let mine = feld_aendern(base, "SUMMARY", "Mein Titel");
+        let theirs =
+            feld_aendern(base, "LOCATION", "Raum 7").replace("X-EIGEN:bleibt", "X-EIGEN:server");
+        let Merge::Clean { data, changed } = merge(true, base, &mine, &theirs, 0).unwrap() else {
+            panic!("Konflikt erwartet nicht");
+        };
+        assert!(changed);
+        let e = event(&data).unwrap();
+        assert_eq!(e.summary, "Mein Titel");
+        assert_eq!(e.location, "Raum 7");
+        // Übrige Angaben aus der Serverfassung, Erinnerung bleibt.
+        assert!(data.contains("X-EIGEN:server") && data.contains("TRIGGER:-PT15M"));
+        assert!(data.contains("SEQUENCE:1"));
+    }
+
+    #[test]
+    fn zusammenfuehren_widerspruch_und_gleich() {
+        let base = TERMIN;
+        let mine = feld_aendern(base, "SUMMARY", "A");
+        let theirs = feld_aendern(base, "SUMMARY", "B");
+        assert_eq!(
+            merge(true, base, &mine, &theirs, 0).unwrap(),
+            Merge::Conflict
+        );
+        // Beide gleich geändert: nichts zu senden.
+        let same = feld_aendern(base, "SUMMARY", "A");
+        assert!(matches!(
+            merge(true, base, &mine, &same, 0).unwrap(),
+            Merge::Clean { changed: false, .. }
+        ));
+        // Nur Server geändert: Serverfassung unverändert übernehmen.
+        let only = feld_aendern(base, "LOCATION", "X");
+        assert_eq!(
+            merge(true, base, base, &only, 0).unwrap(),
+            Merge::Clean {
+                data: only.clone(),
+                changed: false
+            }
+        );
+        // Zeit auf beiden Seiten unterschiedlich: Widerspruch.
+        let m2 = base.replace("T113000", "T120000");
+        let t2 = base.replace("T113000", "T123000");
+        assert_eq!(merge(true, base, &m2, &t2, 0).unwrap(), Merge::Conflict);
+        // Wiederkehrend: nie automatisch.
+        let rec = theirs.replace("SUMMARY:B", "SUMMARY:B\r\nRRULE:FREQ=DAILY");
+        assert_eq!(
+            merge(true, base, &feld_aendern(base, "LOCATION", "Y"), &rec, 0).unwrap(),
+            Merge::Conflict
+        );
+        // Andere UID: Widerspruch.
+        let fremd = only.replace("UID:t1@example.org", "UID:anders");
+        assert_eq!(
+            merge(true, base, &mine, &fremd, 0).unwrap(),
+            Merge::Conflict
+        );
+    }
+
+    #[test]
+    fn kontakte_zusammenfuehren() {
+        let base = KARTE;
+        let input = ContactInput {
+            given: "Bob".into(),
+            family: "Beispiel".into(),
+            org: "Beispiel GmbH".into(),
+            emails: vec![
+                Entry {
+                    kind: Kind::Work,
+                    value: "bob@example.org".into(),
+                },
+                Entry {
+                    kind: Kind::Other,
+                    value: "bob.privat@example.org".into(),
+                },
+            ],
+            phones: vec![Entry {
+                kind: Kind::Cell,
+                value: "+49 170 1111111".into(),
+            }],
+            note: "Erste Zeile\nZweite".into(),
+        };
+        let mine = update_contact(base, &input, 0).unwrap();
+        let theirs = base.replace("NOTE:Erste Zeile\\nZweite", "NOTE:Vom Server");
+        let Merge::Clean { data, changed } = merge(false, base, &mine, &theirs, 0).unwrap() else {
+            panic!();
+        };
+        assert!(changed);
+        let c = contact(&data).unwrap();
+        assert_eq!(c.phones[0].value, "+49 170 1111111");
+        assert_eq!(c.note, "Vom Server");
+        assert!(data.contains("PHOTO;ENCODING=b;TYPE=JPEG:AAAA"));
+        // Telefon auf beiden Seiten geändert: Widerspruch.
+        let t2 = base.replace("+49 170 0000000", "+49 170 2222222");
+        assert_eq!(merge(false, base, &mine, &t2, 0).unwrap(), Merge::Conflict);
     }
 }

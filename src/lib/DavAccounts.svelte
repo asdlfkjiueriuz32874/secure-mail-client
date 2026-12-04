@@ -60,12 +60,23 @@
     info = "";
     try {
       const r = await api.davSync(a.id);
-      info = `Abgeglichen: ${r.changed} geändert, ${r.removed} entfernt.`;
+      info = `Abgeglichen: ${r.changed} vom Server übernommen, ${r.removed} entfernt, ${r.sent} eigene Änderungen gesendet.`;
+      if (r.conflicts > 0) info += ` ${r.conflicts} Konflikt(e): Beide Fassungen werden beim Eintrag angezeigt.`;
       await load();
     } catch (e) {
       error = api.errorText(e);
     } finally {
       busy = false;
+    }
+  }
+
+  async function setTakt(a: api.DavAccount, minutes: number) {
+    error = "";
+    try {
+      await api.davSetSyncInterval(a.id, minutes);
+      accounts = accounts.map((x) => (x.id === a.id ? { ...x, syncMinutes: minutes } : x));
+    } catch (e) {
+      error = api.errorText(e);
     }
   }
 
@@ -126,6 +137,14 @@
           <dt>Benutzername</dt><dd>{a.username}</dd>
           <dt>Passwort</dt><dd>im Schlüsselbund des Systems</dd>
           <dt>Letzter Abgleich</dt><dd>{a.lastSync ? listDate(a.lastSync) : "noch nicht"}</dd>
+          <dt><label for="dav-takt">Automatisch abgleichen</label></dt>
+          <dd>
+            <select id="dav-takt" value={a.syncMinutes} onchange={(e) => setTakt(a, Number((e.currentTarget as HTMLSelectElement).value))} data-testid="dav-takt">
+              {#each api.SYNC_MINUTES as m (m)}
+                <option value={m}>{m === 1 ? "jede Minute" : `alle ${m} Minuten`}</option>
+              {/each}
+            </select>
+          </dd>
           <dt>Sammlungen</dt>
           <dd>
             {#if mine.length === 0}–{/if}

@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -447,6 +447,20 @@ const MIGRATIONS: &[&str] = &[
          UNIQUE (collection_id, href)
      );
      CREATE INDEX dav_items_time ON dav_items(collection_id, start_at);",
+    // 10: Abgleich-Takt je DAV-Konto und Warteschlange für lokale Änderungen.
+    // `raw` ist die lokal gültige Fassung; bei offenen Änderungen (`pending`)
+    // hält `base_raw` die Serverfassung, auf der sie beruhen (für das
+    // Zusammenführen je Feld). `server_gone`: auf dem Server gelöscht,
+    // während lokal geändert wurde (Konflikt).
+    "ALTER TABLE dav_accounts ADD COLUMN sync_minutes INTEGER NOT NULL DEFAULT 10
+         CHECK (sync_minutes IN (1, 5, 10, 30, 60));
+     ALTER TABLE dav_items ADD COLUMN pending TEXT
+         CHECK (pending IN ('create', 'update', 'delete'));
+     ALTER TABLE dav_items ADD COLUMN base_raw TEXT;
+     ALTER TABLE dav_items ADD COLUMN pending_error TEXT;
+     ALTER TABLE dav_items ADD COLUMN server_gone INTEGER NOT NULL DEFAULT 0
+         CHECK (server_gone IN (0, 1));
+     CREATE INDEX dav_items_pending ON dav_items(collection_id) WHERE pending IS NOT NULL;",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

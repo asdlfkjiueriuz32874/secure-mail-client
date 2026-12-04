@@ -29,6 +29,7 @@
   let contacts = $state<api.ContactRow[]>([]);
   let syncing = $state<Set<string>>(new Set());
   let error = $state("");
+  let notice = $state("");
   let filter = $state("");
   let selected = $state<{ kind: "item"; id: number } | { kind: "new" } | null>(null);
 
@@ -140,6 +141,7 @@
       </label>
     </div>
     {#if error}<p class="error pad" role="alert">{error}</p>{/if}
+    {#if notice}<p class="info pad" role="status">{notice}</p>{/if}
     {#if shown.length === 0}
       <p class="hint pad">{filter ? "Keine Treffer." : books.length ? "Keine Kontakte." : "Noch kein Adressbuch."}</p>
     {/if}
@@ -169,7 +171,7 @@
               <span class="name">{c.name || "(ohne Namen)"}</span>
               {#if c.subtitle}<span class="sub">{c.subtitle}</span>{/if}
             </span>
-            {#if c.conflict}<Icon name="warning" size="s" label="Konflikt" />{/if}
+            {#if c.conflict}<Icon name="warning" size="s" label="Konflikt" />{:else if c.pending}<Icon name="sync" size="s" label="Wartet auf den Server" />{/if}
           </li>
         {/each}
       {/each}
@@ -189,7 +191,9 @@
     creating={selected?.kind === "new"}
     {books}
     {oncompose}
+    onnotice={(m) => (notice = m)}
     onchanged={(id) => {
+      notice = "";
       selected = id === null ? null : { kind: "item", id };
       void load();
     }}
