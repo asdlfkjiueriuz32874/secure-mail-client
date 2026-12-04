@@ -90,6 +90,10 @@ pub struct Mailstore {
     pub changedsince_fetches: usize,
     /// FETCH-Befehle, die alle Markierungen geholt haben (ohne CHANGEDSINCE).
     pub full_flag_fetches: usize,
+    /// Nachrichten, die beim nächsten DONE eintreffen: Der Server legt sie
+    /// ab und meldet `* n EXISTS` vor dem `OK` auf DONE (wie echte Server
+    /// mit ausstehenden Änderungen am Ende eines Befehls).
+    pub arrive_on_done: Vec<Vec<u8>>,
 }
 
 impl Default for Mailstore {
@@ -108,6 +112,7 @@ impl Default for Mailstore {
             condstore: false,
             changedsince_fetches: 0,
             full_flag_fetches: 0,
+            arrive_on_done: Vec::new(),
         };
         s.create("INBOX", &[]);
         s
@@ -286,6 +291,10 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
     let mut authed = false;
     let mut selected: Option<String> = None;
     let mut read_write = false;
+    // Zuletzt gemeldete Nachrichtenzahl des gewählten Postfachs (wie ein
+    // echter Server: Änderungen werden bei der nächsten Gelegenheit
+    // gemeldet, auch wenn sie zwischen zwei Befehlen eintrafen).
+    let mut reported: usize = 0;
     loop {
         let Some(line) = read_line(s).await? else {
             return Ok(());
@@ -333,6 +342,15 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                     };
                     match out {
                         Some(o) => {
+                            reported = cfg
+                                .store
+                                .lock()
+                                .unwrap()
+                                .mailboxes
+                                .iter()
+                                .find(|m| m.name == name)
+                                .map(|m| m.messages.len())
+                                .unwrap_or(0);
                             selected = Some(name);
                             read_write = cmd == "SELECT";
                             let mode = if cmd == "EXAMINE" {
@@ -388,9 +406,20 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                             .await?;
                         continue;
                     };
-                    if !idle(s, cfg, &tag, &sel).await? {
+                    if !idle(s, cfg, &tag, &sel, &mut reported).await? {
                         return Ok(());
                     }
+                    continue;
+                }
+                "NOOP" if selected.is_some() => {
+                    let n = mailbox_len(cfg, selected.as_deref().unwrap_or(""));
+                    let mut o = String::new();
+                    if n != reported {
+                        reported = n;
+                        o = format!("* {n} EXISTS\r\n");
+                    }
+                    s.write_all(format!("{o}{tag} OK NOOP\r\n").as_bytes())
+                        .await?;
                     continue;
                 }
                 "UID" => {
@@ -720,23 +749,31 @@ fn remove(mb: &mut Mailbox, pick: impl Fn(&Msg) -> bool) -> String {
 
 /// IDLE (RFC 2177): meldet neue Nachrichten im gewählten Postfach mit
 /// `* n EXISTS`, bis der Client `DONE` sendet. `false` = Verbindung beendet.
+fn mailbox_len(cfg: &Config, mailbox: &str) -> usize {
+    let st = cfg.store.lock().unwrap();
+    st.mailboxes
+        .iter()
+        .find(|m| m.name == mailbox)
+        .map(|m| m.messages.len())
+        .unwrap_or(0)
+}
+
 async fn idle<S: AsyncRead + AsyncWrite + Unpin>(
     s: &mut S,
     cfg: &Config,
     tag: &str,
     mailbox: &str,
+    known: &mut usize,
 ) -> std::io::Result<bool> {
-    let count = |cfg: &Config| {
-        let st = cfg.store.lock().unwrap();
-        st.mailboxes
-            .iter()
-            .find(|m| m.name == mailbox)
-            .map(|m| m.messages.len())
-            .unwrap_or(0)
-    };
+    let count = |cfg: &Config| mailbox_len(cfg, mailbox);
     cfg.store.lock().unwrap().idles += 1;
-    let mut known = count(cfg);
     s.write_all(b"+ idling\r\n").await?;
+    // Seit der letzten Meldung eingetroffene Nachrichten sofort melden.
+    let n = count(cfg);
+    if n != *known {
+        *known = n;
+        s.write_all(format!("* {n} EXISTS\r\n").as_bytes()).await?;
+    }
     let mut buf = Vec::new();
     loop {
         let mut b = [0u8; 1];
@@ -750,6 +787,21 @@ async fn idle<S: AsyncRead + AsyncWrite + Unpin>(
                     let line = String::from_utf8_lossy(&buf).trim().to_ascii_uppercase();
                     buf.clear();
                     if line == "DONE" {
+                        let arrived = {
+                            let mut st = cfg.store.lock().unwrap();
+                            match st.arrive_on_done.pop() {
+                                Some(raw) => {
+                                    st.add(mailbox, &raw, &[]);
+                                    true
+                                }
+                                None => false,
+                            }
+                        };
+                        if arrived {
+                            let n = count(cfg);
+                            *known = n;
+                            s.write_all(format!("* {n} EXISTS\r\n").as_bytes()).await?;
+                        }
                         s.write_all(format!("{tag} OK IDLE beendet\r\n").as_bytes()).await?;
                         return Ok(true);
                     }
@@ -757,8 +809,8 @@ async fn idle<S: AsyncRead + AsyncWrite + Unpin>(
             }
             _ = tokio::time::sleep(std::time::Duration::from_millis(30)) => {
                 let n = count(cfg);
-                if n != known {
-                    known = n;
+                if n != *known {
+                    *known = n;
                     s.write_all(format!("* {n} EXISTS\r\n").as_bytes()).await?;
                 }
             }
