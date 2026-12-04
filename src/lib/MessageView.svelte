@@ -20,6 +20,7 @@
     onHtml,
     onOpenLink,
     onWriteTo,
+    onAutocryptImport,
   }: {
     result: ReadResult;
     onExport?: (index: number) => Promise<ExportResult>;
@@ -33,7 +34,30 @@
     onOpenLink?: (token: string, number: number) => Promise<void>;
     /** mailto-Link: Schreibfenster an diese Adresse. */
     onWriteTo?: (address: string) => void;
+    /** Autocrypt-Schlüssel der Nachricht übernehmen (nach Bestätigung). */
+    onAutocryptImport?: () => Promise<void>;
   } = $props();
+
+  // Autocrypt: nur Anzeige; übernommen wird erst nach „Prüfen …“ und
+  // „Übernehmen“.
+  const ac = $derived(result.autocrypt ?? null);
+  let acConfirm = $state(false);
+  let acBusy = $state(false);
+  let acDone = $state(false);
+  async function acceptAutocrypt() {
+    if (!onAutocryptImport) return;
+    acBusy = true;
+    htmlError = "";
+    try {
+      await onAutocryptImport();
+      acDone = true;
+    } catch (e) {
+      htmlError = typeof e === "string" ? e : "Der Schlüssel konnte nicht übernommen werden.";
+    } finally {
+      acBusy = false;
+      acConfirm = false;
+    }
+  }
 
   // Darstellung: Standard reiner Text; HTML nur nach bewusster Wahl, je
   // Nachricht (wird beim Wechsel der Nachricht zurückgesetzt).
@@ -51,6 +75,8 @@
         html = null;
         htmlError = "";
         confirmLink = null;
+        acConfirm = false;
+        acDone = false;
       });
     }
   });
@@ -143,7 +169,32 @@
         {/if}
       {/each}
       {#if c?.inlinePgp}
-        <span class="pill warn">Enthält Inline-PGP. Das wird noch nicht unterstützt; angezeigt wird der Rohtext.</span>
+        <span class="pill" data-testid="inline-pgp">Inline-PGP</span>
+      {/if}
+      {#if c?.inlinePgp && c.inlineOutside}
+        <span class="pill warn" data-testid="inline-aussen">
+          <Icon name="warning" size="s" />Text außerhalb des geschützten Teils wurde ausgeblendet (nicht verschlüsselt bzw. nicht signiert).
+        </span>
+      {/if}
+      {#if ac && !ac.known}
+        {#if ac.otherKey}
+          <span class="pill warn" data-testid="autocrypt-anderer">
+            Autocrypt: {ac.email} bietet einen anderen Schlüssel an. Der vorhandene bleibt; bitte in den Einstellungen prüfen.
+          </span>
+        {:else if acDone}
+          <span class="pill ok" data-testid="autocrypt-fertig">Schlüssel von {ac.email} übernommen.</span>
+        {:else if onAutocryptImport}
+          <span class="pill" data-testid="autocrypt-angebot">
+            Autocrypt: {ac.email} bietet einen Schlüssel an
+            {#if acConfirm}
+              <span class="hint">Fingerabdruck {fingerprint(ac.fingerprint)} – übernehmen?</span>
+              <button type="button" class="small" disabled={acBusy} onclick={acceptAutocrypt} data-testid="autocrypt-ja">Übernehmen</button>
+              <button type="button" class="small secondary" onclick={() => (acConfirm = false)}>Abbrechen</button>
+            {:else}
+              <button type="button" class="small secondary" onclick={() => (acConfirm = true)} data-testid="autocrypt-pruefen">Prüfen …</button>
+            {/if}
+          </span>
+        {/if}
       {/if}
       {#if !c?.decryptError && mode === "text"}
         <span class="plain">

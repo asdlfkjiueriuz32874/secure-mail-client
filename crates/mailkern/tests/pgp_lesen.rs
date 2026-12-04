@@ -328,10 +328,14 @@ fn widerrufener_signierer() {
 
 #[test]
 fn inline_pgp_wird_gemeldet() {
+    // Seit Etappe 19 wird Inline-PGP verarbeitet: ohne passenden Schlüssel
+    // (bzw. bei kaputtem Block) Fehler und kein Inhalt.
     let raw = b"From: a@example.org\r\nSubject: x\r\n\r\n-----BEGIN PGP MESSAGE-----\r\n\r\nhQEM\r\n-----END PGP MESSAGE-----\r\n";
     let o = pgpmime::open(raw, &[], &[]).unwrap();
     assert!(o.crypto.inline_pgp);
-    assert!(!o.crypto.encrypted);
+    assert!(o.crypto.encrypted);
+    assert!(o.crypto.decrypt_error.is_some());
+    assert!(o.view.text.is_empty());
 }
 
 #[test]

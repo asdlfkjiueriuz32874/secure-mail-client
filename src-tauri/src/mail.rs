@@ -424,6 +424,9 @@ pub struct ReadResult {
     view: Option<View>,
     /// Verschlüsselung und Signaturen; getrennt vom Inhalt anzuzeigen.
     crypto: Option<Crypto>,
+    /// Per Autocrypt angebotener Schlüssel des Absenders (nur Anzeige;
+    /// übernommen wird erst nach Bestätigung).
+    autocrypt: Option<mailkern::openpgp::autocrypt::Offer>,
 }
 
 /// Öffnet eine Nachricht des Kontos: entschlüsselt mit den privaten
@@ -463,16 +466,27 @@ pub async fn read_message(
             state: "too_large",
             view: None,
             crypto: None,
+            autocrypt: None,
         },
-        Some(Ok(o)) => ReadResult {
-            state: "ok",
-            view: Some(o.view),
-            crypto: Some(o.crypto),
-        },
+        Some(Ok(o)) => {
+            let autocrypt = db
+                .run(|c| match store::message_raw(c, &account_id, message_id)? {
+                    Some(raw) => mailkern::openpgp::autocrypt::offer(c, &raw, keystore::now()),
+                    None => Ok(None),
+                })
+                .unwrap_or(None);
+            ReadResult {
+                state: "ok",
+                view: Some(o.view),
+                crypto: Some(o.crypto),
+                autocrypt,
+            }
+        }
         Some(Err(_)) => ReadResult {
             state: "unparsable",
             view: None,
             crypto: None,
+            autocrypt: None,
         },
     })
 }

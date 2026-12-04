@@ -579,7 +579,12 @@ pub fn run() {
             keys::import_keys_file,
             keys::import_keys_pending,
             keys::cancel_key_import,
-            keys::delete_key
+            keys::delete_key,
+            keys::generate_key,
+            keys::export_key,
+            keys::autocrypt_get,
+            keys::autocrypt_set,
+            keys::autocrypt_import
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der Anwendung");

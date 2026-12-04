@@ -99,6 +99,11 @@ const COMMANDS: &[&str] = &[
     "import_keys_pending",
     "cancel_key_import",
     "delete_key",
+    "generate_key",
+    "export_key",
+    "autocrypt_get",
+    "autocrypt_set",
+    "autocrypt_import",
 ];
 
 fn main() {

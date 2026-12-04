@@ -366,3 +366,138 @@ pub fn set_key_drop(state: State<'_, Arc<AppState>>, enabled: bool) {
         .key_drop
         .store(enabled, std::sync::atomic::Ordering::SeqCst);
 }
+
+// ------------------------------------------- Erzeugen, Exportieren, Autocrypt
+
+/// Erzeugt ein neues Schlüsselpaar für das Konto (Etappe 19).
+#[tauri::command]
+pub async fn generate_key(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+) -> CmdResult<mailkern::openpgp::keys::KeyInfo> {
+    let db = db(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        db.run(|c| keystore::generate(c, &account_id, keystore::now()))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| "Interner Fehler.".to_owned())?
+}
+
+/// Exportiert einen Schlüssel in eine Datei, die der Nutzer im Systemdialog
+/// des Kerns wählt. Privat nur mit Passphrase (mindestens 12 Zeichen); die
+/// privaten Daten gehen nie an die Oberfläche. `false`: Dialog abgebrochen.
+#[tauri::command]
+pub async fn export_key(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    fingerprint: String,
+    secret: bool,
+    passphrase: Option<String>,
+) -> CmdResult<bool> {
+    let passphrase = passphrase.map(Zeroizing::new);
+    let vault = state
+        .vault()
+        .ok_or_else(|| tresor::Error::Locked.to_string())?;
+    let session = vault.current_session();
+    let db = db(&state)?;
+    // Erst erzeugen (prüft Passphrase und Schlüssel), dann den Dialog zeigen.
+    let data: Zeroizing<Vec<u8>> = {
+        let fpr = fingerprint.clone();
+        let pw = passphrase.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            db.run(|c| {
+                if secret {
+                    keystore::export_secret(
+                        c,
+                        &fpr,
+                        pw.as_deref().map(|s| s.as_str()).unwrap_or(""),
+                    )
+                } else {
+                    keystore::export_public(c, &fpr).map(Zeroizing::new)
+                }
+            })
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|_| "Interner Fehler.".to_owned())??
+    };
+    let short: String = fingerprint
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .rev()
+        .take(16)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let name = format!(
+        "{short}-{}.asc",
+        if secret { "privat" } else { "oeffentlich" }
+    );
+    let app2 = app.clone();
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        let mut d = app2
+            .dialog()
+            .file()
+            .set_file_name(&name)
+            .set_title(if secret {
+                "Privaten Schlüssel exportieren"
+            } else {
+                "Öffentlichen Schlüssel exportieren"
+            })
+            .add_filter("OpenPGP-Schlüssel", &["asc"]);
+        if let Ok(dir) = tauri::Manager::path(&app2).document_dir() {
+            d = d.set_directory(dir);
+        }
+        d.blocking_save_file()
+    })
+    .await
+    .map_err(|_| "Interner Fehler.".to_owned())?;
+    let Some(chosen) = chosen else {
+        return Ok(false);
+    };
+    let path = chosen
+        .into_path()
+        .map_err(|_| "Dieser Speicherort wird nicht unterstützt.".to_owned())?;
+    if vault.current_session() != session || session.is_none() {
+        return Err(mailkern::Error::Cancelled.to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || mailkern::export::write(&path, &data))
+        .await
+        .map_err(|_| "Interner Fehler.".to_owned())?
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn autocrypt_get(state: State<'_, Arc<AppState>>) -> CmdResult<bool> {
+    db(&state)?
+        .run(|c| mailkern::openpgp::autocrypt::enabled(c))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn autocrypt_set(state: State<'_, Arc<AppState>>, enabled: bool) -> CmdResult<()> {
+    db(&state)?
+        .run(|c| mailkern::openpgp::autocrypt::set_enabled(c, enabled))
+        .map_err(|e| e.to_string())
+}
+
+/// Übernimmt den per Autocrypt angebotenen Schlüssel einer Nachricht nach
+/// Bestätigung. Der Kern liest Kopfzeile und Schlüssel selbst aus der
+/// Nachricht dieses Kontos; nie ein Ersatz für einen vorhandenen Schlüssel.
+#[tauri::command]
+pub fn autocrypt_import(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    message_id: i64,
+) -> CmdResult<mailkern::openpgp::keys::KeyInfo> {
+    db(&state)?
+        .run(|c| {
+            let raw = mailkern::store::message_raw(c, &account_id, message_id)?
+                .ok_or(mailkern::Error::NotFound)?;
+            mailkern::openpgp::autocrypt::accept(c, &raw, keystore::now())
+        })
+        .map_err(|e| e.to_string())
+}
