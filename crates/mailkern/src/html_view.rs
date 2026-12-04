@@ -200,8 +200,7 @@ impl Prepared {
 }
 
 fn nonce() -> Result<String> {
-    let mut b = [0u8; 12];
-    getrandom::fill(&mut b).map_err(|_| Error::Encryption)?;
+    let b = tresor::kdf::random_bytes::<12>().map_err(|_| Error::Encryption)?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
