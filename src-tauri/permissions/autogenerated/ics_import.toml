@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ics-import"
+description = "Enables the ics_import command without any pre-configured scope."
+commands.allow = ["ics_import"]
+
+[[permission]]
+identifier = "deny-ics-import"
+description = "Denies the ics_import command without any pre-configured scope."
+commands.deny = ["ics_import"]

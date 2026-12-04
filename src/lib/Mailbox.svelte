@@ -11,6 +11,8 @@
   import { onMount } from "svelte";
   import { DwellTimer, READ_AFTER_MS } from "./dwell";
   import PasswordPrompt from "./PasswordPrompt.svelte";
+  import SaveContact from "./SaveContact.svelte";
+  import IcsImport from "./IcsImport.svelte";
   import * as api from "./api";
   import { folderLabel } from "./format";
   import type { ListRow, SearchScope } from "./MessageList.svelte";
@@ -62,6 +64,9 @@
   let lastSync = $state<Record<string, number | null>>({});
   // Passworteingabe von Hand (Schlüsselbund verweigert).
   let askPassword = $state<string | null>(null);
+  // Dialoge aus dem Lesebereich (Etappe 10).
+  let saveContact = $state<{ name: string; email: string } | null>(null);
+  let importIcs = $state<{ accountId: string; messageId: number; index: number } | null>(null);
 
   async function loadSyncInfo() {
     try {
@@ -532,6 +537,10 @@
             onExport={selected && openId !== null
               ? (index) => api.exportAttachment(selected!.accountId, openId!, index)
               : undefined}
+            onSaveContact={(name, email) => (saveContact = { name, email })}
+            onImportCalendar={selected && openId !== null
+              ? (index) => (importIcs = { accountId: selected!.accountId, messageId: openId!, index })
+              : undefined}
           />
         {:else if openId !== null}
           <p class="hint">Wird geladen …</p>
@@ -542,6 +551,18 @@
     </section>
   {/if}
 </div>
+
+{#if saveContact}
+  <SaveContact name={saveContact.name} email={saveContact.email} onclose={() => (saveContact = null)} />
+{/if}
+{#if importIcs}
+  <IcsImport
+    accountId={importIcs.accountId}
+    messageId={importIcs.messageId}
+    index={importIcs.index}
+    onclose={() => (importIcs = null)}
+  />
+{/if}
 
 {#if askPassword}
   {@const acc = accounts.find((a) => a.id === askPassword)}

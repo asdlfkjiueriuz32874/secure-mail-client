@@ -4,6 +4,7 @@ mod accounts;
 mod attachments;
 mod dav;
 mod drafts;
+mod invite;
 mod keys;
 mod mail;
 mod notify;
@@ -462,6 +463,14 @@ pub fn run() {
             dav::dav_resolve_conflict,
             dav::dav_set_sync_interval,
             dav::dav_discard_pending,
+            dav::dav_local_get,
+            dav::dav_local_set,
+            dav::dav_contacts_with_email,
+            invite::ics_preview,
+            invite::ics_import,
+            invite::invite_respond,
+            invite::invite_calendar_get,
+            invite::invite_calendar_set,
             notify::notify_preferences_get,
             mail::mark_read,
             mail::mail_sync_info,

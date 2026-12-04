@@ -3,6 +3,10 @@
 //! Ausgangspunkt ist die fertige Klartextnachricht (`text/plain`,
 //! quoted-printable, CRLF). Daraus entsteht der kryptografische Inhalt:
 //! dieselben Kopfzeilen plus `Content-Type: …; hp="cipher"` bzw. `hp="clear"`.
+//! Mehrteilige Nachrichten (`multipart/alternative` mit Text- und
+//! Kalender- bzw. HTML-Teil, alle quoted-printable) behalten ihren
+//! `Content-Type` samt Grenze; nur `hp` kommt hinzu. Verfahren, Schlüssel
+//! und Signatur bleiben unverändert.
 //!
 //! - Verschlüsselt: Außen steht als Betreff nur `[...]`; der echte Betreff
 //!   steht im verschlüsselten Teil. `HP-Outer` hält fest, was außen sichtbar
@@ -89,6 +93,21 @@ fn push_line(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(b"\r\n");
 }
 
+/// `Content-Type`-Feld der Nachricht, wenn sie mehrteilig ist.
+fn multipart_type(e: &Entity) -> Option<&str> {
+    e.fields
+        .iter()
+        .find(|f| field_name(f) == "content-type")
+        .map(String::as_str)
+        .filter(|f| {
+            f.split_once(':').is_some_and(|(_, v)| {
+                v.trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("multipart/")
+            })
+        })
+}
+
 /// Innerer Teil: alle Kopfzeilen der Nachricht plus Header-Schutz.
 fn payload(e: &Entity, hp: &str, outer: Option<&[String]>) -> Vec<u8> {
     let mut out = Vec::new();
@@ -98,11 +117,17 @@ fn payload(e: &Entity, hp: &str, outer: Option<&[String]>) -> Vec<u8> {
         }
     }
     push_line(&mut out, "MIME-Version: 1.0");
-    push_line(
-        &mut out,
-        &format!("Content-Type: text/plain; charset=utf-8; hp=\"{hp}\""),
-    );
-    push_line(&mut out, "Content-Transfer-Encoding: quoted-printable");
+    match multipart_type(e) {
+        // Mehrteilig: Aufbau und Grenze übernehmen, Teile sind schon kodiert.
+        Some(ct) => push_line(&mut out, &format!("{ct};\r\n hp=\"{hp}\"")),
+        None => {
+            push_line(
+                &mut out,
+                &format!("Content-Type: text/plain; charset=utf-8; hp=\"{hp}\""),
+            );
+            push_line(&mut out, "Content-Transfer-Encoding: quoted-printable");
+        }
+    }
     // HP-Outer nur bei Verschlüsselung (RFC 9788 Abschn. 2.2).
     for f in outer.unwrap_or_default() {
         push_line(&mut out, &format!("HP-Outer: {f}"));
@@ -134,12 +159,19 @@ fn escape_from(body: &[u8]) -> Vec<u8> {
 
 /// Prüft, dass der Klartext als quoted-printable vorliegt (7 bit). Nur dann
 /// bleiben die signierten Bytes auf dem Transportweg unverändert.
+/// Mehrteilig: Inhalt nur ASCII und außen keine andere Kodierung als 7 bit
+/// (die Teile selbst sind quoted-printable).
 fn check_plain(e: &Entity) -> Result<()> {
-    let qp = e.fields.iter().any(|f| {
-        field_name(f) == "content-transfer-encoding"
-            && f.to_ascii_lowercase().contains("quoted-printable")
-    });
-    if !qp || !e.body.is_ascii() {
+    let cte = e
+        .fields
+        .iter()
+        .find(|f| field_name(f) == "content-transfer-encoding")
+        .map(|f| f.to_ascii_lowercase());
+    let ok = match multipart_type(e) {
+        Some(_) => cte.as_deref().is_none_or(|c| c.contains("7bit")),
+        None => cte.is_some_and(|c| c.contains("quoted-printable")),
+    };
+    if !ok || !e.body.is_ascii() {
         return Err(Error::Encryption);
     }
     Ok(())
@@ -286,6 +318,27 @@ mod tests {
         let e = split(b"Content-Transfer-Encoding: 8bit\r\n\r\nx").unwrap();
         assert!(check_plain(&e).is_err());
         let e = split("Content-Transfer-Encoding: quoted-printable\r\n\r\nä".as_bytes()).unwrap();
+        assert!(check_plain(&e).is_err());
+    }
+
+    #[test]
+    fn mehrteilig_behaelt_aufbau() {
+        let e = split(b"Subject: a\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"x\"\r\n\r\n--x\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHallo\r\n--x--\r\n").unwrap();
+        assert!(check_plain(&e).is_ok());
+        let p = String::from_utf8(payload(&e, "cipher", None)).unwrap();
+        assert!(p.contains(
+            "Content-Type: multipart/alternative;\r\n boundary=\"x\";\r\n hp=\"cipher\""
+        ));
+        assert!(!p.contains("charset=utf-8; hp"));
+        assert_eq!(p.matches("Content-Transfer-Encoding").count(), 1);
+        // 8 bit außen oder Nicht-ASCII-Inhalt: abgelehnt.
+        let e = split(
+            "Content-Type: multipart/mixed; boundary=x\r\nContent-Transfer-Encoding: 8bit\r\n\r\nx"
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(check_plain(&e).is_err());
+        let e = split("Content-Type: multipart/mixed; boundary=x\r\n\r\nä".as_bytes()).unwrap();
         assert!(check_plain(&e).is_err());
     }
 

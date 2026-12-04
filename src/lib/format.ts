@@ -27,6 +27,13 @@ export function emailOf(from: string): string {
   return m ? `<${m[1]}>` : from;
 }
 
+/** Reine E-Mail-Adresse aus „Name <adresse>“ oder „adresse“ (leer, wenn keine). */
+export function addressOf(from: string): string {
+  const m = /<([^>]*)>\s*$/.exec(from);
+  const a = (m?.[1] ?? from).trim();
+  return /^[^\s@<>]+@[^\s@<>]+$/.test(a) ? a : "";
+}
+
 /** Initialen für den Avatar („Bob Beispiel <…>“ → „BB“). */
 export function initials(from: string): string {
   if (!from.trim()) return "?";

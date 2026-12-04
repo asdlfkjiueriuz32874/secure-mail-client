@@ -29,6 +29,46 @@
   }
   let password = $state("");
 
+  // Etappe 10: Kalender und Adressbuch nur auf diesem Gerät; Kalender für
+  // angenommene Einladungen je Mailkonto.
+  let localOn = $state(false);
+  let mailAccounts = $state<api.Account[]>([]);
+  let inviteCal = $state<Record<string, number | null>>({});
+  const calendarsAll = $derived(collections.filter((c) => c.kind === "calendar"));
+
+  async function setLocal(on: boolean) {
+    error = "";
+    try {
+      await api.davLocalSet(on);
+      localOn = on;
+      await load();
+      await loadInvites();
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
+
+  async function loadInvites() {
+    try {
+      mailAccounts = await api.listAccounts();
+      const pairs = await Promise.all(mailAccounts.map(async (a) => [a.id, await api.inviteCalendarGet(a.id)] as const));
+      inviteCal = Object.fromEntries(pairs);
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
+
+  async function setInvite(accountId: string, v: string) {
+    error = "";
+    try {
+      const id = v === "" ? null : Number(v);
+      await api.inviteCalendarSet(accountId, id);
+      inviteCal = { ...inviteCal, [accountId]: id };
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
+
   const current = $derived(accounts.find((a) => a.id === selectedId) ?? accounts[0]);
   const mine = $derived(current ? collections.filter((c) => c.accountId === current.id) : []);
 
@@ -108,12 +148,52 @@
 
   onMount(() => {
     void load();
+    void loadInvites();
+    api.davLocalGet().then(
+      (v) => (localOn = v),
+      () => {},
+    );
     api.notifyPreferencesGet().then(
       (p) => (notify = p),
       () => {},
     );
   });
 </script>
+
+<div class="alarm local">
+  <label class="check">
+    <input type="checkbox" checked={localOn} onchange={(e) => setLocal(e.currentTarget.checked)} data-testid="lokal-schalter" />
+    Kalender und Adressbuch nur auf diesem Gerät
+  </label>
+  <p class="hint">
+    Ohne Server, verschlüsselt im Tresor. Ausschalten blendet sie aus; Termine und Kontakte bleiben erhalten
+    und erscheinen beim Einschalten wieder.
+  </p>
+</div>
+
+{#if mailAccounts.length > 0}
+  <div class="alarm invites">
+    <span class="lbl" id="einladungen-titel">Angenommene Einladungen speichern in</span>
+    <ul aria-labelledby="einladungen-titel">
+      {#each mailAccounts as m (m.id)}
+        <li>
+          <label for={`einladung-${m.id}`}>{m.name} ({m.email})</label>
+          <select
+            id={`einladung-${m.id}`}
+            value={inviteCal[m.id] ?? ""}
+            onchange={(e) => setInvite(m.id, e.currentTarget.value)}
+            data-testid="einladung-kalender"
+          >
+            <option value="">jedes Mal fragen</option>
+            {#each calendarsAll as c (c.id)}
+              <option value={c.id}>{c.name}</option>
+            {/each}
+          </select>
+        </li>
+      {/each}
+    </ul>
+  </div>
+{/if}
 
 {#if notify}
   <div class="alarm">
@@ -249,6 +329,34 @@
   }
   .alarm select {
     width: auto;
+  }
+  .alarm.local,
+  .alarm.invites {
+    display: grid;
+    gap: var(--sp-1);
+  }
+  .alarm .check {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .alarm .hint {
+    margin: 0;
+  }
+  .invites .lbl {
+    color: var(--text);
+  }
+  .invites ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--sp-1);
+  }
+  .invites li {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
   }
   .md {
     display: grid;

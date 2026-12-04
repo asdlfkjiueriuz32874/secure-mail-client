@@ -165,6 +165,7 @@ pub async fn send_message(
         body: draft.body,
         in_reply_to,
         references,
+        calendar: None,
     };
     let acc2 = acc.clone();
     let items = tauri::async_runtime::spawn_blocking(move || {
@@ -173,12 +174,26 @@ pub async fn send_message(
     .await
     .map_err(|_| "Interner Fehler.".to_owned())?
     .map_err(kern)?;
-    // Erst ablegen, wenn alle Teile gebaut sind (alles oder nichts).
+    queue_and_send(&app, &state, &db, acc, &items, draft.draft_id)
+}
+
+/// Legt gebaute Nachrichten im Postausgang ab (alles oder nichts; ein
+/// Entwurf wird dabei entfernt) und stößt den Versand im Hintergrund an.
+/// Gibt die ID des ersten Eintrags zurück.
+pub(crate) fn queue_and_send(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    db: &VaultDb,
+    acc: Account,
+    items: &[send::Outgoing],
+    draft_id: Option<i64>,
+) -> CmdResult<i64> {
     let ids = db
-        .run(|c| send::enqueue_draft(c, &acc.id, &items, draft.draft_id))
+        .run(|c| send::enqueue_draft(c, &acc.id, items, draft_id))
         .map_err(kern)?;
-    let st = Arc::clone(&state);
+    let st = Arc::clone(state);
     let app2 = app.clone();
+    let account_id = acc.id.clone();
     tauri::async_runtime::spawn(async move {
         let _ = process(&app2, &st, &acc.id).await;
         // „Gesendet“ und Postausgang aktuell halten.

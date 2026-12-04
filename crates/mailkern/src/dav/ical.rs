@@ -233,7 +233,7 @@ fn components(v: &str) -> Vec<String> {
 }
 
 /// Bereich `BEGIN:<comp>` … `END:<comp>` (Indizes der beiden Zeilen).
-fn component_ranges(lines: &[Line], comp: &str) -> Vec<(usize, usize)> {
+pub(crate) fn component_ranges(lines: &[Line], comp: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut depth = 0usize;
     let mut start = None;
@@ -256,7 +256,7 @@ fn component_ranges(lines: &[Line], comp: &str) -> Vec<(usize, usize)> {
 }
 
 /// Zeilen direkt im Bereich (ohne verschachtelte Komponenten wie VALARM).
-fn own_lines(lines: &[Line], (s, e): (usize, usize)) -> Vec<(usize, &Line)> {
+pub(crate) fn own_lines(lines: &[Line], (s, e): (usize, usize)) -> Vec<(usize, &Line)> {
     let mut depth = 0;
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate().take(e).skip(s + 1) {
@@ -271,7 +271,7 @@ fn own_lines(lines: &[Line], (s, e): (usize, usize)) -> Vec<(usize, &Line)> {
     out
 }
 
-fn get<'a>(own: &[(usize, &'a Line)], name: &str) -> Option<&'a Line> {
+pub(crate) fn get<'a>(own: &[(usize, &'a Line)], name: &str) -> Option<&'a Line> {
     own.iter().find(|(_, l)| l.name == name).map(|(_, l)| *l)
 }
 
@@ -770,7 +770,7 @@ impl EventInput {
     }
 }
 
-fn utc_stamp(t: i64) -> String {
+pub(crate) fn utc_stamp(t: i64) -> String {
     Timestamp::from_second(t)
         .unwrap_or(Timestamp::UNIX_EPOCH)
         .strftime("%Y%m%dT%H%M%SZ")

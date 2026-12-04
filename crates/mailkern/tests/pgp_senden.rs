@@ -721,3 +721,50 @@ fn postausgang_ohne_klartext_und_alles_oder_nichts() {
         assert!(!enthaelt(&inhalt, BETREFF));
     }
 }
+
+// ------------------------------------- Mehrteilig (Einladungsantwort, Etappe 10)
+
+#[test]
+fn kalenderantwort_verschluesselt_und_signiert_rundlauf() {
+    let e = env();
+    let mut d = entwurf(&["bob@example.org"], &[], &[]);
+    d.calendar = Some(send::CalendarPart {
+        method: "REPLY",
+        data: format!(
+            "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nX-KANARIE:{KANARIE}\r\nEND:VCALENDAR\r\n"
+        ),
+    });
+    let out = e.senden(d.clone(), VOLL, false).unwrap();
+    assert!(
+        !enthaelt(&out[0].raw, KANARIE),
+        "Kalenderteil nur verschlüsselt"
+    );
+    let m = e.oeffnen(&out[0].raw, &e.bob);
+    assert!(m.crypto.decrypt_error.is_none());
+    assert!(matches!(
+        m.crypto.signatures.as_slice(),
+        [Signature::Good { .. }]
+    ));
+    let innen = String::from_utf8_lossy(&m.content).to_string();
+    assert!(innen.contains("multipart/alternative"));
+    assert!(innen.contains("hp=\"cipher\""));
+    assert!(innen.contains("text/calendar; charset=utf-8; method=REPLY"));
+    assert!(m.view.text.contains(KANARIE));
+
+    // Nur signiert: Signatur über den mehrteiligen Inhalt gültig.
+    let out = e
+        .senden(
+            d,
+            Protection {
+                encrypt: false,
+                sign: true,
+            },
+            false,
+        )
+        .unwrap();
+    let m = e.oeffnen(&out[0].raw, &e.bob);
+    assert!(matches!(
+        m.crypto.signatures.as_slice(),
+        [Signature::Good { .. }]
+    ));
+}

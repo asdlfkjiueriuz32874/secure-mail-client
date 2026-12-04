@@ -301,21 +301,59 @@ fn item_and_client(
     Ok((item, client))
 }
 
-fn collection_and_client(
+/// Zugang zum Server nur für Sammlungen mit Server; lokale Sammlungen
+/// (nur auf diesem Gerät) brauchen keinen.
+fn client_if_remote(
     state: &AppState,
     db: &VaultDb,
-    id: i64,
-    kind: client::CollectionKind,
-) -> CmdResult<(dstore::Collection, DavClient)> {
-    let coll = db.run(|c| dstore::collection(c, id)).map_err(kern)?;
-    if coll.kind != kind {
-        return Err(kern(mailkern::Error::InvalidInput("Falsche Sammlung")));
+    coll: &dstore::Collection,
+) -> CmdResult<Option<DavClient>> {
+    if coll.local {
+        return Ok(None);
     }
     let acc = db
         .run(|c| dstore::get_account(c, &coll.account_id))
         .map_err(kern)?;
-    let client = client_for(state, &acc)?;
-    Ok((coll, client))
+    client_for(state, &acc).map(Some)
+}
+
+fn collection_of_kind(
+    db: &VaultDb,
+    id: i64,
+    kind: client::CollectionKind,
+) -> CmdResult<dstore::Collection> {
+    let coll = db.run(|c| dstore::collection(c, id)).map_err(kern)?;
+    if coll.kind != kind {
+        return Err(kern(mailkern::Error::InvalidInput("Falsche Sammlung")));
+    }
+    Ok(coll)
+}
+
+/// Neuen Eintrag anlegen: lokal sofort, sonst an den Server (vorgemerkt).
+pub(crate) async fn create_in(
+    state: &AppState,
+    db: &VaultDb,
+    coll: &dstore::Collection,
+    uid: &str,
+    data: &str,
+) -> CmdResult<(i64, Outcome)> {
+    match client_if_remote(state, db, coll)? {
+        None => dav::create_local(db, coll, uid, data).map_err(kern),
+        Some(client) => crate::cancellable(state, dav::create(&client, db, coll, uid, data)).await,
+    }
+}
+
+/// Eintrag ändern: lokal sofort, sonst an den Server (vorgemerkt).
+pub(crate) async fn update_in(
+    state: &AppState,
+    db: &VaultDb,
+    item: &dstore::Item,
+    data: &str,
+) -> CmdResult<Outcome> {
+    match client_if_remote(state, db, &item.collection)? {
+        None => dav::update_local(db, item, data).map_err(kern),
+        Some(client) => crate::cancellable(state, dav::update(&client, db, item, data)).await,
+    }
 }
 
 /// Ergebnis beim Speichern: ID und ob gesendet, zusammengeführt oder
@@ -339,27 +377,20 @@ pub async fn dav_save_event(
     let db = db(&state)?;
     match id {
         None => {
-            let (coll, client) = collection_and_client(
-                &state,
-                &db,
-                collection_id,
-                client::CollectionKind::Calendar,
-            )?;
+            let coll = collection_of_kind(&db, collection_id, client::CollectionKind::Calendar)?;
             let uid = dav::new_uid();
             let data = ical::new_event(&format!("{uid}@secure-mail-client"), &input, now())
                 .map_err(kern)?;
-            let (id, outcome) =
-                crate::cancellable(&state, dav::create(&client, &db, &coll, &uid, &data)).await?;
+            let (id, outcome) = create_in(&state, &db, &coll, &uid, &data).await?;
             Ok(SaveResult { id, outcome })
         }
         Some(id) => {
-            let (item, client) = item_and_client(&state, &db, id)?;
+            let item = db.run(|c| dstore::item(c, id)).map_err(kern)?;
             if item.collection.kind != client::CollectionKind::Calendar {
                 return Err(kern(mailkern::Error::InvalidInput("Kein Termin")));
             }
             let data = ical::update_event(&item.raw, &input, now()).map_err(kern)?;
-            let outcome =
-                crate::cancellable(&state, dav::update(&client, &db, &item, &data)).await?;
+            let outcome = update_in(&state, &db, &item, &data).await?;
             Ok(SaveResult { id, outcome })
         }
     }
@@ -376,26 +407,19 @@ pub async fn dav_save_contact(
     let db = db(&state)?;
     match id {
         None => {
-            let (coll, client) = collection_and_client(
-                &state,
-                &db,
-                collection_id,
-                client::CollectionKind::Addressbook,
-            )?;
+            let coll = collection_of_kind(&db, collection_id, client::CollectionKind::Addressbook)?;
             let uid = dav::new_uid();
             let data = ical::new_contact(&uid, &contact, now()).map_err(kern)?;
-            let (id, outcome) =
-                crate::cancellable(&state, dav::create(&client, &db, &coll, &uid, &data)).await?;
+            let (id, outcome) = create_in(&state, &db, &coll, &uid, &data).await?;
             Ok(SaveResult { id, outcome })
         }
         Some(id) => {
-            let (item, client) = item_and_client(&state, &db, id)?;
+            let item = db.run(|c| dstore::item(c, id)).map_err(kern)?;
             if item.collection.kind != client::CollectionKind::Addressbook {
                 return Err(kern(mailkern::Error::InvalidInput("Kein Kontakt")));
             }
             let data = ical::update_contact(&item.raw, &contact, now()).map_err(kern)?;
-            let outcome =
-                crate::cancellable(&state, dav::update(&client, &db, &item, &data)).await?;
+            let outcome = update_in(&state, &db, &item, &data).await?;
             Ok(SaveResult { id, outcome })
         }
     }
@@ -404,8 +428,11 @@ pub async fn dav_save_contact(
 #[tauri::command]
 pub async fn dav_delete_item(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<Outcome> {
     let db = db(&state)?;
-    let (item, client) = item_and_client(&state, &db, id)?;
-    crate::cancellable(&state, dav::delete(&client, &db, &item)).await
+    let item = db.run(|c| dstore::item(c, id)).map_err(kern)?;
+    match client_if_remote(&state, &db, &item.collection)? {
+        None => dav::delete_local(&db, &item).map_err(kern),
+        Some(client) => crate::cancellable(&state, dav::delete(&client, &db, &item)).await,
+    }
 }
 
 /// Konflikt lösen: eigene Fassung übernehmen (`keep_mine`) oder verwerfen.
@@ -438,6 +465,34 @@ pub fn dav_discard_pending(state: State<'_, Arc<AppState>>, id: i64) -> CmdResul
     let db = db(&state)?;
     let item = db.run(|c| dstore::item(c, id)).map_err(kern)?;
     db.run(|c| dstore::discard_pending(c, &item)).map_err(kern)
+}
+
+/// Ob Kalender und Adressbuch nur auf diesem Gerät eingeschaltet sind.
+#[tauri::command]
+pub fn dav_local_get(state: State<'_, Arc<AppState>>) -> CmdResult<bool> {
+    db(&state)?.run(|c| dstore::local_active(c)).map_err(kern)
+}
+
+/// Kalender und Adressbuch nur auf diesem Gerät ein- oder ausschalten.
+/// Ausschalten blendet sie aus; die Daten bleiben im Tresor.
+#[tauri::command]
+pub fn dav_local_set(app: AppHandle, state: State<'_, Arc<AppState>>, on: bool) -> CmdResult<()> {
+    db(&state)?
+        .run(|c| dstore::set_local(c, on))
+        .map_err(kern)?;
+    crate::notify::refresh(&app);
+    Ok(())
+}
+
+/// Kontakte mit dieser E-Mail-Adresse (Dublettenprüfung).
+#[tauri::command]
+pub fn dav_contacts_with_email(
+    state: State<'_, Arc<AppState>>,
+    email: String,
+) -> CmdResult<Vec<dstore::ContactMatch>> {
+    db(&state)?
+        .run(|c| dstore::contacts_with_email(c, &email))
+        .map_err(kern)
 }
 
 /// Fällige DAV-Konten nach ihrem Takt abgleichen. Offene lokale Änderungen

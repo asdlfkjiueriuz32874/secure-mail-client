@@ -7,6 +7,7 @@
   import type { Mode } from "./lib/ModeSwitch.svelte";
   import Settings from "./lib/Settings.svelte";
   import Icon from "./lib/Icon.svelte";
+  import Toasts from "./lib/Toasts.svelte";
   import { prefs } from "./lib/prefs.svelte";
   import { followTheme } from "./lib/theme";
 
@@ -137,6 +138,7 @@
     {#if settingsOpen}
       <Settings {autoLockMinutes} onclose={() => (settingsOpen = false)} />
     {/if}
+    <Toasts />
   </div>
 {:else}
   <div class="gate">

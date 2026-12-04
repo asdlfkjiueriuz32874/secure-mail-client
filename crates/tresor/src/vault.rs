@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -469,6 +469,14 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE accounts ADD COLUMN sync_minutes INTEGER NOT NULL DEFAULT 1
          CHECK (sync_minutes IN (1, 5, 10, 30, 60));
      ALTER TABLE accounts ADD COLUMN last_sync INTEGER;",
+    // 12: Kalender und Adressbuch nur auf diesem Gerät (ohne Server). Sie
+    // hängen an einem eigenen Konto mit `local = 1`, das nie abgeglichen
+    // wird. `active = 0`: in den Einstellungen abgeschaltet (Daten bleiben).
+    "ALTER TABLE dav_accounts ADD COLUMN local INTEGER NOT NULL DEFAULT 0
+         CHECK (local IN (0, 1));
+     ALTER TABLE dav_accounts ADD COLUMN active INTEGER NOT NULL DEFAULT 1
+         CHECK (active IN (0, 1));
+     CREATE UNIQUE INDEX dav_accounts_one_local ON dav_accounts(local) WHERE local = 1;",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

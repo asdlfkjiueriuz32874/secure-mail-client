@@ -18,7 +18,7 @@
 
 use lettre::address::Envelope;
 use lettre::message::header::{ContentTransferEncoding, ContentType};
-use lettre::message::{Mailbox, MessageBuilder};
+use lettre::message::{Mailbox, MessageBuilder, MultiPart, SinglePart};
 use lettre::{Address, AsyncTransport};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -48,6 +48,16 @@ pub struct Draft {
     pub body: String,
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
+    /// Kalenderteil (iTIP-Antwort), vom Kern erzeugt, nie aus der Oberfläche.
+    pub calendar: Option<CalendarPart>,
+}
+
+/// Kalenderteil einer Nachricht (`text/calendar`), z. B. Zu- oder Absage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalendarPart {
+    /// iTIP-Methode, z. B. `REPLY`.
+    pub method: &'static str,
+    pub data: String,
 }
 
 fn mailbox(s: &str) -> Result<Mailbox> {
@@ -101,6 +111,7 @@ struct Parsed {
     in_reply_to: Option<String>,
     references: Vec<String>,
     body: String,
+    calendar: Option<CalendarPart>,
 }
 
 fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
@@ -120,7 +131,7 @@ fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
             "Betreff ist zu lang oder enthält Steuerzeichen",
         ));
     }
-    if d.body.len() > MAX_BODY {
+    if d.body.len() > MAX_BODY || d.calendar.as_ref().is_some_and(|c| c.data.len() > MAX_BODY) {
         return Err(Error::InvalidInput("Text ist zu lang"));
     }
     let from: Mailbox = format!("{} <{}>", account.name, account.email)
@@ -143,6 +154,7 @@ fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
         references,
         // Zeilenenden vereinheitlichen.
         body: d.body.replace("\r\n", "\n"),
+        calendar: d.calendar.clone(),
     })
 }
 
@@ -181,12 +193,38 @@ fn plain(p: &Parsed) -> Result<Vec<u8>> {
             .collect();
     let envelope = Envelope::new(Some(p.from.email.clone()), env_to)
         .map_err(|_| Error::InvalidInput("Empfängeradresse ist ungültig"))?;
-    let msg = b
-        .envelope(envelope)
-        .header(ContentType::TEXT_PLAIN)
-        .header(ContentTransferEncoding::QuotedPrintable)
-        .body(p.body.clone())
-        .map_err(|_| Error::InvalidInput("Nachricht kann nicht erstellt werden"))?;
+    let b = b.envelope(envelope);
+    let built = match &p.calendar {
+        None => b
+            .header(ContentType::TEXT_PLAIN)
+            .header(ContentTransferEncoding::QuotedPrintable)
+            .body(p.body.clone()),
+        // Einladungsantwort: Text und Kalenderteil als Alternativen
+        // (RFC 6047, wie gängige Kalenderprogramme sie erwarten).
+        Some(cal) => {
+            let ct = ContentType::parse(&format!(
+                "text/calendar; charset=utf-8; method={}",
+                cal.method
+            ))
+            .map_err(|_| Error::InvalidInput("Nachricht kann nicht erstellt werden"))?;
+            b.multipart(
+                MultiPart::alternative()
+                    .singlepart(
+                        SinglePart::builder()
+                            .header(ContentType::TEXT_PLAIN)
+                            .header(ContentTransferEncoding::QuotedPrintable)
+                            .body(p.body.clone()),
+                    )
+                    .singlepart(
+                        SinglePart::builder()
+                            .header(ct)
+                            .header(ContentTransferEncoding::QuotedPrintable)
+                            .body(cal.data.clone()),
+                    ),
+            )
+        }
+    };
+    let msg = built.map_err(|_| Error::InvalidInput("Nachricht kann nicht erstellt werden"))?;
     Ok(msg.formatted())
 }
 
