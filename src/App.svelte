@@ -47,6 +47,9 @@
   // Formularfelder; werden nach jedem Vorgang geleert.
   let password = $state("");
   let confirm = $state("");
+  // „Master-Passwort vergessen“: Tresor löschen und neu einrichten.
+  let forgot = $state(false);
+  let resetWord = $state("");
 
   async function refresh() {
     const s = await api.status();
@@ -84,6 +87,19 @@
 
   const doLock = () => run(api.lock);
 
+  const doReset = () =>
+    run(async () => {
+      try {
+        await api.vaultReset(resetWord);
+      } finally {
+        resetWord = "";
+      }
+      forgot = false;
+      await refresh();
+      info =
+        "Der Tresor wurde gelöscht. Lege ein neues Master-Passwort fest. Eine Sicherung kannst du danach unter Einstellungen → Sicherheit wiederherstellen.";
+    });
+
   // Aktivität melden, höchstens alle 20 Sekunden.
   let lastReport = 0;
   function activity() {
@@ -102,6 +118,8 @@
       // Ansichten leeren: Mail- und Einstellungsbereich werden entfernt.
       password = confirm = "";
       view = "locked";
+      forgot = false;
+      resetWord = "";
       settingsOpen = false;
       mode = "mail";
       composeTo = null;
@@ -173,6 +191,32 @@
           </label>
           <button type="submit" disabled={busy}>{busy ? "Wird entsperrt …" : "Entsperren"}</button>
         </form>
+        {#if !forgot}
+          <button type="button" class="link" onclick={() => { forgot = true; error = ""; info = ""; }} data-testid="passwort-vergessen">
+            Master-Passwort vergessen?
+          </button>
+        {:else}
+          <section class="warning forgot" aria-labelledby="vergessen-titel" data-testid="zuruecksetzen">
+            <h3 id="vergessen-titel">Tresor zurücksetzen</h3>
+            <p>
+              Das Master-Passwort lässt sich nicht wiederherstellen. Zurücksetzen löscht alle Daten dieses Programms
+              auf diesem Gerät endgültig: Nachrichten-Kopien, Entwürfe, Postausgang, private Schlüssel, Kalender und
+              Kontakte. Nachrichten auf dem Server bleiben erhalten. Mit einer Sicherung und ihrem
+              Wiederherstellungsgeheimnis lassen sich Schlüssel, Entwürfe und Postausgang danach zurückholen.
+            </p>
+            <form onsubmit={(e) => { e.preventDefault(); doReset(); }}>
+              <label>Zum Bestätigen „{api.RESET_WORD}“ eingeben
+                <input type="text" autocomplete="off" spellcheck="false" bind:value={resetWord} required data-testid="zuruecksetzen-wort" />
+              </label>
+              <div class="actions">
+                <button type="submit" class="danger" disabled={busy || resetWord.trim() !== api.RESET_WORD} data-testid="zuruecksetzen-los">
+                  Alles löschen und neu einrichten
+                </button>
+                <button type="button" class="secondary" onclick={() => { forgot = false; resetWord = ""; }}>Abbrechen</button>
+              </div>
+            </form>
+          </section>
+        {/if}
       {/if}
 
       {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -218,6 +262,34 @@
   }
   .card form button {
     justify-self: stretch;
+  }
+  .link {
+    justify-self: center;
+    background: none;
+    border: none;
+    padding: var(--sp-1);
+    color: var(--link);
+    font-size: var(--fs-s);
+    cursor: pointer;
+  }
+  .link:hover {
+    text-decoration: underline;
+  }
+  .forgot {
+    display: grid;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
+  }
+  .forgot h3 {
+    margin: 0;
+    font-size: var(--fs-m);
+  }
+  .forgot p {
+    margin: 0;
+  }
+  .forgot .actions {
+    display: flex;
+    gap: var(--sp-2);
   }
   .logo {
     width: 44px;

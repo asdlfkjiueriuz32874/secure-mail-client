@@ -195,6 +195,44 @@ pub fn import_at(
     }
 
     let tx = conn.transaction()?;
+    let results = import_parsed(&tx, parsed, passphrase, account, now)?;
+    tx.commit()?;
+    Ok(results)
+}
+
+/// Import innerhalb einer laufenden Transaktion des Aufrufers (z. B. beim
+/// Wiederherstellen einer Sicherung). Bei einem Fehler verwirft der Aufrufer
+/// die Transaktion.
+pub fn import_tx(
+    conn: &Connection,
+    data: &[u8],
+    account: Option<&str>,
+    now: i64,
+) -> Result<Vec<ImportResult>> {
+    if data.is_empty() || data.len() > MAX_IMPORT {
+        return Err(Error::InvalidKey(
+            "Datei ist leer oder zu groß (höchstens 1 MB)",
+        ));
+    }
+    if let Some(a) = account {
+        crate::account::get(conn, a)?;
+    }
+    let parser = CertParser::from_bytes(data)
+        .map_err(|_| Error::InvalidKey("keine OpenPGP-Schlüssel erkannt"))?;
+    let parsed: Vec<_> = parser.take(MAX_KEYS_PER_IMPORT + 1).collect();
+    if parsed.is_empty() || parsed.len() > MAX_KEYS_PER_IMPORT {
+        return Err(Error::InvalidKey("keine OpenPGP-Schlüssel erkannt"));
+    }
+    import_parsed(conn, parsed, None, account, now)
+}
+
+fn import_parsed(
+    tx: &Connection,
+    parsed: Vec<sequoia_openpgp::Result<Cert>>,
+    passphrase: Option<&str>,
+    account: Option<&str>,
+    now: i64,
+) -> Result<Vec<ImportResult>> {
     let mut results = Vec::new();
     for item in parsed {
         let rejected = |msg: &str| ImportResult {
@@ -214,20 +252,14 @@ pub fn import_at(
             continue;
         }
         let cert = if secret {
-            match remove_passphrase(cert, passphrase) {
-                Ok(c) => c,
-                Err(e) => {
-                    // Ganz oder gar nicht: nichts halb importieren.
-                    tx.rollback()?;
-                    return Err(e);
-                }
-            }
+            // Ganz oder gar nicht: der Aufrufer verwirft die Transaktion.
+            remove_passphrase(cert, passphrase)?
         } else {
             cert
         };
         let fpr = cert.fingerprint().to_hex();
 
-        let (merged, was_secret, old_account, old_data) = match existing(&tx, &fpr)? {
+        let (merged, was_secret, old_account, old_data) = match existing(tx, &fpr)? {
             None => (cert, false, None, None),
             Some((old_secret, old_data, old_account)) => {
                 let old_data = Zeroizing::new(old_data);
@@ -260,7 +292,7 @@ pub fn import_at(
             Some(_) => ImportAction::Updated,
         };
         if action != ImportAction::Unchanged {
-            store(&tx, &info, keep_secret, &bytes, target_account.as_deref())?;
+            store(tx, &info, keep_secret, &bytes, target_account.as_deref())?;
         }
         results.push(ImportResult {
             fingerprint: Some(fpr),
@@ -270,7 +302,6 @@ pub fn import_at(
             message: None,
         });
     }
-    tx.commit()?;
     Ok(results)
 }
 

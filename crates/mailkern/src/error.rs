@@ -132,6 +132,14 @@ pub enum Error {
     #[error("Der Server hat die Anfrage abgelehnt (Status {0}).")]
     DavStatus(u16),
 
+    #[error(
+        "Die Sicherung lässt sich nicht öffnen: Wiederherstellungsgeheimnis falsch oder Datei verändert."
+    )]
+    BackupSecret,
+
+    #[error("Die Datei ist keine gültige Sicherung dieses Programms.")]
+    BackupFormat,
+
     #[error("Datenbankfehler: {0}")]
     Database(#[from] rusqlite::Error),
 }

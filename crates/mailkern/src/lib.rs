@@ -5,6 +5,7 @@
 
 pub mod account;
 pub mod actions;
+pub mod backup;
 pub mod credentials;
 pub mod dav;
 pub mod decrypted;
