@@ -362,6 +362,11 @@ impl When {
     }
 }
 
+/// Zeitzone des Systems (für Hintergrundaufgaben ohne Oberfläche).
+pub fn system_zone() -> TimeZone {
+    TimeZone::system()
+}
+
 /// Ortszeitzone des Betrachters (IANA-Name aus der Oberfläche); UTC, wenn unbekannt.
 pub fn local_zone(id: &str) -> TimeZone {
     let id = id.trim();
@@ -1178,6 +1183,72 @@ pub fn update_contact(raw: &str, input: &ContactInput, now: i64) -> Result<Strin
 }
 
 // ---------------------------------------------------------------------------
+// Erinnerungen (VALARM)
+
+/// Auslöser einer Erinnerung.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    /// Sekunden relativ zum Beginn (negativ = vorher).
+    Start(i64),
+    /// Sekunden relativ zum Ende.
+    End(i64),
+    /// Fester Zeitpunkt (Sekunden seit 1970).
+    At(i64),
+}
+
+/// Erinnerungen des Haupttermins (nur Anzeige und Ton; E-Mail-Erinnerungen
+/// werden nicht ausgeführt). Höchstens 10.
+pub fn alarms(raw: &str) -> Vec<Trigger> {
+    let Ok(lines) = parse(raw) else {
+        return Vec::new();
+    };
+    let Some(master) = master(&lines, true) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (s, e) in component_ranges(&lines[master.0..=master.1], "VALARM") {
+        let r = (master.0 + s, master.0 + e);
+        let own = own_lines(&lines, r);
+        let action = get(&own, "ACTION").map(|l| l.value.trim().to_ascii_uppercase());
+        if !matches!(action.as_deref(), Some("DISPLAY" | "AUDIO")) {
+            continue;
+        }
+        let Some(t) = get(&own, "TRIGGER") else {
+            continue;
+        };
+        let absolute = t
+            .param("VALUE")
+            .is_some_and(|v| v.eq_ignore_ascii_case("DATE-TIME"));
+        let trigger = if absolute {
+            t.value
+                .trim()
+                .strip_suffix('Z')
+                .and_then(parse_datetime)
+                .and_then(|dt| TimeZone::UTC.to_timestamp(dt).ok())
+                .map(|ts| Trigger::At(ts.as_second()))
+        } else {
+            duration(&t.value).map(|d| {
+                let secs = d.as_secs();
+                if t.param("RELATED")
+                    .is_some_and(|r| r.eq_ignore_ascii_case("END"))
+                {
+                    Trigger::End(secs)
+                } else {
+                    Trigger::Start(secs)
+                }
+            })
+        };
+        if let Some(tr) = trigger {
+            out.push(tr);
+        }
+        if out.len() >= 10 {
+            break;
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
 // Zusammenführen (Drei-Wege, je Feld)
 
 /// Ergebnis des Zusammenführens.
@@ -1694,5 +1765,20 @@ mod tests {
         // Telefon auf beiden Seiten geändert: Widerspruch.
         let t2 = base.replace("+49 170 0000000", "+49 170 2222222");
         assert_eq!(merge(false, base, &mine, &t2, 0).unwrap(), Merge::Conflict);
+    }
+
+    #[test]
+    fn erinnerungen_lesen() {
+        assert_eq!(alarms(TERMIN), vec![Trigger::Start(-15 * 60)]);
+        let raw = TERMIN.replace(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M",
+            "BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;RELATED=END:PT0S\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20261204T080000Z",
+        );
+        assert_eq!(
+            alarms(&raw),
+            vec![Trigger::End(0), Trigger::At(utc(2026, 12, 4, 8, 0))]
+        );
+        assert!(alarms("BEGIN:VEVENT\r\nDTSTART:20261204\r\nEND:VEVENT\r\n").is_empty());
+        assert!(alarms("kaputt").is_empty());
     }
 }

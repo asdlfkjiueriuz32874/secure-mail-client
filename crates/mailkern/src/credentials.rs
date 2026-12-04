@@ -30,13 +30,21 @@ pub struct CredentialKey(String);
 
 impl CredentialKey {
     pub fn new(account: &Account, service: Service) -> CredentialKey {
-        let (name, server): (&str, &Server) = match service {
-            Service::Imap => ("imap", &account.imap),
-            Service::Smtp => ("smtp", &account.smtp),
-        };
+        match service {
+            Service::Imap => Self::imap(&account.id, &account.imap, &account.username),
+            Service::Smtp => CredentialKey(format!(
+                "{}/smtp/{}:{}/{}",
+                account.id, account.smtp.host, account.smtp.port, account.username
+            )),
+        }
+    }
+
+    /// IMAP-Zugang ohne vollständiges Konto (z. B. Überwachung im
+    /// gesperrten Zustand); gleicher Schlüssel wie [`CredentialKey::new`].
+    pub fn imap(account_id: &str, server: &Server, username: &str) -> CredentialKey {
         CredentialKey(format!(
-            "{}/{}/{}:{}/{}",
-            account.id, name, server.host, server.port, account.username
+            "{account_id}/imap/{}:{}/{username}",
+            server.host, server.port
         ))
     }
 

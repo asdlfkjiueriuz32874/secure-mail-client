@@ -14,6 +14,7 @@ Ein Desktop-Client für macOS, Windows und Linux für E-Mail (IMAP/SMTP), Kalend
 - **Mail-Anzeige** als reiner Text; die HTML-Fassung steht vorerst nur als Anhang bereit.
 - **Lokale Suche** über Betreff, Absender, Empfänger und Text, im Ordner, im Konto oder über alle Konten. Verschlüsselte Nachrichten sind nur über Absender und Empfänger auffindbar.
 - **Kalender und Kontakte** über CalDAV/CardDAV mit eigenen Konten: Monats- und Wochenansicht, Kontaktliste, Anlegen und Bearbeiten. Abgleich im einstellbaren Takt, Änderungen ohne Verbindung werden vorgemerkt, Änderungen vom Server je Feld zusammengeführt; nur echte Widersprüche zeigen beide Fassungen.
+- **Mitteilungen** bei neuen Mails (sofort per IMAP IDLE) und Terminerinnerungen; gesperrt nur mit Konto- bzw. Kalendername.
 - **Oberfläche** in drei Spalten (Ordner, Liste, Lesebereich) mit hellem und dunklem Erscheinungsbild; Vorgaben in `AGENTS.md` Abschnitt 12.
 
 ## Technik

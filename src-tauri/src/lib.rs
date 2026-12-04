@@ -6,6 +6,7 @@ mod dav;
 mod drafts;
 mod keys;
 mod mail;
+mod notify;
 mod outbox;
 mod ui;
 
@@ -45,6 +46,8 @@ pub(crate) struct AppState {
     pub(crate) found_keys: keys::FoundKeys,
     /// Ablegen von Schlüsseldateien aktiv (Schlüsselverwaltung offen).
     pub(crate) key_drop: std::sync::atomic::AtomicBool,
+    /// Benachrichtigungen (neue Mails, Erinnerungen).
+    pub(crate) notify: notify::Notifier,
 }
 
 impl AppState {
@@ -174,8 +177,10 @@ async fn unlock(
     outbox::recover(&state);
     let st = Arc::clone(&state);
     tauri::async_runtime::spawn(async move {
+        notify::refresh(&app);
         mail::sync_all(&app, &st).await;
         dav::sync_all(&app, &st).await;
+        notify::refresh(&app);
     });
     Ok(())
 }
@@ -335,6 +340,7 @@ fn spawn_sync_timer(app: AppHandle, state: Arc<AppState>) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?.join("tresor");
             let vault = if Vault::exists(&dir) {
@@ -360,6 +366,7 @@ pub fn run() {
                 pending_keys: Default::default(),
                 found_keys: Default::default(),
                 key_drop: Default::default(),
+                notify: Default::default(),
             });
             // Erscheinungsbild der Titelleiste schon vor dem Entsperren setzen.
             if let Ok(cfg) = app.path().app_config_dir() {
@@ -369,6 +376,7 @@ pub fn run() {
             spawn_sync_timer(app.handle().clone(), Arc::clone(&state));
             spawn_dav_timer(app.handle().clone(), Arc::clone(&state));
             app.manage(state);
+            notify::init(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -428,6 +436,8 @@ pub fn run() {
             dav::dav_resolve_conflict,
             dav::dav_set_sync_interval,
             dav::dav_discard_pending,
+            notify::notify_preferences_get,
+            notify::notify_preferences_set,
             drafts::list_drafts,
             drafts::open_draft,
             drafts::save_draft,

@@ -50,6 +50,8 @@ const COMMANDS: &[&str] = &[
     "dav_resolve_conflict",
     "dav_set_sync_interval",
     "dav_discard_pending",
+    "notify_preferences_get",
+    "notify_preferences_set",
     "list_drafts",
     "open_draft",
     "save_draft",

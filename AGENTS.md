@@ -88,7 +88,7 @@ Diese Entscheidungen gelten vor dem Konzept. Sie werden nicht ohne neue Entschei
 
 | Thema | Konzept Fassung 2.0 | Entscheidung |
 | --- | --- | --- |
-| Benachrichtigungen | Gesperrt keine Zähler; Betreff und Absender nie in Systemmeldungen | Entsperrt: Absender und Betreff (abschaltbar). Gesperrt: nur Anzahl neuer Mails. |
+| Benachrichtigungen | Gesperrt keine Zähler; Betreff und Absender nie in Systemmeldungen; gesperrt ruhen Erinnerungen (Abschnitt 7) | Entsperrt: neue Mail mit Absender und Betreff, Terminerinnerung mit Titel (beides abschaltbar). Gesperrt (abschaltbar): nur „Neue E-Mail im Konto …“ und „Termin im Kalender … findet in x Minuten statt“. Dafür liegen in `sperr-hinweise.json` im Konfigurationsordner der App (außerhalb des Tresors, nur vom Rust-Kern geschrieben) Kontoname, IMAP-Server, Benutzername und Name des Posteingangs sowie Zeitpunkte und Kalendernamen der Erinnerungen der nächsten 7 Tage – keine Titel, Absender, Betreffe oder Inhalte. Gesperrt meldet sich die App mit dem Passwort aus dem Schlüsselbund an, öffnet den Posteingang nur lesend (IMAP IDLE, sonst STATUS) und lädt und speichert nichts; ohne Schlüsselbund keine gesperrte Mail-Meldung. Neue Mails werden entsperrt per IMAP IDLE sofort abgeglichen. Einstellungen in `benachrichtigungen.json`. |
 | Anhangscanner | Öffnen nur nach lokalem Scan; ohne Scanner gesperrt | Kein Scanner. Anhänge öffnen nach ausdrücklicher Bestätigung. |
 | Merge-Freigabe | Unabhängige Zustimmung durch zweite Person | Der Inhaber prüft und merged selbst; die KI merged nie. |
 | npm audit | Blockiert ab High | Blockiert bereits ab Low (strenger). |

@@ -76,6 +76,10 @@ pub struct Mailstore {
     pub no_uidplus: bool,
     /// Empfangene EXPUNGE ohne UID (entfernen alle `\Deleted`).
     pub plain_expunges: usize,
+    /// Server ohne IDLE (RFC 2177).
+    pub no_idle: bool,
+    /// Begonnene IDLE-Befehle.
+    pub idles: usize,
 }
 
 impl Default for Mailstore {
@@ -89,6 +93,8 @@ impl Default for Mailstore {
             no_move: false,
             no_uidplus: false,
             plain_expunges: 0,
+            no_idle: false,
+            idles: 0,
         };
         s.create("INBOX", &[]);
         s
@@ -305,6 +311,48 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                             s.write_all(format!("{tag} NO Postfach unbekannt\r\n").as_bytes())
                                 .await?;
                         }
+                    }
+                    continue;
+                }
+                "STATUS" => {
+                    let name = parse_args(&line).into_iter().next().unwrap_or_default();
+                    let out = {
+                        let st = cfg.store.lock().unwrap();
+                        st.mailboxes.iter().find(|m| m.name == name).map(|m| {
+                            let unseen = m
+                                .messages
+                                .iter()
+                                .filter(|x| !x.flags.iter().any(|f| f == "\\Seen"))
+                                .count();
+                            format!(
+                                "* STATUS {} (MESSAGES {} UIDNEXT {} UNSEEN {})\r\n",
+                                quote(&m.name),
+                                m.messages.len(),
+                                m.uidnext,
+                                unseen
+                            )
+                        })
+                    };
+                    match out {
+                        Some(o) => {
+                            s.write_all(format!("{o}{tag} OK STATUS erledigt\r\n").as_bytes())
+                                .await?
+                        }
+                        None => {
+                            s.write_all(format!("{tag} NO Postfach unbekannt\r\n").as_bytes())
+                                .await?
+                        }
+                    }
+                    continue;
+                }
+                "IDLE" => {
+                    let Some(sel) = selected.clone() else {
+                        s.write_all(format!("{tag} BAD kein Postfach gewaehlt\r\n").as_bytes())
+                            .await?;
+                        continue;
+                    };
+                    if !idle(s, cfg, &tag, &sel).await? {
+                        return Ok(());
                     }
                     continue;
                 }
@@ -621,6 +669,54 @@ fn remove(mb: &mut Mailbox, pick: impl Fn(&Msg) -> bool) -> String {
     out
 }
 
+/// IDLE (RFC 2177): meldet neue Nachrichten im gewählten Postfach mit
+/// `* n EXISTS`, bis der Client `DONE` sendet. `false` = Verbindung beendet.
+async fn idle<S: AsyncRead + AsyncWrite + Unpin>(
+    s: &mut S,
+    cfg: &Config,
+    tag: &str,
+    mailbox: &str,
+) -> std::io::Result<bool> {
+    let count = |cfg: &Config| {
+        let st = cfg.store.lock().unwrap();
+        st.mailboxes
+            .iter()
+            .find(|m| m.name == mailbox)
+            .map(|m| m.messages.len())
+            .unwrap_or(0)
+    };
+    cfg.store.lock().unwrap().idles += 1;
+    let mut known = count(cfg);
+    s.write_all(b"+ idling\r\n").await?;
+    let mut buf = Vec::new();
+    loop {
+        let mut b = [0u8; 1];
+        tokio::select! {
+            r = s.read(&mut b) => {
+                if r? == 0 {
+                    return Ok(false);
+                }
+                buf.push(b[0]);
+                if buf.ends_with(b"\r\n") {
+                    let line = String::from_utf8_lossy(&buf).trim().to_ascii_uppercase();
+                    buf.clear();
+                    if line == "DONE" {
+                        s.write_all(format!("{tag} OK IDLE beendet\r\n").as_bytes()).await?;
+                        return Ok(true);
+                    }
+                }
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(30)) => {
+                let n = count(cfg);
+                if n != known {
+                    known = n;
+                    s.write_all(format!("* {n} EXISTS\r\n").as_bytes()).await?;
+                }
+            }
+        }
+    }
+}
+
 /// Beantwortet einen Befehl. `false` = Verbindung beenden.
 async fn respond<S: AsyncWrite + Unpin>(
     s: &mut S,
@@ -644,6 +740,9 @@ async fn respond<S: AsyncWrite + Unpin>(
                 }
                 if !st.no_uidplus {
                     c.push_str(" UIDPLUS");
+                }
+                if !st.no_idle {
+                    c.push_str(" IDLE");
                 }
                 c
             };

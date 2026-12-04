@@ -5,17 +5,19 @@
   import Accounts from "./Accounts.svelte";
   import Keys from "./Keys.svelte";
   import DavAccounts from "./DavAccounts.svelte";
+  import Notifications from "./Notifications.svelte";
   import Icon from "./Icon.svelte";
   import { prefs } from "./prefs.svelte";
   import { THEME_PREFS, type ThemePref } from "./theme";
 
   let props: { autoLockMinutes: number; onclose?: () => void; initialTab?: Tab } = $props();
 
-  type Tab = "konten" | "kalender" | "schluessel" | "sicherheit" | "darstellung";
+  type Tab = "konten" | "kalender" | "schluessel" | "mitteilungen" | "sicherheit" | "darstellung";
   const TABS: { id: Tab; label: string; icon: string }[] = [
     { id: "konten", label: "Konten", icon: "user" },
     { id: "kalender", label: "Kalender & Kontakte", icon: "calendar" },
     { id: "schluessel", label: "Schlüssel", icon: "key" },
+    { id: "mitteilungen", label: "Mitteilungen", icon: "bell" },
     { id: "sicherheit", label: "Sicherheit", icon: "lock" },
     { id: "darstellung", label: "Darstellung", icon: "eye" },
   ];
@@ -103,6 +105,8 @@
         <Accounts />
       {:else if tab === "kalender"}
         <DavAccounts />
+      {:else if tab === "mitteilungen"}
+        <Notifications />
       {:else if tab === "schluessel"}
         <Keys />
       {:else if tab === "sicherheit"}
