@@ -197,9 +197,11 @@ async fn ohne_idle_regelmaessige_abfrage() {
 async fn falsches_passwort_und_fremde_ca() {
     let e = env().await;
     let (_tx, rx) = tokio::sync::watch::channel(false);
+    // Falsches Passwort zur Laufzeit erzeugt (keine festen Testpasswörter).
+    let falsch = random_secret();
     let r = watch::watch_inbox(
         &e.target(),
-        "falsch",
+        &falsch,
         &e.trust(),
         watch::POLL,
         || {},
