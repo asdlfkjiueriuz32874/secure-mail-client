@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use mailkern::Error;
 use mailkern::dav::client::{CollectionKind, DavClient, parse_base};
-use mailkern::dav::{self, ItemView, store};
+use mailkern::dav::store::Pending;
+use mailkern::dav::{self, ItemView, Outcome, store};
 use mailkern::store::{Db, VaultDb};
 use mailkern::tls::Trust;
 use testserver::http::{HttpServer, Reply};
@@ -270,9 +271,10 @@ async fn anlegen_mit_if_none_match() {
         },
     };
     let data = mailkern::dav::ical::new_event("neu1", &input, 0).unwrap();
-    let id = dav::create(&e.client(), &e.db, &coll, "neu1", &data)
+    let (id, outcome) = dav::create(&e.client(), &e.db, &coll, "neu1", &data)
         .await
         .unwrap();
+    assert_eq!(outcome, Outcome::Sent);
     let put = e
         .server
         .requests()
@@ -287,13 +289,17 @@ async fn anlegen_mit_if_none_match() {
     );
     let it = e.db.run(|c| store::item(c, id)).unwrap();
     assert_eq!(it.etag.as_deref(), Some("\"n1\""));
-    // Bereits vorhanden (412): nichts lokal angelegt.
+    // Pfad bereits belegt (412): bleibt vorgemerkt, Fehler sichtbar, verwerfbar.
     e.server
         .route("PUT", "/dav/cal/alice/work/neu2.ics", Reply::status(412));
     assert!(matches!(
         dav::create(&e.client(), &e.db, &coll, "neu2", &data).await,
-        Err(Error::DavConflict)
+        Err(Error::DavStatus(412))
     ));
+    let it = e.item("/dav/cal/alice/work/neu2.ics");
+    assert_eq!(it.pending, Some(Pending::Create));
+    assert!(it.pending_error.is_some());
+    e.db.run(|c| store::discard_pending(c, &it)).unwrap();
     assert!(
         e.db.run(|c| Ok(c.query_row(
             "SELECT count(*) FROM dav_items WHERE href LIKE '%neu2%'",
@@ -404,7 +410,7 @@ async fn konflikt_verwerfen_und_loeschen() {
     e.server.route("DELETE", A, Reply::status(412));
     assert!(matches!(
         dav::delete(&e.client(), &e.db, &e.item(A)).await,
-        Err(Error::DavConflict)
+        Err(Error::DavDeleteConflict)
     ));
     assert!(e.item(A).raw.contains("Abstimmung"));
     // Löschen mit If-Match.
@@ -521,4 +527,214 @@ async fn konto_loeschen_entfernt_alles() {
             .unwrap();
     assert_eq!(n, 0);
     assert!(e.db.run(|c| store::list_collections(c)).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn felder_werden_zusammengefuehrt() {
+    let e = env().await;
+    e.synced().await;
+    // Server hat inzwischen den Ort ergänzt (ETag e5); eigene Änderung: Titel.
+    let server = TERMIN.replace(
+        "SUMMARY:Abstimmung",
+        "SUMMARY:Abstimmung\r\nLOCATION:Raum 7",
+    );
+    e.server.route("PUT", A, Reply::status(412));
+    e.server.route(
+        "GET",
+        A,
+        Reply::ok("text/calendar", server).header("ETag", "\"e5\""),
+    );
+    e.server.route_if_match(
+        "PUT",
+        A,
+        "\"e5\"",
+        Reply::status(204).header("ETag", "\"e6\""),
+    );
+    let mine = TERMIN.replace("Abstimmung", "Neuer Titel");
+    let r = dav::update(&e.client(), &e.db, &e.item(A), &mine)
+        .await
+        .unwrap();
+    assert_eq!(r, Outcome::Merged);
+    let it = e.item(A);
+    assert!(it.conflict_raw.is_none() && it.pending.is_none());
+    assert_eq!(it.etag.as_deref(), Some("\"e6\""));
+    let ev = mailkern::dav::ical::event(&it.raw).unwrap();
+    assert_eq!(ev.summary, "Neuer Titel");
+    assert_eq!(ev.location, "Raum 7");
+    // Gesendet wurde die zusammengeführte Fassung gegen den neuen Stand.
+    let put = e
+        .server
+        .requests()
+        .into_iter()
+        .rfind(|r| r.method == "PUT")
+        .unwrap();
+    assert_eq!(put.header("if-match"), Some("\"e5\""));
+    let body = String::from_utf8(put.body).unwrap();
+    assert!(body.contains("Neuer Titel") && body.contains("Raum 7"));
+}
+
+#[tokio::test]
+async fn warteschlange_ohne_server() {
+    let e = env().await;
+    let id = e.synced().await;
+    // Server vorübergehend nicht verfügbar (503): Änderung bleibt vorgemerkt.
+    e.server.route("PUT", A, Reply::status(503));
+    let mine = TERMIN.replace("Abstimmung", "Offline geändert");
+    let r = dav::update(&e.client(), &e.db, &e.item(A), &mine)
+        .await
+        .unwrap();
+    assert_eq!(r, Outcome::Queued);
+    let it = e.item(A);
+    assert_eq!(it.pending, Some(Pending::Update));
+    assert!(it.raw.contains("Offline geändert"));
+    assert!(it.base_raw.as_deref().unwrap().contains("Abstimmung"));
+    // Lokal sofort sichtbar, als wartend markiert.
+    let ev = e
+        .db
+        .run(|c| store::events_between(c, 1_796_300_000, 1_796_500_000, &jiff::tz::TimeZone::UTC))
+        .unwrap();
+    assert_eq!(ev[0].title, "Offline geändert");
+    assert!(ev[0].pending);
+    // Ein Abgleich ohne Server überschreibt nichts.
+    assert!(dav::sync_account(&e.client(), &e.db, &id).await.is_err());
+    assert!(e.item(A).raw.contains("Offline geändert"));
+    // Löschen offline: verschwindet aus der Ansicht, bleibt vorgemerkt.
+    let k = "/dav/card/alice/kontakte/k1.vcf";
+    e.server.route("DELETE", k, Reply::status(503));
+    assert_eq!(
+        dav::delete(&e.client(), &e.db, &e.item(k)).await.unwrap(),
+        Outcome::Queued
+    );
+    assert!(e.db.run(|c| store::contacts(c)).unwrap().is_empty());
+    // Server wieder da: der Abgleich sendet die Warteschlange zuerst.
+    e.server
+        .route("PUT", A, Reply::status(204).header("ETag", "\"e2\""));
+    e.server.route("DELETE", k, Reply::status(204));
+    e.server.route(
+        "PROPFIND",
+        CAL,
+        Reply::multistatus(&listing(CAL, "c2", &[(A, "\"e2\"")])),
+    );
+    e.server.route(
+        "PROPFIND",
+        BOOK,
+        Reply::multistatus(&listing(BOOK, "b2", &[])),
+    );
+    let r = dav::sync_account(&e.client(), &e.db, &id).await.unwrap();
+    assert_eq!(r.sent, 2);
+    let it = e.item(A);
+    assert!(it.pending.is_none() && it.raw.contains("Offline geändert"));
+    assert_eq!(e.db.run(|c| store::pending_count(c, &id)).unwrap(), 0);
+    let put = e
+        .server
+        .requests()
+        .into_iter()
+        .rfind(|r| r.method == "PUT")
+        .unwrap();
+    assert_eq!(put.header("if-match"), Some("\"e1\""));
+}
+
+#[tokio::test]
+async fn neu_angelegt_offline_und_verworfen() {
+    let e = env().await;
+    e.synced().await;
+    let coll = e.item(A).collection;
+    e.server
+        .route("PUT", "/dav/cal/alice/work/off1.ics", Reply::status(503));
+    let input = mailkern::dav::ical::EventInput {
+        summary: "Offline neu".into(),
+        location: String::new(),
+        description: String::new(),
+        timing: mailkern::dav::ical::Timing::Timed {
+            start: 1_796_400_000,
+            end: 1_796_403_600,
+        },
+    };
+    let data = mailkern::dav::ical::new_event("off1", &input, 0).unwrap();
+    let (id, r) = dav::create(&e.client(), &e.db, &coll, "off1", &data)
+        .await
+        .unwrap();
+    assert_eq!(r, Outcome::Queued);
+    // Lokal löschen, bevor gesendet: verschwindet ohne Serveranfrage.
+    let deletes = e.count("DELETE");
+    let it = e.db.run(|c| store::item(c, id)).unwrap();
+    assert_eq!(
+        dav::delete(&e.client(), &e.db, &it).await.unwrap(),
+        Outcome::Sent
+    );
+    assert_eq!(e.count("DELETE"), deletes);
+    assert!(e.db.run(|c| store::item(c, id)).is_err());
+}
+
+#[tokio::test]
+async fn auf_dem_server_geloescht_waehrend_lokal_geaendert() {
+    let e = env().await;
+    e.synced().await;
+    e.server.route("PUT", A, Reply::status(412));
+    e.server.route("GET", A, Reply::status(404));
+    let mine = TERMIN.replace("Abstimmung", "Lokal");
+    assert!(matches!(
+        dav::update(&e.client(), &e.db, &e.item(A), &mine).await,
+        Err(Error::DavConflict)
+    ));
+    let it = e.item(A);
+    assert!(it.server_gone);
+    match dav::view(&it, &jiff::tz::TimeZone::UTC) {
+        ItemView::Event { server, mine, .. } => {
+            assert!(server.is_none());
+            assert_eq!(mine.unwrap().summary, "Lokal");
+        }
+        _ => panic!(),
+    }
+    // Abgleich entfernt den Konflikt nicht, obwohl der Server ihn nicht mehr kennt.
+    e.server.route(
+        "PROPFIND",
+        CAL,
+        Reply::multistatus(&listing(CAL, "c9", &[])),
+    );
+    let id = e
+        .db
+        .run(|c| Ok(c.query_row("SELECT id FROM dav_accounts", [], |r| r.get::<_, String>(0))?))
+        .unwrap();
+    dav::sync_account(&e.client(), &e.db, &id).await.unwrap();
+    assert!(e.item(A).server_gone);
+    // Eigene Fassung übernehmen: neu anlegen (If-None-Match).
+    e.server
+        .route("PUT", A, Reply::status(201).header("ETag", "\"n9\""));
+    assert_eq!(
+        dav::resolve(&e.client(), &e.db, &e.item(A), true)
+            .await
+            .unwrap(),
+        Outcome::Sent
+    );
+    let put = e
+        .server
+        .requests()
+        .into_iter()
+        .rfind(|r| r.method == "PUT")
+        .unwrap();
+    assert_eq!(put.header("if-none-match"), Some("*"));
+    assert!(!e.item(A).server_gone);
+}
+
+#[tokio::test]
+async fn abgleich_takt() {
+    let e = env().await;
+    let id = e.account();
+    assert_eq!(
+        e.db.run(|c| store::get_account(c, &id))
+            .unwrap()
+            .sync_minutes,
+        10
+    );
+    e.db.run(|c| store::set_sync_minutes(c, &id, 1)).unwrap();
+    assert_eq!(
+        e.db.run(|c| store::get_account(c, &id))
+            .unwrap()
+            .sync_minutes,
+        1
+    );
+    for bad in [0, 2, 15, 120] {
+        assert!(e.db.run(|c| store::set_sync_minutes(c, &id, bad)).is_err());
+    }
 }

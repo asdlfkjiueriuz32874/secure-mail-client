@@ -27,6 +27,8 @@ pub const EVENT_LOCKED: &str = "tresor-gesperrt";
 
 /// Abfrageintervall für Inaktivität und Systemsperre.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// Prüftakt für fällige Kalender- und Kontaktabgleiche.
+const DAV_TICK: Duration = Duration::from_secs(20);
 
 pub(crate) struct AppState {
     dir: PathBuf,
@@ -296,7 +298,25 @@ fn spawn_lock_watcher(app: AppHandle, state: Arc<AppState>) {
         .expect("Sperr-Wächter konnte nicht gestartet werden");
 }
 
-/// Automatischer Abgleich alle zehn Minuten, nur im entsperrten Zustand.
+/// Kalender und Kontakte: Takt je Konto (1–60 Minuten), Prüfung alle 20 s,
+/// nur im entsperrten Zustand. Zählt nicht als Aktivität für die Sperre.
+fn spawn_dav_timer(app: AppHandle, state: Arc<AppState>) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(DAV_TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut attempts = std::collections::HashMap::new();
+        loop {
+            tick.tick().await;
+            if state.vault().is_some_and(|v| v.is_unlocked()) {
+                dav::sync_due(&app, &state, &mut attempts).await;
+            } else {
+                attempts.clear();
+            }
+        }
+    });
+}
+
+/// Automatischer Mail-Abgleich alle zehn Minuten, nur im entsperrten Zustand.
 fn spawn_sync_timer(app: AppHandle, state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(mail::SYNC_INTERVAL);
@@ -306,7 +326,6 @@ fn spawn_sync_timer(app: AppHandle, state: Arc<AppState>) {
             tick.tick().await;
             if state.vault().is_some_and(|v| v.is_unlocked()) {
                 mail::sync_all(&app, &state).await;
-                dav::sync_all(&app, &state).await;
             }
         }
     });
@@ -348,6 +367,7 @@ pub fn run() {
             }
             spawn_lock_watcher(app.handle().clone(), Arc::clone(&state));
             spawn_sync_timer(app.handle().clone(), Arc::clone(&state));
+            spawn_dav_timer(app.handle().clone(), Arc::clone(&state));
             app.manage(state);
             Ok(())
         })
@@ -406,6 +426,8 @@ pub fn run() {
             dav::dav_save_contact,
             dav::dav_delete_item,
             dav::dav_resolve_conflict,
+            dav::dav_set_sync_interval,
+            dav::dav_discard_pending,
             drafts::list_drafts,
             drafts::open_draft,
             drafts::save_draft,

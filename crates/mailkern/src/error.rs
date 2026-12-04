@@ -117,6 +117,11 @@ pub enum Error {
     DavConflict,
 
     #[error(
+        "Der Eintrag wurde inzwischen auf dem Server geändert und deshalb nicht gelöscht. Es gilt die Fassung vom Server."
+    )]
+    DavDeleteConflict,
+
+    #[error(
         "Der Server leitet auf eine andere Adresse um. Zugangsdaten werden nie an eine fremde Adresse gesendet; abgebrochen."
     )]
     DavRedirect,

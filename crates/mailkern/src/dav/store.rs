@@ -18,7 +18,12 @@ pub struct DavAccount {
     pub url: String,
     pub username: String,
     pub last_sync: Option<i64>,
+    /// Abgleich-Takt in Minuten (1, 5, 10, 30 oder 60).
+    pub sync_minutes: u32,
 }
+
+/// Erlaubte Abgleich-Takte in Minuten.
+pub const SYNC_MINUTES: [u32; 5] = [1, 5, 10, 30, 60];
 
 /// Prüft Name und Benutzer eines DAV-Kontos (Nutzereingabe).
 pub fn validate(name: &str, username: &str) -> Result<()> {
@@ -56,12 +61,13 @@ fn account_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DavAccount> {
         url: r.get(2)?,
         username: r.get(3)?,
         last_sync: r.get(4)?,
+        sync_minutes: r.get(5)?,
     })
 }
 
 pub fn get_account(conn: &Connection, id: &str) -> Result<DavAccount> {
     conn.query_row(
-        "SELECT id, name, url, username, last_sync FROM dav_accounts WHERE id = ?1",
+        "SELECT id, name, url, username, last_sync, sync_minutes FROM dav_accounts WHERE id = ?1",
         [id],
         account_row,
     )
@@ -71,7 +77,7 @@ pub fn get_account(conn: &Connection, id: &str) -> Result<DavAccount> {
 
 pub fn list_accounts(conn: &Connection) -> Result<Vec<DavAccount>> {
     let mut st = conn.prepare(
-        "SELECT id, name, url, username, last_sync FROM dav_accounts ORDER BY created, name",
+        "SELECT id, name, url, username, last_sync, sync_minutes FROM dav_accounts ORDER BY created, name",
     )?;
     Ok(st
         .query_map([], account_row)?
@@ -83,6 +89,30 @@ pub fn delete_account(conn: &Connection, id: &str) -> Result<()> {
         return Err(Error::AccountNotFound);
     }
     Ok(())
+}
+
+pub fn set_sync_minutes(conn: &Connection, id: &str, minutes: u32) -> Result<()> {
+    if !SYNC_MINUTES.contains(&minutes) {
+        return Err(Error::InvalidInput("Abgleich-Takt ist ungültig"));
+    }
+    if conn.execute(
+        "UPDATE dav_accounts SET sync_minutes = ?2 WHERE id = ?1",
+        params![id, minutes],
+    )? == 0
+    {
+        return Err(Error::AccountNotFound);
+    }
+    Ok(())
+}
+
+/// Anzahl offener lokaler Änderungen eines Kontos.
+pub fn pending_count(conn: &Connection, account_id: &str) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
+         WHERE c.account_id = ?1 AND i.pending IS NOT NULL",
+        [account_id],
+        |r| r.get(0),
+    )?)
 }
 
 pub fn set_synced(conn: &Connection, id: &str, at: i64) -> Result<()> {
@@ -217,9 +247,14 @@ pub fn set_ctag(conn: &Connection, id: i64, ctag: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Bekannte Einträge einer Sammlung: Pfad → ETag.
+/// Bekannte, abgeglichene Einträge einer Sammlung: Pfad → ETag. Einträge mit
+/// offenen lokalen Änderungen oder vom Server gelöschte Konflikte fehlen
+/// (sie werden nicht vom Abgleich überschrieben oder entfernt).
 pub fn etags(conn: &Connection, collection_id: i64) -> Result<HashMap<String, Option<String>>> {
-    let mut st = conn.prepare("SELECT href, etag FROM dav_items WHERE collection_id = ?1")?;
+    let mut st = conn.prepare(
+        "SELECT href, etag FROM dav_items
+         WHERE collection_id = ?1 AND pending IS NULL AND server_gone = 0",
+    )?;
     let rows = st.query_map([collection_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -279,8 +314,9 @@ fn fields(kind: CollectionKind, raw: &str) -> Fields {
     }
 }
 
-/// Legt einen Eintrag an oder ersetzt die Serverfassung. Eine offene
-/// Konfliktfassung bleibt erhalten.
+/// Legt einen Eintrag aus dem Abgleich an oder ersetzt die Serverfassung.
+/// Eine offene Konfliktfassung bleibt erhalten; Einträge mit offenen lokalen
+/// Änderungen werden nicht überschrieben.
 pub fn upsert_item(
     conn: &Connection,
     coll: &Collection,
@@ -297,7 +333,8 @@ pub fn upsert_item(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (collection_id, href) DO UPDATE SET etag = excluded.etag, raw = excluded.raw,
              title = excluded.title, subtitle = excluded.subtitle, start_at = excluded.start_at,
-             end_at = excluded.end_at, recurring = excluded.recurring",
+             end_at = excluded.end_at, recurring = excluded.recurring
+         WHERE dav_items.pending IS NULL",
         params![coll.id, href, etag, raw, f.title, f.subtitle, f.start, f.end, f.recurring],
     )?;
     Ok(conn.query_row(
@@ -320,66 +357,277 @@ pub fn delete_item(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Offene lokale Änderung.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pending {
+    Create,
+    Update,
+    Delete,
+}
+
+impl Pending {
+    fn parse(s: Option<String>) -> Option<Pending> {
+        match s.as_deref() {
+            Some("create") => Some(Pending::Create),
+            Some("update") => Some(Pending::Update),
+            Some("delete") => Some(Pending::Delete),
+            _ => None,
+        }
+    }
+}
+
 /// Ein Eintrag mit Sammlung.
 #[derive(Clone, Debug)]
 pub struct Item {
     pub id: i64,
     pub collection: Collection,
     pub href: String,
+    /// ETag der zuletzt bekannten Serverfassung.
     pub etag: Option<String>,
+    /// Lokal gültige Fassung.
     pub raw: String,
     pub conflict_raw: Option<String>,
+    pub pending: Option<Pending>,
+    /// Serverfassung, auf der die offene Änderung beruht.
+    pub base_raw: Option<String>,
+    pub pending_error: Option<String>,
+    pub server_gone: bool,
 }
 
 pub fn item(conn: &Connection, id: i64) -> Result<Item> {
-    let (cid, href, etag, raw, conflict_raw): (
+    type Row = (
         i64,
         String,
         Option<String>,
         String,
         Option<String>,
-    ) = conn
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+    );
+    let r: Row = conn
         .query_row(
-            "SELECT collection_id, href, etag, raw, conflict_raw FROM dav_items WHERE id = ?1",
+            "SELECT collection_id, href, etag, raw, conflict_raw, pending, base_raw, pending_error,
+                    server_gone
+             FROM dav_items WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            },
         )
         .optional()?
         .ok_or(Error::NotFound)?;
     Ok(Item {
         id,
-        collection: collection(conn, cid)?,
-        href,
-        etag,
-        raw,
-        conflict_raw,
+        collection: collection(conn, r.0)?,
+        href: r.1,
+        etag: r.2,
+        raw: r.3,
+        conflict_raw: r.4,
+        pending: Pending::parse(r.5),
+        base_raw: r.6,
+        pending_error: r.7,
+        server_gone: r.8,
     })
 }
 
-/// Server hat die eigene Fassung abgelehnt (412): Serverfassung übernehmen,
-/// eigene Fassung als Konflikt aufbewahren.
+/// Offene lokale Änderungen einer Sammlung (älteste zuerst).
+pub fn pending_items(conn: &Connection, collection_id: i64) -> Result<Vec<i64>> {
+    let mut st = conn.prepare(
+        "SELECT id FROM dav_items WHERE collection_id = ?1 AND pending IS NOT NULL ORDER BY id",
+    )?;
+    Ok(st
+        .query_map([collection_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn write_fields(conn: &Connection, id: i64, kind: CollectionKind, raw: &str) -> Result<()> {
+    let f = fields(kind, raw);
+    conn.execute(
+        "UPDATE dav_items SET title = ?2, subtitle = ?3, start_at = ?4, end_at = ?5, recurring = ?6
+         WHERE id = ?1",
+        params![id, f.title, f.subtitle, f.start, f.end, f.recurring],
+    )?;
+    Ok(())
+}
+
+/// Neuer Eintrag, lokal angelegt; wird beim nächsten Senden übertragen.
+pub fn local_create(conn: &Connection, coll: &Collection, href: &str, raw: &str) -> Result<i64> {
+    if raw.len() > ical::MAX_OBJECT {
+        return Err(Error::MessageTooLarge);
+    }
+    conn.execute(
+        "INSERT INTO dav_items (collection_id, href, raw, pending) VALUES (?1, ?2, ?3, 'create')",
+        params![coll.id, href, raw],
+    )?;
+    let id = conn.last_insert_rowid();
+    write_fields(conn, id, coll.kind, raw)?;
+    Ok(id)
+}
+
+/// Lokale Änderung vormerken. Die Serverfassung bleibt als Grundlage für
+/// das Zusammenführen erhalten.
+pub fn local_update(conn: &Connection, item: &Item, raw: &str) -> Result<()> {
+    if raw.len() > ical::MAX_OBJECT {
+        return Err(Error::MessageTooLarge);
+    }
+    conn.execute(
+        "UPDATE dav_items SET
+             base_raw = CASE WHEN pending IS NULL THEN raw ELSE base_raw END,
+             pending = CASE WHEN pending = 'create' THEN 'create' ELSE 'update' END,
+             raw = ?2, pending_error = NULL
+         WHERE id = ?1",
+        params![item.id, raw],
+    )?;
+    write_fields(conn, item.id, item.collection.kind, raw)
+}
+
+/// Lokales Löschen vormerken. Nie gesendete Einträge verschwinden sofort.
+/// Gibt `true` zurück, wenn der Eintrag noch an den Server gemeldet werden muss.
+pub fn local_delete(conn: &Connection, item: &Item) -> Result<bool> {
+    if item.pending == Some(Pending::Create) {
+        delete_item(conn, item.id)?;
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE dav_items SET
+             base_raw = CASE WHEN pending IS NULL THEN raw ELSE base_raw END,
+             pending = 'delete', pending_error = NULL
+         WHERE id = ?1",
+        [item.id],
+    )?;
+    Ok(true)
+}
+
+/// Server hat die Fassung angenommen bzw. die Serverfassung gilt.
+pub fn mark_synced(conn: &Connection, item: &Item, raw: &str, etag: Option<&str>) -> Result<()> {
+    conn.execute(
+        "UPDATE dav_items SET raw = ?2, etag = ?3, pending = NULL, base_raw = NULL,
+             pending_error = NULL, server_gone = 0, conflict_raw = NULL
+         WHERE id = ?1",
+        params![item.id, raw, etag],
+    )?;
+    write_fields(conn, item.id, item.collection.kind, raw)
+}
+
+/// Neue Serverfassung als Grundlage, eigene (zusammengeführte) Fassung
+/// bleibt vorgemerkt.
+pub fn rebase(
+    conn: &Connection,
+    item: &Item,
+    server: &str,
+    etag: Option<&str>,
+    mine: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE dav_items SET raw = ?2, etag = ?3, base_raw = ?4, pending = 'update',
+             pending_error = NULL
+         WHERE id = ?1",
+        params![item.id, mine, etag, server],
+    )?;
+    write_fields(conn, item.id, item.collection.kind, mine)
+}
+
+pub fn set_pending_error(conn: &Connection, id: i64, msg: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE dav_items SET pending_error = ?2 WHERE id = ?1",
+        params![id, msg],
+    )?;
+    Ok(())
+}
+
+/// Widerspruch: Serverfassung (oder „auf dem Server gelöscht“) gilt lokal,
+/// die eigene Fassung bleibt als Konflikt erhalten, bis entschieden wird.
 pub fn set_conflict(
     conn: &Connection,
     item: &Item,
     server: Option<(&str, Option<&str>)>,
     mine: &str,
 ) -> Result<()> {
-    if let Some((raw, etag)) = server {
-        upsert_item(conn, &item.collection, &item.href, etag, raw)?;
+    match server {
+        Some((raw, etag)) => {
+            conn.execute(
+                "UPDATE dav_items SET raw = ?2, etag = ?3, conflict_raw = ?4, pending = NULL,
+                     base_raw = NULL, pending_error = NULL, server_gone = 0
+                 WHERE id = ?1",
+                params![item.id, raw, etag, mine],
+            )?;
+            write_fields(conn, item.id, item.collection.kind, raw)
+        }
+        None => {
+            conn.execute(
+                "UPDATE dav_items SET raw = ?2, etag = NULL, conflict_raw = ?2, pending = NULL,
+                     base_raw = NULL, pending_error = NULL, server_gone = 1
+                 WHERE id = ?1",
+                params![item.id, mine],
+            )?;
+            write_fields(conn, item.id, item.collection.kind, mine)
+        }
+    }
+}
+
+/// Eigene Fassung erneut vormerken (Konflikt: „Meine Fassung übernehmen“).
+pub fn requeue_mine(conn: &Connection, item: &Item) -> Result<()> {
+    let Some(mine) = &item.conflict_raw else {
+        return Ok(());
+    };
+    if item.server_gone {
+        conn.execute(
+            "UPDATE dav_items SET raw = ?2, etag = NULL, pending = 'create', base_raw = NULL,
+                 conflict_raw = NULL, server_gone = 0, pending_error = NULL
+             WHERE id = ?1",
+            params![item.id, mine],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE dav_items SET base_raw = raw, raw = ?2, pending = 'update',
+                 conflict_raw = NULL, pending_error = NULL
+             WHERE id = ?1",
+            params![item.id, mine],
+        )?;
+    }
+    write_fields(conn, item.id, item.collection.kind, mine)
+}
+
+/// Konflikt zugunsten der Serverfassung auflösen.
+pub fn clear_conflict(conn: &Connection, item: &Item) -> Result<()> {
+    if item.server_gone {
+        return delete_item(conn, item.id);
     }
     conn.execute(
-        "UPDATE dav_items SET conflict_raw = ?2 WHERE id = ?1",
-        params![item.id, mine],
+        "UPDATE dav_items SET conflict_raw = NULL WHERE id = ?1",
+        [item.id],
     )?;
     Ok(())
 }
 
-pub fn clear_conflict(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute(
-        "UPDATE dav_items SET conflict_raw = NULL WHERE id = ?1",
-        [id],
-    )?;
-    Ok(())
+/// Offene lokale Änderung verwerfen (z. B. nach dauerhaftem Serverfehler).
+pub fn discard_pending(conn: &Connection, item: &Item) -> Result<()> {
+    match item.pending {
+        None => Ok(()),
+        Some(Pending::Create) => delete_item(conn, item.id),
+        Some(_) => {
+            let base = item.base_raw.as_deref().unwrap_or(&item.raw);
+            conn.execute(
+                "UPDATE dav_items SET raw = ?2, pending = NULL, base_raw = NULL, pending_error = NULL
+                 WHERE id = ?1",
+                params![item.id, base],
+            )?;
+            write_fields(conn, item.id, item.collection.kind, base)
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -396,6 +644,8 @@ pub struct EventOccurrence {
     /// Wiederholung nur teilweise darstellbar.
     pub partial: bool,
     pub conflict: bool,
+    /// Lokale Änderung wartet auf den Server.
+    pub pending: bool,
 }
 
 /// Termine aller eingeschalteten Kalender im Bereich `[from, to)`.
@@ -409,18 +659,19 @@ pub fn events_between(
         return Err(Error::InvalidInput("Zeitraum ist ungültig"));
     }
     let mut st = conn.prepare(
-        "SELECT i.id, i.collection_id, i.raw, i.conflict_raw IS NOT NULL
+        "SELECT i.id, i.collection_id, i.raw, i.conflict_raw IS NOT NULL, i.pending IS NOT NULL
          FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
          WHERE c.kind = 'calendar' AND c.enabled = 1 AND i.start_at IS NOT NULL
+           AND (i.pending IS NULL OR i.pending <> 'delete')
            AND (i.recurring = 1 OR (i.start_at < ?2 + 86400 AND i.end_at > ?1 - 86400))",
     )?;
-    let rows: Vec<(i64, i64, String, bool)> = st
+    let rows: Vec<(i64, i64, String, bool, bool)> = st
         .query_map(params![from, to], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut out = Vec::new();
-    for (id, cid, raw, conflict) in rows {
+    for (id, cid, raw, conflict, pending) in rows {
         let Ok(e) = ical::event(&raw) else { continue };
         let (occ, partial) = ical::occurrences(&e, from, to, local);
         for o in occ {
@@ -435,6 +686,7 @@ pub fn events_between(
                 recurring: e.recurring(),
                 partial,
                 conflict,
+                pending,
             });
         }
         if out.len() > 20_000 {
@@ -453,14 +705,18 @@ pub struct ContactRow {
     pub name: String,
     pub subtitle: String,
     pub conflict: bool,
+    /// Lokale Änderung wartet auf den Server.
+    pub pending: bool,
 }
 
 /// Kontakte aller eingeschalteten Adressbücher, nach Name sortiert.
 pub fn contacts(conn: &Connection) -> Result<Vec<ContactRow>> {
     let mut st = conn.prepare(
-        "SELECT i.id, i.collection_id, i.title, i.subtitle, i.conflict_raw IS NOT NULL
+        "SELECT i.id, i.collection_id, i.title, i.subtitle, i.conflict_raw IS NOT NULL,
+                i.pending IS NOT NULL
          FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
          WHERE c.kind = 'addressbook' AND c.enabled = 1
+           AND (i.pending IS NULL OR i.pending <> 'delete')
          ORDER BY i.title COLLATE NOCASE, i.id",
     )?;
     Ok(st
@@ -471,6 +727,7 @@ pub fn contacts(conn: &Connection) -> Result<Vec<ContactRow>> {
                 name: r.get(2)?,
                 subtitle: r.get(3)?,
                 conflict: r.get(4)?,
+                pending: r.get(5)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?)

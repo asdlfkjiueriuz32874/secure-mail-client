@@ -7,7 +7,8 @@ vi.mock("./api", async (orig) => {
   const real = await orig<typeof import("./api")>();
   return {
     ...real,
-    davListAccounts: vi.fn(async () => [{ id: "d1", name: "Privat", url: "https://dav.example.org/", username: "alice", lastSync: null }]),
+    davListAccounts: vi.fn(async () => [{ id: "d1", name: "Privat", url: "https://dav.example.org/", username: "alice", lastSync: null, syncMinutes: 10 }]),
+    davSetSyncInterval: vi.fn(async () => {}),
     davListCollections: vi.fn(async () => [
       { id: 2, accountId: "d1", kind: "addressbook", name: "Kontakte", color: null, enabled: true, count: 2 },
     ]),
@@ -24,8 +25,8 @@ vi.mock("./api", async (orig) => {
         ? { kind: "contact", id, collectionId: 2, server: v("Carol Muster"), mine: v("Carol Neu") }
         : { kind: "contact", id, collectionId: 2, server: v("Bob Beispiel"), mine: null };
     }),
-    davSaveContact: vi.fn(async () => 7),
-    davResolveConflict: vi.fn(async () => {}),
+    davSaveContact: vi.fn(async () => ({ id: 7, outcome: "queued" })),
+    davResolveConflict: vi.fn(async () => "sent"),
     davAddAccount: vi.fn(async () => {
       throw "Nur verschlüsselte Verbindungen (https://) sind erlaubt";
     }),
@@ -82,6 +83,7 @@ describe("Kontakte", () => {
     expect(id).toBeNull();
     expect(c.given).toBe("Dora");
     expect(c.emails).toEqual([]);
+    expect(await screen.findByText(/vorgemerkt und wird automatisch gesendet/)).toBeTruthy();
   });
 });
 
@@ -99,5 +101,16 @@ describe("DAV-Konten in den Einstellungen", () => {
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toContain("https://");
     expect((screen.getByTestId("dav-passwort") as HTMLInputElement).value).toBe("");
+  });
+
+  it("Abgleich-Takt wählbar", async () => {
+    render(DavAccounts);
+    const sel = (await screen.findByTestId("dav-takt")) as HTMLSelectElement;
+    expect(sel.value).toBe("10");
+    expect([...sel.options].map((o) => o.textContent)).toEqual([
+      "jede Minute", "alle 5 Minuten", "alle 10 Minuten", "alle 30 Minuten", "alle 60 Minuten",
+    ]);
+    await fireEvent.change(sel, { target: { value: "1" } });
+    await waitFor(() => expect(api.davSetSyncInterval).toHaveBeenCalledWith("d1", 1));
   });
 });

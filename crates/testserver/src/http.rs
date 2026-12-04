@@ -124,6 +124,16 @@ impl HttpServer {
             .insert(format!("{method} {target}"), reply);
     }
 
+    /// Antwort nur für Anfragen mit `If-Match: <etag>` (Vorrang vor `route`);
+    /// bildet bedingtes Schreiben eines DAV-Servers nach.
+    pub fn route_if_match(&self, method: &str, target: &str, etag: &str, reply: Reply) {
+        self.routes
+            .lock()
+            .unwrap()
+            .map
+            .insert(format!("{method} {target}#{etag}"), reply);
+    }
+
     pub fn requests(&self) -> Vec<Request> {
         self.routes.lock().unwrap().log.clone()
     }
@@ -158,6 +168,10 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         .unwrap_or(0);
     let mut body = vec![0u8; len.min(4 * 1024 * 1024)];
     s.read_exact(&mut body).await?;
+    let if_match = headers
+        .iter()
+        .find(|(k, _)| k == "if-match")
+        .map(|(_, v)| v.clone());
     let reply = {
         let mut r = routes.lock().unwrap();
         r.log.push(Request {
@@ -166,9 +180,9 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             headers,
             body,
         });
-        r.map
-            .get(&format!("{method} {target}"))
-            .cloned()
+        if_match
+            .and_then(|e| r.map.get(&format!("{method} {target}#{e}")).cloned())
+            .or_else(|| r.map.get(&format!("{method} {target}")).cloned())
             .unwrap_or_else(|| Reply::status(404))
     };
     let mut extra = String::new();
