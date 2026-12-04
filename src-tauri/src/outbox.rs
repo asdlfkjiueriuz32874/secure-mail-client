@@ -104,6 +104,10 @@ pub struct DraftInput {
     draft_id: Option<i64>,
     encrypt: bool,
     sign: bool,
+    /// HTML aus dem Editor (`null`: Nur Text). Der Kern bereinigt es und
+    /// erzeugt daraus die Textfassung.
+    #[serde(default)]
+    html: Option<String>,
 }
 
 /// Schlüsselstatus für das Schreibfenster.
@@ -166,6 +170,7 @@ pub async fn send_message(
         in_reply_to,
         references,
         calendar: None,
+        html: draft.html,
     };
     let acc2 = acc.clone();
     let items = tauri::async_runtime::spawn_blocking(move || {

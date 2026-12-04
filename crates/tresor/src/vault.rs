@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -477,6 +477,8 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE dav_accounts ADD COLUMN active INTEGER NOT NULL DEFAULT 1
          CHECK (active IN (0, 1));
      CREATE UNIQUE INDEX dav_accounts_one_local ON dav_accounts(local) WHERE local = 1;",
+    // 13: HTML-Entwürfe (bereinigtes HTML aus dem Editor; NULL = reiner Text).
+    "ALTER TABLE drafts ADD COLUMN html TEXT;",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

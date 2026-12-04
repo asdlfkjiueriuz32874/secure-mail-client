@@ -72,6 +72,7 @@ fn inhalt() -> DraftData {
         body: format!("Erste Zeile\n{KANARIE}"),
         encrypt: true,
         sign: true,
+        html: None,
     }
 }
 

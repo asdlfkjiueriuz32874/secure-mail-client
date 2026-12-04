@@ -123,6 +123,8 @@ export interface ComposeDraft {
   /** Gespeicherte Wahl; `null` = Vorgabe aus den eigenen Schlüsseln. */
   encrypt: boolean | null;
   sign: boolean | null;
+  /** Fortgesetzter Entwurf im HTML-Format (`null`: Nur Text oder neu). */
+  html: string | null;
 }
 
 export const emptyDraft = (): ComposeDraft => ({
@@ -136,6 +138,7 @@ export const emptyDraft = (): ComposeDraft => ({
   draftId: null,
   encrypt: null,
   sign: null,
+  html: null,
 });
 
 /** Gespeicherten Entwurf im Schreibfenster fortsetzen. */
@@ -150,6 +153,7 @@ export function fromStoredDraft(d: {
   sign: boolean;
   replyTo: number | null;
   protected: boolean;
+  html?: string | null;
 }): ComposeDraft {
   return {
     to: d.to,
@@ -162,7 +166,44 @@ export function fromStoredDraft(d: {
     draftId: d.id,
     encrypt: d.encrypt,
     sign: d.sign,
+    html: d.html ?? null,
   };
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** Reiner Text als einfaches HTML für den Editor: Absätze an Leerzeilen,
+ *  Zeilenumbrüche als `<br>`, Zeilen mit „> “ als Blockzitat (verschachtelt).
+ *  Alles wird maskiert; aus dem Text entsteht nie Markup. */
+export function textToHtml(text: string): string {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let para: string[] = [];
+  const flushPara = () => {
+    if (para.length) out.push(`<p>${para.map(escapeHtml).join("<br>")}</p>`);
+    para = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i] ?? "";
+    if (/^>/.test(l)) {
+      flushPara();
+      const inner: string[] = [];
+      while (i < lines.length && /^>/.test(lines[i] ?? "")) {
+        inner.push((lines[i] ?? "").replace(/^> ?/, ""));
+        i++;
+      }
+      i--;
+      out.push(`<blockquote>${textToHtml(inner.join("\n"))}</blockquote>`);
+    } else if (l.trim() === "") {
+      flushPara();
+    } else {
+      para.push(l);
+    }
+  }
+  flushPara();
+  return out.join("") || "<p></p>";
 }
 
 /** Vorbelegung für eine Antwort; eigene Adresse wird bei „Allen antworten“ entfernt. */
@@ -271,4 +312,17 @@ export function snippetParts(snippet: string): { text: string; hit: boolean }[] 
   }
   if (buf) out.push({ text: buf, hit });
   return out;
+}
+
+/** Erlaubte Linkziele im Editor (wie die Allowlist im Kern). */
+export function allowedHref(href: string): boolean {
+  return /^(https?:\/\/[^\s]+|mailto:[^\s]+)$/i.test(href.trim());
+}
+
+/** Eingabe im Link-Feld ergänzen: „name@domain“ → mailto:, „example.org“ → https://. */
+export function normalizeHref(h: string): string {
+  const t = h.trim();
+  if (/^[^\s@/:]+@[^\s@/]+\.[^\s@/]+$/.test(t)) return `mailto:${t}`;
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(t) && /^[^\s]+\.[^\s]+/.test(t)) return `https://${t}`;
+  return t;
 }
