@@ -344,57 +344,71 @@ pub fn prepare(raw: &[u8]) -> Result<Option<Prepared>> {
     };
 
     // Links: <a …>…</a> → markierter Text mit Nummer (nicht anklickbar).
+    // html5ever kann <a> verschachteln (z. B. über Tabellen), daher mit
+    // Stapel: jedes Start- und End-Element wird einzeln ersetzt.
     let hrefs = std::mem::take(&mut *hrefs.lock().unwrap_or_else(|e| e.into_inner()));
     let mut out = String::with_capacity(body.len());
     let mut links = Vec::new();
-    let mut rest = body.as_str();
-    while let Some(pos) = find_tag(rest, "<a") {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos..];
-        let Some(end) = after.find('>') else {
-            rest = "";
-            break;
-        };
-        let start_tag = &after[..=end];
-        let number = start_tag
-            .find(&format!("\"{link_tag}:"))
-            .and_then(|i| {
-                let n = &start_tag[i + link_tag.len() + 2..];
-                n[..n.find('"')?].parse::<usize>().ok()
-            })
-            .filter(|n| *n >= 1 && *n <= hrefs.len());
-        let inner_start = &after[end + 1..];
-        let close = inner_start.find("</a>").unwrap_or(inner_start.len());
-        let inner = &inner_start[..close];
-        match number {
-            Some(n) => {
-                let (href, mail) = hrefs[n - 1].clone();
-                let mut text: String = crate::html::to_text(inner)
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if text.chars().count() > 200 {
-                    text = text.chars().take(200).collect::<String>() + "…";
-                }
-                links.push(Link {
-                    number: n,
-                    href,
-                    text,
-                    mail,
+    // Offene Links: (Nummer, Anfang des Inhalts in `body`).
+    let mut stack: Vec<(Option<usize>, usize)> = Vec::new();
+    let mut pos = 0;
+    while let Some((at, kind)) = next_anchor(&body[pos..]) {
+        let at = pos + at;
+        out.push_str(&body[pos..at]);
+        match kind {
+            Anchor::Open => {
+                let Some(end) = body[at..].find('>') else {
+                    pos = body.len();
+                    break;
+                };
+                let start_tag = &body[at..=at + end];
+                let number = start_tag
+                    .find(&format!("\"{link_tag}:"))
+                    .and_then(|i| {
+                        let n = &start_tag[i + link_tag.len() + 2..];
+                        n[..n.find('"')?].parse::<usize>().ok()
+                    })
+                    .filter(|n| *n >= 1 && *n <= hrefs.len());
+                out.push_str(if number.is_some() {
+                    "<span class=\"smc-link\">"
+                } else {
+                    "<span>"
                 });
-                out.push_str("<span class=\"smc-link\">");
-                out.push_str(inner);
-                out.push_str(&format!("<sup class=\"smc-ref\">[{n}]</sup></span>"));
+                pos = at + end + 1;
+                stack.push((number, pos));
             }
-            None => {
-                out.push_str("<span>");
-                out.push_str(inner);
-                out.push_str("</span>");
+            Anchor::Close => {
+                match stack.pop() {
+                    Some((Some(n), from)) => {
+                        let (href, mail) = hrefs[n - 1].clone();
+                        let mut text: String = crate::html::to_text(&body[from..at])
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if text.chars().count() > 200 {
+                            text = text.chars().take(200).collect::<String>() + "…";
+                        }
+                        links.push(Link {
+                            number: n,
+                            href,
+                            text,
+                            mail,
+                        });
+                        out.push_str(&format!("<sup class=\"smc-ref\">[{n}]</sup></span>"));
+                    }
+                    Some((None, _)) => out.push_str("</span>"),
+                    // Unpassendes Ende: weglassen.
+                    None => {}
+                }
+                pos = at + 4;
             }
         }
-        rest = inner_start.get(close + 4..).unwrap_or("");
     }
-    out.push_str(rest);
+    out.push_str(&body[pos..]);
+    for _ in stack {
+        out.push_str("</span>");
+    }
+    links.sort_by_key(|l| l.number);
 
     Ok(Some(Prepared {
         body: out,
@@ -405,15 +419,25 @@ pub fn prepare(raw: &[u8]) -> Result<Option<Prepared>> {
     }))
 }
 
-/// Findet `<a` als Elementanfang (gefolgt von Leerzeichen oder `>`).
-fn find_tag(s: &str, tag: &str) -> Option<usize> {
+enum Anchor {
+    Open,
+    Close,
+}
+
+/// Nächstes `<a …>`/`<a>` oder `</a>` im bereinigten HTML. „<“ steht dort
+/// nur am Anfang eines Elements (Text ist maskiert, Attributwerte ohne „<“).
+fn next_anchor(s: &str) -> Option<(usize, Anchor)> {
     let mut from = 0;
-    while let Some(i) = s[from..].find(tag) {
+    while let Some(i) = s[from..].find('<') {
         let at = from + i;
-        match s.as_bytes().get(at + tag.len()) {
-            Some(b' ') | Some(b'>') => return Some(at),
-            _ => from = at + tag.len(),
+        let rest = &s.as_bytes()[at + 1..];
+        if rest.starts_with(b"/a>") {
+            return Some((at, Anchor::Close));
         }
+        if rest.first() == Some(&b'a') && matches!(rest.get(1), Some(b' ') | Some(b'>')) {
+            return Some((at, Anchor::Open));
+        }
+        from = at + 1;
     }
     None
 }
@@ -609,6 +633,25 @@ mod tests {
             "<span class=\"smc-link\">Angebot <b>hier</b><sup class=\"smc-ref\">[1]</sup></span>"
         ));
         assert!(r.html.contains("böse"), "Text bleibt");
+    }
+
+    #[test]
+    fn verschachtelte_links_ueber_tabellen() {
+        // Regression (Robustheitstest): html5ever kann <a> über Tabellen
+        // verschachteln; kein <a> darf übrig bleiben.
+        let r = render(
+            "<a href=\"https://example.org/1\">eins<table><tr><td>x<a href=\"https://example.org/2\">zwei</td></tr></table>",
+        );
+        assert!(!r.html.contains("<a"), "{}", r.html);
+        assert!(!r.html.contains("href"));
+        assert_eq!(
+            r.links.iter().map(|l| l.number).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(
+            r.html.matches("<span").count(),
+            r.html.matches("</span>").count()
+        );
     }
 
     #[test]
