@@ -538,6 +538,70 @@ fn decode_b64_utf16(enc: &str) -> Option<String> {
     String::from_utf16(&units).ok()
 }
 
+/// Stand des Posteingangs vor einem Abgleich: höchste Nachrichten-ID.
+/// `None`, wenn der Posteingang noch nie abgeglichen wurde (erster Abgleich
+/// meldet keine „neuen“ Nachrichten).
+pub fn inbox_mark(conn: &Connection, account: &str) -> Result<Option<i64>> {
+    let synced: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND uidvalidity IS NOT NULL
+               AND (special_use = 'inbox' OR upper(name) = 'INBOX')
+             ORDER BY special_use = 'inbox' DESC LIMIT 1",
+            [account],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(folder) = synced else {
+        return Ok(None);
+    };
+    Ok(Some(conn.query_row(
+        "SELECT coalesce(max(id), 0) FROM messages WHERE folder_id = ?1",
+        [folder],
+        |r| r.get(0),
+    )?))
+}
+
+/// Neue, ungelesene Nachrichten im Posteingang seit `after` (Absender,
+/// Betreff; neueste zuerst, höchstens `limit`) und ihre Gesamtzahl.
+pub fn new_inbox_messages(
+    conn: &Connection,
+    account: &str,
+    after: i64,
+    limit: u32,
+) -> Result<(i64, Vec<(String, String)>)> {
+    let filter = "FROM messages m JOIN folders f ON f.id = m.folder_id
+         WHERE m.account_id = ?1 AND m.id > ?2
+           AND (f.special_use = 'inbox' OR upper(f.name) = 'INBOX')
+           AND instr(m.flags, '\\Seen') = 0";
+    let total: i64 = conn.query_row(
+        &format!("SELECT count(*) {filter}"),
+        params![account, after],
+        |r| r.get(0),
+    )?;
+    let mut st = conn.prepare(&format!(
+        "SELECT m.from_addr, m.subject {filter} ORDER BY m.date DESC, m.id DESC LIMIT ?3"
+    ))?;
+    let rows = st
+        .query_map(params![account, after, limit], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok((total, rows))
+}
+
+/// Name des Posteingangs eines Kontos (für die Überwachung).
+pub fn inbox_name(conn: &Connection, account: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT name FROM folders WHERE account_id = ?1
+               AND (special_use = 'inbox' OR upper(name) = 'INBOX')
+             ORDER BY special_use = 'inbox' DESC LIMIT 1",
+            [account],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

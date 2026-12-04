@@ -174,6 +174,7 @@ pub(crate) async fn run_sync(app: &AppHandle, state: &AppState, id: &str) -> Cmd
     }
     .await;
     state.running.stop(&key);
+    crate::notify::refresh(app);
     match &r {
         Ok(_) => emit("done", None),
         Err(e) => emit("error", Some(e.clone())),

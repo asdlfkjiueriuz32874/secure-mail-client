@@ -573,3 +573,24 @@ export const davSetSyncInterval = (id: string, minutes: number) =>
 export const davDiscardPending = (id: number) => invoke<void>("dav_discard_pending", { id });
 export const onDavSync = (cb: (e: DavSyncEvent) => void): Promise<UnlistenFn> =>
   listen<DavSyncEvent>("dav-abgleich", (e) => cb(e.payload));
+
+// ---------------------------------------------------------------------------
+// Benachrichtigungen
+
+export interface NotifyPrefs {
+  /** Neue E-Mails (entsperrt mit Absender und Betreff). */
+  mail: boolean;
+  /** Gesperrt: „Neue E-Mail im Konto …“. */
+  mailLocked: boolean;
+  reminders: boolean;
+  /** Gesperrt: „Termin im Kalender … findet in x Minuten statt“. */
+  remindersLocked: boolean;
+  /** Standard-Erinnerung in Minuten oder null (keine). */
+  defaultAlarm: number | null;
+}
+
+export const DEFAULT_ALARMS = [null, 15, 60] as const;
+
+export const notifyPreferencesGet = () => invoke<NotifyPrefs>("notify_preferences_get");
+export const notifyPreferencesSet = (prefs: NotifyPrefs) =>
+  invoke<NotifyPrefs>("notify_preferences_set", { prefs });

@@ -89,7 +89,7 @@ pub(crate) async fn run_sync(
         );
     };
     emit("running", None, None);
-    let result = async {
+    let result: CmdResult<Report> = async {
         let db = db(state)?;
         let acc = db.run(|c| account::get(c, account_id)).map_err(kern)?;
         let password = state
@@ -97,13 +97,22 @@ pub(crate) async fn run_sync(
             .load(&CredentialKey::new(&acc, Service::Imap))
             .map_err(kern)?
             .ok_or_else(|| kern(mailkern::Error::MissingCredentials))?;
-        crate::cancellable(state, async {
+        let mark = db.run(|c| store::inbox_mark(c, account_id)).ok().flatten();
+        let report = crate::cancellable(state, async {
             let mut s = imap::connect(&acc.imap, &acc.username, &password, &state.trust).await?;
             let r = sync::sync_account(&mut s, &acc.id, &db).await;
             let _ = s.logout().await;
             r
         })
-        .await
+        .await?;
+        // Neue ungelesene Nachrichten im Posteingang melden (nicht beim
+        // ersten Abgleich eines Kontos).
+        if let Some(mark) = mark
+            && let Ok((total, list)) = db.run(|c| store::new_inbox_messages(c, account_id, mark, 3))
+        {
+            crate::notify::new_mail(app, &acc.name, total, &list);
+        }
+        Ok(report)
     }
     .await;
     state.running.stop(account_id);

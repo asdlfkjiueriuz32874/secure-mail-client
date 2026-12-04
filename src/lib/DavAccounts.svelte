@@ -16,6 +16,17 @@
   let confirmDelete = $state<string | null>(null);
 
   let form = $state({ name: "", url: "", username: "" });
+  let notify = $state<api.NotifyPrefs | null>(null);
+
+  async function setDefaultAlarm(v: string) {
+    if (!notify) return;
+    error = "";
+    try {
+      notify = await api.notifyPreferencesSet({ ...notify, defaultAlarm: v === "" ? null : Number(v) });
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
   let password = $state("");
 
   const current = $derived(accounts.find((a) => a.id === selectedId) ?? accounts[0]);
@@ -95,8 +106,25 @@
     }
   }
 
-  onMount(load);
+  onMount(() => {
+    void load();
+    api.notifyPreferencesGet().then(
+      (p) => (notify = p),
+      () => {},
+    );
+  });
 </script>
+
+{#if notify}
+  <div class="alarm">
+    <label for="std-erinnerung">Standard-Erinnerung für Termine ohne eigene Erinnerung</label>
+    <select id="std-erinnerung" value={notify.defaultAlarm ?? ""} onchange={(e) => setDefaultAlarm(e.currentTarget.value)} data-testid="std-erinnerung">
+      <option value="">keine</option>
+      <option value="15">15 Minuten vorher</option>
+      <option value="60">1 Stunde vorher</option>
+    </select>
+  </div>
+{/if}
 
 <div class="md">
   <div class="md-list">
@@ -207,6 +235,21 @@
 </div>
 
 <style>
+  .alarm {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-5);
+    border-bottom: 1px solid var(--line);
+  }
+  .alarm label {
+    margin: 0;
+    color: var(--text);
+    font-weight: 400;
+  }
+  .alarm select {
+    width: auto;
+  }
   .md {
     display: grid;
     grid-template-columns: 220px 1fr;

@@ -738,3 +738,37 @@ async fn abgleich_takt() {
         assert!(e.db.run(|c| store::set_sync_minutes(c, &id, bad)).is_err());
     }
 }
+
+#[tokio::test]
+async fn erinnerungen() {
+    let e = env().await;
+    e.synced().await;
+    let utc = jiff::tz::TimeZone::UTC;
+    let start = 1_796_374_800; // 2026-12-04 09:00 UTC (TERMIN)
+    let r = |d: Option<u32>| {
+        e.db.run(|c| store::reminders(c, start - 7200, start + 7200, d, &utc))
+            .unwrap()
+    };
+    // Ohne eigene Erinnerung und ohne Standard: keine.
+    assert!(r(None).is_empty());
+    // Standard 15 Minuten.
+    let v = r(Some(15));
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].at, start - 900);
+    assert_eq!(v[0].calendar, "Arbeit");
+    assert_eq!(v[0].title, "Abstimmung");
+    // Eigene Erinnerung (10 Minuten) hat Vorrang vor dem Standard.
+    let coll = e.item(A).collection;
+    let mit = TERMIN.replace(
+        "END:VEVENT",
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\nEND:VEVENT",
+    );
+    e.db.run(|c| store::upsert_item(c, &coll, A, Some("\"e1\""), &mit))
+        .unwrap();
+    let v = r(Some(60));
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].at, start - 600);
+    // Ausgeblendeter Kalender erinnert nicht.
+    e.db.run(|c| store::set_enabled(c, coll.id, false)).unwrap();
+    assert!(r(Some(15)).is_empty());
+}

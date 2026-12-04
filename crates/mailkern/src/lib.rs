@@ -19,5 +19,6 @@ pub mod smtp;
 pub mod store;
 pub mod sync;
 pub mod tls;
+pub mod watch;
 
 pub use error::{Error, Result};

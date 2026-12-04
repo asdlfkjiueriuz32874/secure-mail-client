@@ -56,6 +56,8 @@
     "allow-dav-resolve-conflict",
     "allow-dav-set-sync-interval",
     "allow-dav-discard-pending",
+    "allow-notify-preferences-get",
+    "allow-notify-preferences-set",
     "allow-list-drafts",
     "allow-open-draft",
     "allow-save-draft",

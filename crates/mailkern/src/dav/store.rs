@@ -732,3 +732,82 @@ pub fn contacts(conn: &Connection) -> Result<Vec<ContactRow>> {
         })?
         .collect::<rusqlite::Result<_>>()?)
 }
+
+/// Anstehende Erinnerung.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reminder {
+    /// Zeitpunkt der Erinnerung (Sekunden seit 1970).
+    pub at: i64,
+    /// Beginn des Termins.
+    pub start: i64,
+    pub item_id: i64,
+    pub title: String,
+    pub calendar: String,
+}
+
+/// Erinnerungen mit Zeitpunkt in `[from, to)` aus eingeschalteten
+/// Kalendern. Termine ohne eigene Erinnerung erhalten `default_minutes`
+/// vor Beginn (nicht bei ganztägigen Terminen). Vorgemerkt gelöschte
+/// Termine erinnern nicht.
+pub fn reminders(
+    conn: &Connection,
+    from: i64,
+    to: i64,
+    default_minutes: Option<u32>,
+    local: &TimeZone,
+) -> Result<Vec<Reminder>> {
+    // Erinnerungen liegen höchstens einige Tage vor Beginn: Termine bis zu
+    // 8 Tage nach `to` und ab 1 Tag vor `from` betrachten.
+    let lo = from - 86_400;
+    let hi = to + 8 * 86_400;
+    let mut st = conn.prepare(
+        "SELECT i.id, i.raw, c.name
+         FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
+         WHERE c.kind = 'calendar' AND c.enabled = 1 AND i.start_at IS NOT NULL
+           AND (i.pending IS NULL OR i.pending <> 'delete')
+           AND (i.recurring = 1 OR (i.start_at < ?2 AND i.end_at > ?1 - 86400))",
+    )?;
+    let rows: Vec<(i64, String, String)> = st
+        .query_map(params![lo, hi], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for (id, raw, calendar) in rows {
+        let Ok(e) = ical::event(&raw) else { continue };
+        let mut triggers = ical::alarms(&raw);
+        if triggers.is_empty() {
+            match default_minutes {
+                Some(m) if !e.all_day() => {
+                    triggers.push(ical::Trigger::Start(-(i64::from(m) * 60)))
+                }
+                _ => continue,
+            }
+        }
+        let (occ, _) = ical::occurrences(&e, lo, hi, local);
+        for o in occ {
+            for t in &triggers {
+                let at = match t {
+                    ical::Trigger::Start(d) => o.start + d,
+                    ical::Trigger::End(d) => o.end + d,
+                    // Feste Zeitpunkte nur beim ersten Vorkommen.
+                    ical::Trigger::At(a) if !e.recurring() => *a,
+                    ical::Trigger::At(_) => continue,
+                };
+                if at >= from && at < to {
+                    out.push(Reminder {
+                        at,
+                        start: o.start,
+                        item_id: id,
+                        title: e.summary.clone(),
+                        calendar: calendar.clone(),
+                    });
+                }
+            }
+        }
+        if out.len() > 5_000 {
+            break;
+        }
+    }
+    out.sort_by_key(|r| (r.at, r.item_id));
+    out.dedup_by_key(|r| (r.at, r.item_id, r.start));
+    Ok(out)
+}
