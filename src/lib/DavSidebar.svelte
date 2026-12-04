@@ -107,7 +107,7 @@
       <Icon name="lock" />
     </button>
     <span class="grow">Tresor entsperrt</span>
-    <button type="button" class="iconbtn" onclick={onsettings} title="Einstellungen" aria-label="Einstellungen">
+    <button type="button" class="iconbtn" onclick={onsettings} title="Einstellungen öffnen (Strg/⌘ + ,)" aria-label="Einstellungen öffnen">
       <Icon name="gear" />
     </button>
   </div>

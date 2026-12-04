@@ -178,19 +178,24 @@
 </div>
 
 <style>
+  /* Der Dialog ist nie höher als das Fenster (abzüglich Rand) und höchstens
+   * 760 px hoch. Reiterleiste fest, nur der Inhalt scrollt im Dialog –
+   * für alle Seiten, beide Erscheinungsbilder und jede Fenstergröße. */
   .overlay {
     position: fixed;
     inset: 0;
     z-index: 20;
     background: var(--bg-overlay);
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: center;
-    padding: 56px var(--sp-4) var(--sp-4);
+    padding: var(--sp-4);
   }
   .dialog {
     width: min(860px, 100%);
-    max-height: calc(100vh - 80px);
+    height: min(760px, 100%);
+    max-height: 100%;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     background: var(--bg-content);
@@ -200,8 +205,10 @@
   }
   .tabs {
     position: relative;
+    flex: none;
     display: flex;
     justify-content: center;
+    overflow-x: auto;
     gap: var(--sp-1);
     padding: var(--sp-3);
     border-bottom: 1px solid var(--line);
@@ -238,8 +245,10 @@
     top: var(--sp-3);
   }
   .panel {
-    overflow-y: auto;
+    flex: 1 1 auto;
     min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
   }
   .cards {
     padding: var(--sp-5) var(--sp-6) var(--sp-6);

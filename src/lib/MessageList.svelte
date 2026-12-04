@@ -50,8 +50,9 @@
   let listEl = $state<HTMLUListElement | null>(null);
   let searchEl = $state<HTMLInputElement | null>(null);
 
-  /** Fokus zurück in die Liste (gewählte oder erste Nachricht). */
-  function focusList() {
+  /** Fokus zurück in die Liste (gewählte oder erste Nachricht). Auch von
+   *  außen nutzbar, z. B. nach dem Senden. */
+  export function focusList() {
     const el =
       listEl?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]') ??
       listEl?.querySelector<HTMLElement>('[role="option"]');
