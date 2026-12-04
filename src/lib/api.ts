@@ -54,6 +54,14 @@ export const backupCreate = () => invoke<BackupResult>("backup_create");
 export const backupRestore = (secret: string) => invoke<BackupResult>("backup_restore", { secret });
 export const vaultReset = (confirm: string) => invoke<void>("vault_reset", { confirm });
 
+/** Version und Build-Kennung (Release: 0.0.<Laufnummer>, run_id und Commit). */
+export interface AppInfo {
+  version: string;
+  runId: string | null;
+  commit: string | null;
+}
+export const appInfo = () => invoke<AppInfo>("app_info");
+
 export const onLocked = (cb: (reason: LockReason) => void): Promise<UnlistenFn> =>
   listen<{ reason: LockReason }>("tresor-gesperrt", (e) => cb(e.payload.reason));
 

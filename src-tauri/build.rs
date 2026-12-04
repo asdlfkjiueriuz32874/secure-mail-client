@@ -3,6 +3,7 @@
 // `capabilities/default.json` genannten sind für das Hauptfenster erlaubt.
 const COMMANDS: &[&str] = &[
     "status",
+    "app_info",
     "setup",
     "unlock",
     "lock",
@@ -112,6 +113,9 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
+    // Release-Kennung aus dem Release-Workflow (nur Anzeige im Einstellungsfuß).
+    println!("cargo:rerun-if-env-changed=SMC_BUILD_RUN_ID");
+    println!("cargo:rerun-if-env-changed=SMC_BUILD_COMMIT");
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

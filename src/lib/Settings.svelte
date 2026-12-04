@@ -27,6 +27,17 @@
   ];
   let tab = $state<Tab>("konten");
 
+  // Fuß: Version und Build-Kennung des Releases.
+  let about = $state<api.AppInfo | null>(null);
+  const versionText = $derived.by(() => {
+    if (!about) return "";
+    if (about.version === "0.0.0" && !about.runId) return "Entwicklungsversion";
+    let t = `Version ${about.version}`;
+    if (about.runId) t += ` · Build ${about.runId}`;
+    if (about.commit) t += ` · ${about.commit}`;
+    return t;
+  });
+
   // Startwert aus dem Status; danach bearbeitet das Formular eine eigene Kopie.
   let autoLockMinutes = $state(0);
   $effect.pre(() => {
@@ -66,6 +77,10 @@
   }
   onMount(() => {
     dialog?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+    api.appInfo().then(
+      (i) => (about = i),
+      () => (about = null),
+    );
   });
 
   function tabKey(e: KeyboardEvent) {
@@ -180,10 +195,28 @@
         </div>
       {/if}
     </div>
+    <footer class="footer" data-testid="einstellungen-fuss">
+      <span>Secure Mailclient</span>
+      {#if versionText}<span class="ver" data-testid="version">{versionText}</span>{/if}
+    </footer>
   </div>
 </div>
 
 <style>
+  .footer {
+    flex: none;
+    display: flex;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: var(--sp-2) var(--sp-6);
+    border-top: 1px solid var(--line);
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+  }
+  .footer .ver {
+    font-variant-numeric: tabular-nums;
+    user-select: text;
+  }
   /* Der Dialog ist nie höher als das Fenster (abzüglich Rand) und höchstens
    * 760 px hoch. Reiterleiste fest, nur der Inhalt scrollt im Dialog –
    * für alle Seiten, beide Erscheinungsbilder und jede Fenstergröße. */
