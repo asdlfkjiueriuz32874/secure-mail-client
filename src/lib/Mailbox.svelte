@@ -8,7 +8,7 @@
   //   geöffnete Nachricht merkt sich deshalb ihren eigenen Fundort.
   // - Breite und Klapp-Zustand speichert der Kern in der App-Konfiguration,
   //   die zuletzt gewählte Nachricht im Tresor.
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { DwellTimer, READ_AFTER_MS } from "./dwell";
   import PasswordPrompt from "./PasswordPrompt.svelte";
   import SaveContact from "./SaveContact.svelte";
@@ -264,6 +264,19 @@
     void api.uiSelectionSet({ ...at, messageId: openId }).catch(() => {});
   }
 
+  let listRef = $state<MessageList | null>(null);
+
+  // Nach erfolgreichem Senden: zurück in den Posteingang des Kontos, Fokus
+  // auf die Nachrichtenliste. (Schlägt das Senden fehl, ruft das
+  // Schreibfenster `onDone` nicht auf und bleibt mit Meldung offen.)
+  async function afterSent(accountId: string) {
+    const inbox = folders[accountId]?.find((f) => f.specialUse === "inbox");
+    if (inbox) await guard(() => selectFolder(accountId, inbox.id));
+    else pane = { kind: "read" };
+    await tick();
+    listRef?.focusList();
+  }
+
   async function selectFolder(accountId: string, folderId: number, save = true) {
     pane = { kind: "read" };
     selected = { accountId, folderId };
@@ -440,6 +453,7 @@
   />
 
   <MessageList
+    bind:this={listRef}
     title={listTitle}
     subtitle={listSubtitle}
     messages={rows}
@@ -529,7 +543,7 @@
             <Compose
               accountId={pane.accountId}
               initial={pane.draft}
-              onDone={() => (pane = { kind: "outbox", accountId: (pane as { accountId: string }).accountId })}
+              onDone={() => void afterSent((pane as { accountId: string }).accountId)}
               onCancel={() => (pane = { kind: "read" })}
             />
           {/key}

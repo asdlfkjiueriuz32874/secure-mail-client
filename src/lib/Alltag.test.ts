@@ -133,7 +133,7 @@ describe("Suchfeld und Einstellungen", () => {
     render(Mailbox, { onsettings });
     await fireEvent.click(await screen.findByTestId("einstellungen-oben"));
     expect(onsettings).toHaveBeenCalledOnce();
-    expect(screen.getByTestId("einstellungen-oben").getAttribute("aria-label")).toBe("Einstellungen");
+    expect(screen.getByTestId("einstellungen-oben").getAttribute("aria-label")).toBe("Einstellungen öffnen");
   });
 
   it("zeigt den letzten Abgleich, Gesendet öffnen gleicht ab", async () => {

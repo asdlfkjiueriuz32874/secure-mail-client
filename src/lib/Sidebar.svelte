@@ -128,7 +128,7 @@
 
 <aside class="sidebar" aria-label="Postfächer">
   <div class="titlebar" data-tauri-drag-region>
-    <button type="button" class="iconbtn" title="Einstellungen (Strg/⌘ + ,)" aria-label="Einstellungen" onclick={onsettings} data-testid="einstellungen-oben">
+    <button type="button" class="iconbtn" title="Einstellungen öffnen (Strg/⌘ + ,)" aria-label="Einstellungen öffnen" onclick={onsettings} data-testid="einstellungen-oben">
       <Icon name="gear" />
     </button>
     <span class="tb-grow"></span>
@@ -230,7 +230,7 @@
       <Icon name="lock" />
     </button>
     <span class="grow">Tresor entsperrt</span>
-    <button type="button" class="iconbtn" onclick={onsettings} title="Einstellungen" aria-label="Einstellungen">
+    <button type="button" class="iconbtn" onclick={onsettings} title="Einstellungen öffnen (Strg/⌘ + ,)" aria-label="Einstellungen öffnen">
       <Icon name="gear" />
     </button>
   </div>
