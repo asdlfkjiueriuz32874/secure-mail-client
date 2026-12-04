@@ -104,6 +104,11 @@
     "allow-import-keys-file",
     "allow-import-keys-pending",
     "allow-cancel-key-import",
-    "allow-delete-key"
+    "allow-delete-key",
+    "allow-generate-key",
+    "allow-export-key",
+    "allow-autocrypt-get",
+    "allow-autocrypt-set",
+    "allow-autocrypt-import"
   ]
 }

@@ -718,19 +718,22 @@
         {:else if reading}
           <MessageView
             result={reading}
-            onExport={selected && openId !== null
-              ? (index) => api.exportAttachment(selected!.accountId, openId!, index)
+            onExport={at && openId !== null
+              ? (index) => api.exportAttachment(at!.accountId, openId!, index)
               : undefined}
             onSaveContact={(name, email) => (saveContact = { name, email })}
-            onImportCalendar={selected && openId !== null
-              ? (index) => (importIcs = { accountId: selected!.accountId, messageId: openId!, index })
+            onImportCalendar={at && openId !== null
+              ? (index) => (importIcs = { accountId: at!.accountId, messageId: openId!, index })
               : undefined}
-            onHtml={selected && openId !== null
-              ? (loadImages) => api.htmlView(selected!.accountId, openId!, loadImages)
+            onHtml={at && openId !== null
+              ? (loadImages) => api.htmlView(at!.accountId, openId!, loadImages)
               : undefined}
             onOpenLink={(token, number) => api.openLink(token, number)}
+            onAutocryptImport={at && openId !== null
+              ? async () => void (await api.autocryptImport(at!.accountId, openId!))
+              : undefined}
             onWriteTo={(address) => {
-              const acc = selected?.accountId ?? accounts[0]?.id;
+              const acc = at?.accountId ?? accounts[0]?.id;
               if (acc) void signed(acc, { ...emptyDraft(), to: address }).then((draft) => showPane({ kind: "compose", accountId: acc, draft }));
             }}
           />

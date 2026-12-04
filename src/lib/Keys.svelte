@@ -127,6 +127,40 @@
       if (found) found = found.map((f) => (f.fingerprint === fpr ? { ...f, stored: true } : f));
     });
 
+  // Erzeugen (Etappe 19): nach Bestätigung, für ein gewähltes Konto.
+  let genAccount = $state("");
+  let confirmGenerate = $state(false);
+  let info = $state("");
+  const generate = () =>
+    run(async () => {
+      confirmGenerate = false;
+      const k = await api.generateKey(genAccount);
+      await load();
+      info = `Neuer Schlüssel erzeugt: ${fingerprint(k.fingerprint)}`;
+    });
+
+  // Export: Datei wählt der Kern im Systemdialog. Privat nur mit Passphrase
+  // (mindestens 12 Zeichen, zweimal eingegeben); sie wird nicht gespeichert.
+  let exportSecretFor = $state<string | null>(null);
+  let exportPw = $state("");
+  let exportPw2 = $state("");
+  const exportOk = $derived(exportPw.length >= 12 && exportPw === exportPw2);
+  const exportPublic = (fpr: string) =>
+    run(async () => {
+      info = "";
+      if (await api.exportKey(fpr, false)) info = "Öffentlicher Schlüssel exportiert.";
+    });
+  const exportSecret = (fpr: string) =>
+    run(async () => {
+      info = "";
+      try {
+        if (await api.exportKey(fpr, true, exportPw)) info = "Privater Schlüssel exportiert (mit Passphrase geschützt).";
+      } finally {
+        exportPw = exportPw2 = "";
+        exportSecretFor = null;
+      }
+    });
+
   // Veröffentlichen des eigenen öffentlichen Schlüssels, nach Bestätigung.
   let confirmPublish = $state<string | null>(null);
   let published = $state<Record<string, api.PublishStatus>>({});
@@ -259,6 +293,24 @@
     {:else}
       {#if view !== "kontakte"}
   <h3>Eigene Schlüssel</h3>
+  {#if accounts.length > 0}
+    <div class="generate" data-testid="erzeugen">
+      <label>Neues Schlüsselpaar für
+        <select bind:value={genAccount} data-testid="erzeugen-konto">
+          <option value="" disabled>Konto wählen</option>
+          {#each accounts as a (a.id)}<option value={a.id}>{a.name} – {a.email}</option>{/each}
+        </select>
+      </label>
+      {#if confirmGenerate}
+        <span class="hint">Ed25519/Cv25519, gültig 3 Jahre, Adresse des Kontos. Der private Schlüssel bleibt im Tresor.</span>
+        <button type="button" class="small" onclick={generate} disabled={busy} data-testid="erzeugen-ja">Erzeugen</button>
+        <button type="button" class="secondary small" onclick={() => (confirmGenerate = false)}>Abbrechen</button>
+      {:else}
+        <button type="button" class="secondary small" disabled={busy || !genAccount} onclick={() => (confirmGenerate = true)} data-testid="erzeugen-start">Erzeugen …</button>
+      {/if}
+    </div>
+  {/if}
+  {#if info}<p class="hint" role="status">{info}</p>{/if}
   {#if own.length === 0}
     <p class="hint">Kein eigener privater Schlüssel{filter ? " passt zum Filter" : ""}.</p>
   {/if}
@@ -279,8 +331,26 @@
               <button type="button" class="secondary small" onclick={() => (confirmPublish = k.fingerprint)}>Veröffentlichen …</button>
             {/if}
           {/if}
+          <button type="button" class="secondary small" onclick={() => exportPublic(k.fingerprint)} disabled={busy} data-testid="export-oeffentlich">Öffentlich exportieren …</button>
+          <button type="button" class="secondary small" onclick={() => { exportSecretFor = k.fingerprint; exportPw = exportPw2 = ""; }} disabled={busy} data-testid="export-privat">Privat exportieren …</button>
           {@render deleteControls(k)}
         </div>
+        {#if exportSecretFor === k.fingerprint}
+          <form class="export" onsubmit={(e) => { e.preventDefault(); if (exportOk) exportSecret(k.fingerprint); }} data-testid="export-form">
+            <p class="hint">Der private Schlüssel wird mit dieser Passphrase verschlüsselt. Bewahre Datei und Passphrase getrennt auf.</p>
+            <label>Passphrase (mindestens 12 Zeichen)
+              <input type="password" autocomplete="new-password" bind:value={exportPw} data-testid="export-pw" />
+            </label>
+            <label>Passphrase wiederholen
+              <input type="password" autocomplete="new-password" bind:value={exportPw2} data-testid="export-pw2" />
+            </label>
+            {#if exportPw2 && exportPw !== exportPw2}<span class="hint" role="alert">Die Passphrasen stimmen nicht überein.</span>{/if}
+            <div class="actions">
+              <button type="submit" class="small" disabled={busy || !exportOk} data-testid="export-privat-ja">Exportieren …</button>
+              <button type="button" class="secondary small" onclick={() => { exportSecretFor = null; exportPw = exportPw2 = ""; }}>Abbrechen</button>
+            </div>
+          </form>
+        {/if}
         {#if k.accountId && published[k.accountId]}
           <ul class="published">
             {#each Object.entries(published[k.accountId]!.addresses) as [addr, st] (addr)}
@@ -302,7 +372,10 @@
     {#each contacts as k (k.fingerprint)}
       <li data-testid="kontakt-schluessel">
         {@render card(k)}
-        <div class="actions">{@render deleteControls(k)}</div>
+        <div class="actions">
+          <button type="button" class="secondary small" onclick={() => exportPublic(k.fingerprint)} disabled={busy}>Exportieren …</button>
+          {@render deleteControls(k)}
+        </div>
       </li>
     {/each}
   </ul>
@@ -410,6 +483,22 @@
     border-top: 1px solid var(--line);
     padding: var(--sp-3) var(--sp-5);
     background: var(--bg-toolbar);
+  }
+  .generate {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    margin-bottom: var(--sp-2);
+  }
+  .export {
+    display: grid;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
+    max-width: 420px;
+  }
+  .export p {
+    margin: 0;
   }
   .import {
     display: flex;

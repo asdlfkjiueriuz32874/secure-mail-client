@@ -19,7 +19,7 @@ use openpgp::packet::{PKESK, SKESK};
 use openpgp::parse::Parse;
 use openpgp::parse::stream::{
     DecryptionHelper, DecryptorBuilder, DetachedVerifierBuilder, MessageLayer, MessageStructure,
-    VerificationError, VerificationHelper,
+    VerificationError, VerificationHelper, VerifierBuilder,
 };
 use openpgp::serialize::stream::{Armorer, Encryptor, LiteralWriter, Message, Recipient, Signer};
 use openpgp::types::{HashAlgorithm, SymmetricAlgorithm};
@@ -216,6 +216,39 @@ fn classify(e: &anyhow::Error) -> Error {
     } else {
         Error::Decryption
     }
+}
+
+/// Prüft eine Inline-Klartextsignatur (`-----BEGIN PGP SIGNED MESSAGE-----`,
+/// RFC 9580 Abschn. 7) und liefert den signierten Text. Ohne gültige
+/// Struktur: kein Text, Signatur „fehlerhaft“.
+pub fn verify_cleartext(
+    armored: &[u8],
+    publics: &[Cert],
+) -> (Option<Zeroizing<Vec<u8>>>, Vec<Signature>) {
+    let bad = || {
+        vec![Signature::Bad {
+            reason: "Die Signatur ist fehlerhaft.".into(),
+        }]
+    };
+    let p = policy();
+    let helper = Helper::new(&[], publics);
+    let mut v =
+        match VerifierBuilder::from_bytes(armored).and_then(|b| b.with_policy(&p, None, helper)) {
+            Ok(v) => v,
+            Err(_) => return (None, bad()),
+        };
+    let mut out = Zeroizing::new(Vec::new());
+    let ok = (&mut v)
+        .take(MAX_PLAINTEXT as u64 + 1)
+        .read_to_end(&mut out)
+        .is_ok()
+        && out.len() <= MAX_PLAINTEXT
+        && v.message_processed();
+    let sigs = v.into_helper().signatures;
+    if !ok {
+        return (None, bad());
+    }
+    (Some(out), if sigs.is_empty() { bad() } else { sigs })
 }
 
 /// Prüft eine abgetrennte Signatur über `data`.

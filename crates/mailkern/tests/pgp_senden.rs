@@ -640,6 +640,7 @@ fn antwortvorlage_aus_entschluesseltem_inhalt() {
             },
             Some(oeffentlich(&e.alice)),
         )],
+        autocrypt: false,
     };
     let raw = send::compose(
         &bob_konto,
