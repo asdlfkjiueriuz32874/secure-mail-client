@@ -523,6 +523,7 @@ pub fn run() {
             keys::set_key_drop,
             mail::delete_messages,
             mail::search_messages,
+            mail::server_search,
             dav::dav_list_accounts,
             dav::dav_add_account,
             dav::dav_delete_account,
