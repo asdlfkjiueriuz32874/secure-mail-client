@@ -125,6 +125,10 @@ export interface ComposeDraft {
   sign: boolean | null;
   /** Fortgesetzter Entwurf im HTML-Format (`null`: Nur Text oder neu). */
   html: string | null;
+  /** Weitergeleitete lokale Nachricht. */
+  forwardOf: number | null;
+  /** Anhänge der weitergeleiteten Nachricht (nur zur Anzeige; die Daten holt der Kern). */
+  forwardAttachments: { name: string; size: number }[];
 }
 
 export const emptyDraft = (): ComposeDraft => ({
@@ -139,6 +143,8 @@ export const emptyDraft = (): ComposeDraft => ({
   encrypt: null,
   sign: null,
   html: null,
+  forwardOf: null,
+  forwardAttachments: [],
 });
 
 /** Gespeicherten Entwurf im Schreibfenster fortsetzen. */
@@ -154,6 +160,7 @@ export function fromStoredDraft(d: {
   replyTo: number | null;
   protected: boolean;
   html?: string | null;
+  forwardOf?: number | null;
 }): ComposeDraft {
   return {
     to: d.to,
@@ -167,6 +174,24 @@ export function fromStoredDraft(d: {
     encrypt: d.encrypt,
     sign: d.sign,
     html: d.html ?? null,
+    forwardOf: d.forwardOf ?? null,
+    forwardAttachments: [],
+  };
+}
+
+/** Vorbelegung zum Weiterleiten: Betreff „WG: …“, Kopfangaben und Text als
+ *  Zitat. Weiterleitungen verschlüsselter Nachrichten gehen nur verschlüsselt. */
+export function forwardDraft(
+  info: { subject: string; quote: string; encrypted: boolean; attachments: { name: string; size: number }[] },
+  messageId: number,
+): ComposeDraft {
+  return {
+    ...emptyDraft(),
+    subject: info.subject,
+    body: `\n\nWeitergeleitete Nachricht:\n${info.quote}`,
+    encrypted: info.encrypted,
+    forwardOf: messageId,
+    forwardAttachments: info.attachments.map((a) => ({ name: a.name, size: a.size })),
   };
 }
 

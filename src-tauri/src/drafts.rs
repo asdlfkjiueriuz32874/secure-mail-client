@@ -57,6 +57,20 @@ impl From<DraftFields> for DraftData {
     }
 }
 
+/// Bezug einer Weiterleitung aus einer lokalen Nachricht des Kontos.
+pub(crate) fn forward_meta(
+    db: &VaultDb,
+    account_id: &str,
+    message_id: i64,
+) -> CmdResult<ReplyMeta> {
+    let raw = db
+        .run(|c| store::message_raw(c, account_id, message_id))
+        .map_err(kern)?
+        .ok_or_else(|| kern(mailkern::Error::NotFound))?;
+    let raw = Zeroizing::new(raw);
+    Ok(drafts::forward_meta(message_id, &raw))
+}
+
 /// Antwortbezug aus einer lokalen Nachricht des Kontos.
 pub(crate) fn reply_meta(db: &VaultDb, account_id: &str, message_id: i64) -> CmdResult<ReplyMeta> {
     let raw = db
@@ -96,6 +110,7 @@ pub fn save_draft(
     account_id: String,
     id: Option<i64>,
     reply_to: Option<i64>,
+    forward_of: Option<i64>,
     draft: DraftFields,
 ) -> CmdResult<i64> {
     let db = db(&state)?;
@@ -108,9 +123,10 @@ pub fn save_draft(
             Ok(id)
         }
         None => {
-            let meta = match reply_to {
-                Some(mid) => reply_meta(&db, &acc.id, mid)?,
-                None => ReplyMeta::default(),
+            let meta = match (reply_to, forward_of) {
+                (Some(mid), _) => reply_meta(&db, &acc.id, mid)?,
+                (None, Some(mid)) => forward_meta(&db, &acc.id, mid)?,
+                (None, None) => ReplyMeta::default(),
             };
             db.run(|c| drafts::insert(c, &acc.id, &data, &meta))
                 .map_err(kern)

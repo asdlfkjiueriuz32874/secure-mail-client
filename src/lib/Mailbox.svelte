@@ -26,7 +26,7 @@
   import Drafts from "./Drafts.svelte";
   import Icon from "./Icon.svelte";
   import type { Mode } from "./ModeSwitch.svelte";
-  import { emptyDraft, fromStoredDraft, replyDraft, type ComposeDraft } from "./format";
+  import { emptyDraft, forwardDraft, fromStoredDraft, replyDraft, type ComposeDraft } from "./format";
 
   let {
     onsettings = () => {},
@@ -218,6 +218,19 @@
       const info = await api.replyInfo(accountId, messageId);
       const intro = `${info.from || "Absender"} schrieb:`;
       showPane({ kind: "compose", accountId, draft: replyDraft(info, messageId, own, all, intro) });
+    });
+  }
+
+  // Weiterleiten: Vorlage aus dem (ggf. entschlüsselten) Inhalt; Anhänge
+  // holt der Kern beim Senden aus der Originalnachricht.
+  async function forward() {
+    const at = openAt ?? selected;
+    if (!at || openId === null) return;
+    const accountId = at.accountId;
+    const messageId = openId;
+    await guard(async () => {
+      const info = await api.forwardInfo(accountId, messageId);
+      showPane({ kind: "compose", accountId, draft: forwardDraft(info, messageId) });
     });
   }
 
@@ -458,7 +471,7 @@
         <button type="button" class="iconbtn" aria-label="Allen antworten" title="Allen antworten" disabled={!reading || reading.state !== "ok" || pane.kind !== "read"} onclick={() => reply(true)}>
           <Icon name="replyAll" />
         </button>
-        <button type="button" class="iconbtn" aria-label="Weiterleiten (folgt)" title="Weiterleiten – folgt in einer späteren Etappe" aria-disabled="true">
+        <button type="button" class="iconbtn" aria-label="Weiterleiten" title="Weiterleiten" disabled={!reading || reading.state !== "ok" || pane.kind !== "read"} onclick={forward}>
           <Icon name="forward" />
         </button>
         <span class="sep" role="separator"></span>

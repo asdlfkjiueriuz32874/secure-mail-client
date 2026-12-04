@@ -296,6 +296,80 @@ pub fn reply_info(raw: &[u8], secrets: &[Cert], publics: &[Cert]) -> Result<mime
     Ok(info)
 }
 
+/// Vorlage zum Weiterleiten. Wie bei Antworten stammen Betreff, Kopfangaben
+/// und Text aus dem geöffneten (ggf. entschlüsselten) Inhalt. Das Zitat
+/// beginnt mit Absender, Datum, Empfängern und Betreff der Originalnachricht.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForwardInfo {
+    pub subject: String,
+    /// Zitierter Text mit „> “ (Kopfangaben und Inhalt).
+    pub quote: String,
+    pub from: String,
+    /// Originalnachricht war verschlüsselt: Weiterleitung nur verschlüsselt.
+    pub encrypted: bool,
+    /// Anhänge der Originalnachricht (werden beim Senden vom Kern beigefügt).
+    pub attachments: Vec<mime::AttachmentInfo>,
+}
+
+pub fn forward_info(raw: &[u8], secrets: &[Cert], publics: &[Cert]) -> Result<ForwardInfo> {
+    let opened = open(raw, secrets, publics)?;
+    if opened.crypto.decrypt_error.is_some() {
+        return Err(Error::Decryption);
+    }
+    let v = &opened.view;
+    let mut head = format!("Von: {}\n", v.from);
+    if let Some(d) = v.date {
+        let when = jiff::Timestamp::from_second(d)
+            .map(|t| {
+                crate::dav::ical::system_zone()
+                    .to_datetime(t)
+                    .strftime("%d.%m.%Y %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default();
+        head.push_str(&format!("Datum: {when}\n"));
+    }
+    if !v.to.is_empty() {
+        head.push_str(&format!("An: {}\n", v.to));
+    }
+    if !v.cc.is_empty() {
+        head.push_str(&format!("Cc: {}\n", v.cc));
+    }
+    head.push_str(&format!("Betreff: {}\n\n", v.subject));
+    let attachments = mime::real_attachments(&opened.content)?
+        .iter()
+        .enumerate()
+        .map(|(index, a)| mime::AttachmentInfo {
+            index,
+            name: a.name.clone(),
+            mime: a.mime.clone(),
+            size: a.data.len(),
+        })
+        .collect();
+    Ok(ForwardInfo {
+        subject: mime::forward_subject(&v.subject),
+        quote: mime::quote(&format!("{head}{}", v.text)),
+        from: v.from.clone(),
+        encrypted: opened.crypto.encrypted || is_encrypted(raw),
+        attachments,
+    })
+}
+
+/// Anhänge der Originalnachricht für eine Weiterleitung (Klartext nur im
+/// Arbeitsspeicher). Nicht entschlüsselbar: Fehler, nichts wird gesendet.
+pub fn forward_attachments(
+    raw: &[u8],
+    secrets: &[Cert],
+    publics: &[Cert],
+) -> Result<Vec<mime::Attachment>> {
+    let opened = open(raw, secrets, publics)?;
+    if opened.crypto.decrypt_error.is_some() {
+        return Err(Error::Decryption);
+    }
+    mime::real_attachments(&opened.content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

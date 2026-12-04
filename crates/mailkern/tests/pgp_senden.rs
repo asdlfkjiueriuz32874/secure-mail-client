@@ -807,3 +807,217 @@ fn html_antwort_auf_verschluesselte_nachricht_nur_verschluesselt() {
     let r = e.senden(d, Protection::default(), true);
     assert!(matches!(r, Err(Error::ProtectedReply)));
 }
+
+// ------------------------------------------- Auto-Verschlüsselung (Etappe 12)
+
+#[test]
+fn schluesselwahl_alle_einige_abgelaufen() {
+    let e = env();
+    let jetzt = keystore::now();
+    let pruefen = |adr: &[&str]| {
+        let v: Vec<String> = adr.iter().map(|s| s.to_string()).collect();
+        e.db.run(|c| send::check_keys(c, &e.konto.id, &v, jetzt))
+            .unwrap()
+    };
+    // Alle mit Schlüssel: alle ohne Problem.
+    let k = pruefen(&["bob@example.org", "Carol <carol@example.org>"]);
+    assert!(k.can_encrypt && k.recipients.iter().all(|r| r.problem.is_none()));
+    // Einer ohne Schlüssel: genau dieser wird genannt.
+    let k = pruefen(&["bob@example.org", "neu@example.org"]);
+    let fehlt: Vec<_> = k
+        .recipients
+        .iter()
+        .filter(|r| r.problem.is_some())
+        .map(|r| r.email.as_str())
+        .collect();
+    assert_eq!(fehlt, ["neu@example.org"]);
+    // Kern verschlüsselt dann nicht still: Versand mit Verschlüsselung scheitert.
+    let r = e.senden(
+        entwurf(&["bob@example.org", "neu@example.org"], &[], &[]),
+        VOLL,
+        false,
+    );
+    assert!(matches!(r, Err(Error::RecipientKeys(ref m)) if m == "neu@example.org"));
+    // Abgelaufener Schlüssel ist gekennzeichnet.
+    let alt = CertBuilder::general_purpose(Some("Eve <eve@example.org>"))
+        .set_creation_time(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs((jetzt - 10 * 86400) as u64),
+        )
+        .set_validity_period(std::time::Duration::from_secs(86400))
+        .generate()
+        .unwrap()
+        .0;
+    import(&e.db, &oeffentlich(&alt).armored().to_vec().unwrap(), None);
+    let k = pruefen(&["eve@example.org"]);
+    assert_eq!(k.recipients[0].problem, Some(KeyProblem::Expired));
+}
+
+#[test]
+fn mehrere_schluessel_je_adresse_neuester_gueltiger() {
+    let e = env();
+    let jetzt = keystore::now();
+    // Älterer, gültiger zweiter Schlüssel derselben Adresse.
+    let zweiter = CertBuilder::general_purpose(Some("Bob <bob@example.org>"))
+        .set_creation_time(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs((jetzt - 3600) as u64),
+        )
+        .generate()
+        .unwrap()
+        .0;
+    // Älterer, abgelaufener Schlüssel derselben Adresse stört nicht.
+    let abgelaufen = CertBuilder::general_purpose(Some("Bob <bob@example.org>"))
+        .set_creation_time(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs((jetzt - 20 * 86400) as u64),
+        )
+        .set_validity_period(std::time::Duration::from_secs(86400))
+        .generate()
+        .unwrap()
+        .0;
+    for c in [&zweiter, &abgelaufen] {
+        import(&e.db, &oeffentlich(c).armored().to_vec().unwrap(), None);
+    }
+    let k =
+        e.db.run(|c| send::check_keys(c, &e.konto.id, &["bob@example.org".into()], jetzt))
+            .unwrap();
+    assert!(
+        e.bob.primary_key().key().creation_time() > zweiter.primary_key().key().creation_time()
+    );
+    assert_eq!(
+        k.recipients[0].fingerprint.as_deref(),
+        Some(e.bob.fingerprint().to_hex().as_str()),
+        "der neueste gültige Schlüssel"
+    );
+}
+
+#[test]
+fn einstellung_automatisch_verschluesseln() {
+    let e = env();
+    assert!(e.db.run(|c| send::auto_encrypt(c)).unwrap(), "Standard: an");
+    e.db.run(|c| send::set_auto_encrypt(c, false)).unwrap();
+    assert!(!e.db.run(|c| send::auto_encrypt(c)).unwrap());
+    // Auch ausgeschaltet: Antwort auf verschlüsselte Nachricht nie unverschlüsselt.
+    let r = e.senden(
+        entwurf(&["bob@example.org"], &[], &[]),
+        Protection::default(),
+        true,
+    );
+    assert!(matches!(r, Err(Error::ProtectedReply)));
+    e.db.run(|c| send::set_auto_encrypt(c, true)).unwrap();
+    assert!(e.db.run(|c| send::auto_encrypt(c)).unwrap());
+}
+
+/// Verschlüsselte Nachricht von Bob an Alice mit Anhang (für Weiterleitung).
+fn von_bob_mit_anhang(e: &Env) -> Vec<u8> {
+    let bob = konto_anlegen(&e.db, "Bob", "bob@example.org");
+    import(
+        &e.db,
+        &e.bob.as_tsk().armored().to_vec().unwrap(),
+        Some(&bob.id),
+    );
+    let mut d = entwurf(&["alice@example.org"], &[], &[]);
+    d.attachments = vec![mailkern::mime::Attachment {
+        name: "plan.txt".into(),
+        mime: "text/plain".into(),
+        data: zeroize::Zeroizing::new(format!("Anhang {KANARIE}").into_bytes()),
+    }];
+    let keys =
+        e.db.run(|c| send::keyset(c, &bob.id, &["alice@example.org".into()], keystore::now()))
+            .unwrap();
+    send::compose(&bob, d, VOLL, false, &keys)
+        .unwrap()
+        .remove(0)
+        .raw
+}
+
+#[test]
+fn weiterleitung_verschluesselter_nachricht() {
+    let e = env();
+    let raw = von_bob_mit_anhang(&e);
+    assert!(!enthaelt(&raw, KANARIE));
+    let secrets = e.db.run(|c| keystore::secret_keys(c, &e.konto.id)).unwrap();
+    let info = pgpmime::forward_info(&raw, &secrets, &e.publics()).unwrap();
+    assert!(info.encrypted, "Weiterleitung nur verschlüsselt");
+    assert_eq!(info.subject, format!("WG: {BETREFF}"));
+    assert!(info.quote.contains(&format!("> {KANARIE}")));
+    assert!(info.quote.starts_with("> Von: "));
+    assert_eq!(info.attachments.len(), 1);
+    assert_eq!(info.attachments[0].name, "plan.txt");
+    assert!(mailkern::drafts::forward_meta(5, &raw).protected);
+
+    // Anhänge holt der Kern aus dem Klartext; Weiterleitung an Carol
+    // verschlüsselt, Anhang dort lesbar, außen nicht.
+    let anh = pgpmime::forward_attachments(&raw, &secrets, &e.publics()).unwrap();
+    let mut d = entwurf(&["carol@example.org"], &[], &[]);
+    d.attachments = anh;
+    let out = e.senden(d.clone(), VOLL, true).unwrap();
+    assert!(!enthaelt(&out[0].raw, KANARIE));
+    let m = e.oeffnen(&out[0].raw, &e.carol);
+    let a = mailkern::mime::attachment(&m.content, 0).unwrap();
+    assert_eq!(a.name, "plan.txt");
+    assert_eq!(&a.data[..], format!("Anhang {KANARIE}").as_bytes());
+    // Ohne Verschlüsselung gesperrt (geschütztes Zitat).
+    assert!(matches!(
+        e.senden(d, Protection::default(), true),
+        Err(Error::ProtectedReply)
+    ));
+    // Fremder Schlüssel kann nicht entschlüsseln: keine Vorlage.
+    assert!(pgpmime::forward_info(&raw, std::slice::from_ref(&e.dave), &e.publics()).is_err());
+}
+
+#[test]
+fn entschluesselte_kopie_mit_echten_schluesseln() {
+    use mailkern::decrypted;
+    use mailkern::store::{self, NewMessage, RemoteFolder, SpecialUse};
+    let e = env();
+    let raw = von_bob_mit_anhang(&e);
+    let a = e.konto.id.clone();
+    e.db.run(|c| {
+        store::sync_folders(
+            c,
+            &a,
+            &[RemoteFolder {
+                name: "INBOX".into(),
+                delimiter: Some("/".into()),
+                special_use: Some(SpecialUse::Inbox),
+                selectable: true,
+            }],
+        )
+    })
+    .unwrap();
+    let f = e.db.run(|c| store::local_folders(c, &a)).unwrap()[0].id;
+    e.db.run(|c| store::set_uidvalidity(c, &a, f, 1)).unwrap();
+    e.db.run(|c| {
+        store::insert_messages(
+            c,
+            &a,
+            f,
+            1,
+            vec![NewMessage {
+                uid: 1,
+                flags: String::new(),
+                size: raw.len() as u32,
+                internal_date: None,
+                raw: Some(raw.clone()),
+                header: None,
+            }],
+        )
+    })
+    .unwrap();
+    let suche = |q: &str| {
+        e.db.run(|c| mailkern::search::search(c, q, &Default::default()))
+            .unwrap()
+            .len()
+    };
+    assert_eq!(suche(KANARIE), 0);
+    e.db.run(|c| decrypted::set_enabled(c, true)).unwrap();
+    let mut cache = Default::default();
+    let n =
+        e.db.run(|c| decrypted::process(c, 10, decrypted::open_with_keys(&mut cache)))
+            .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(suche(KANARIE), 1, "Text der entschlüsselten Kopie");
+    assert_eq!(suche("Vertraulicher"), 1, "geschützter Betreff");
+    // Rohnachricht bleibt verschlüsselt gespeichert.
+    let gespeichert = e.db.run(|c| store::message_raw(c, &a, 1)).unwrap();
+    assert!(gespeichert.is_none_or(|r| !enthaelt(&r, KANARIE)));
+}

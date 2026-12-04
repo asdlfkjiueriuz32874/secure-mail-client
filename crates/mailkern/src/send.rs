@@ -18,7 +18,7 @@
 
 use lettre::address::Envelope;
 use lettre::message::header::{ContentTransferEncoding, ContentType};
-use lettre::message::{Mailbox, MessageBuilder, MultiPart, SinglePart};
+use lettre::message::{Attachment, Mailbox, MessageBuilder, MultiPart, SinglePart};
 use lettre::{Address, AsyncTransport};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -37,6 +37,8 @@ use crate::tls::Trust;
 pub const MAX_RECIPIENTS: usize = 100;
 pub const MAX_SUBJECT_CHARS: usize = 500;
 pub const MAX_BODY: usize = 5 * 1024 * 1024;
+/// Höchstgröße aller Anhänge zusammen (Weiterleitung).
+pub const MAX_ATTACHMENTS: usize = 20 * 1024 * 1024;
 
 /// Entwurf aus der Oberfläche (fremde Eingabe an der Vertrauensgrenze).
 #[derive(Clone, Debug, Default)]
@@ -53,6 +55,9 @@ pub struct Draft {
     /// HTML aus dem Editor (fremde Eingabe). Wird im Kern bereinigt; die
     /// Textfassung entsteht dann aus dem bereinigten HTML und ersetzt `body`.
     pub html: Option<String>,
+    /// Anhänge (beim Weiterleiten vom Kern aus der Originalnachricht geholt,
+    /// nie aus der Oberfläche).
+    pub attachments: Vec<crate::mime::Attachment>,
 }
 
 /// Kalenderteil einer Nachricht (`text/calendar`), z. B. Zu- oder Absage.
@@ -117,6 +122,7 @@ struct Parsed {
     calendar: Option<CalendarPart>,
     /// Bereinigtes HTML-Dokument für den `text/html`-Teil.
     html: Option<String>,
+    attachments: Vec<crate::mime::Attachment>,
 }
 
 fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
@@ -138,6 +144,16 @@ fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
     }
     if d.body.len() > MAX_BODY || d.calendar.as_ref().is_some_and(|c| c.data.len() > MAX_BODY) {
         return Err(Error::InvalidInput("Text ist zu lang"));
+    }
+    if d.attachments.iter().map(|a| a.data.len()).sum::<usize>() > MAX_ATTACHMENTS
+        || d.attachments.len() > crate::mime::MAX_PARTS
+    {
+        return Err(Error::InvalidInput(
+            "Anhänge sind zu groß (höchstens 20 MB)",
+        ));
+    }
+    if !d.attachments.is_empty() && d.calendar.is_some() {
+        return Err(Error::InvalidInput("Nachricht kann nicht erstellt werden"));
     }
     // HTML: verbindlich bereinigen; Textfassung aus dem bereinigten Inhalt.
     let (body, html) = match &d.html {
@@ -175,6 +191,7 @@ fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
         body,
         calendar: d.calendar.clone(),
         html,
+        attachments: d.attachments.clone(),
     })
 }
 
@@ -214,52 +231,70 @@ fn plain(p: &Parsed) -> Result<Vec<u8>> {
     let envelope = Envelope::new(Some(p.from.email.clone()), env_to)
         .map_err(|_| Error::InvalidInput("Empfängeradresse ist ungültig"))?;
     let b = b.envelope(envelope);
-    let built = match (&p.calendar, &p.html) {
-        // HTML-Nachricht: Textfassung und HTML als Alternativen. Beide Teile
-        // quoted-printable, damit Signatur und Verschlüsselung (PGP/MIME)
-        // unverändert darüber laufen.
-        (None, Some(html)) => b.multipart(
-            MultiPart::alternative()
-                .singlepart(
-                    SinglePart::builder()
-                        .header(ContentType::TEXT_PLAIN)
-                        .header(ContentTransferEncoding::QuotedPrintable)
-                        .body(p.body.clone()),
-                )
-                .singlepart(
-                    SinglePart::builder()
-                        .header(ContentType::TEXT_HTML)
-                        .header(ContentTransferEncoding::QuotedPrintable)
-                        .body(html.clone()),
-                ),
-        ),
-        (None, None) => b
+    let text_part = || {
+        SinglePart::builder()
             .header(ContentType::TEXT_PLAIN)
             .header(ContentTransferEncoding::QuotedPrintable)
-            .body(p.body.clone()),
+            .body(p.body.clone())
+    };
+    let built = match (&p.calendar, &p.html, p.attachments.is_empty()) {
         // Einladungsantwort: Text und Kalenderteil als Alternativen
         // (RFC 6047, wie gängige Kalenderprogramme sie erwarten).
-        (Some(cal), _) => {
+        (Some(cal), _, _) => {
             let ct = ContentType::parse(&format!(
                 "text/calendar; charset=utf-8; method={}",
                 cal.method
             ))
             .map_err(|_| Error::InvalidInput("Nachricht kann nicht erstellt werden"))?;
             b.multipart(
-                MultiPart::alternative()
-                    .singlepart(
-                        SinglePart::builder()
-                            .header(ContentType::TEXT_PLAIN)
-                            .header(ContentTransferEncoding::QuotedPrintable)
-                            .body(p.body.clone()),
-                    )
-                    .singlepart(
-                        SinglePart::builder()
-                            .header(ct)
-                            .header(ContentTransferEncoding::QuotedPrintable)
-                            .body(cal.data.clone()),
-                    ),
+                MultiPart::alternative().singlepart(text_part()).singlepart(
+                    SinglePart::builder()
+                        .header(ct)
+                        .header(ContentTransferEncoding::QuotedPrintable)
+                        .body(cal.data.clone()),
+                ),
             )
+        }
+        // Nur Text ohne Anhänge: wie bisher ein einzelner Teil.
+        (None, None, true) => b
+            .header(ContentType::TEXT_PLAIN)
+            .header(ContentTransferEncoding::QuotedPrintable)
+            .body(p.body.clone()),
+        // HTML-Nachricht: Textfassung und HTML als Alternativen; mit
+        // Anhängen darum `multipart/mixed`. Alle Teile 7 bit
+        // (quoted-printable bzw. Base64), damit Signatur und Verschlüsselung
+        // (PGP/MIME) unverändert darüber laufen.
+        (None, html, _) => {
+            let main = match html {
+                Some(h) => MultiPart::alternative().singlepart(text_part()).singlepart(
+                    SinglePart::builder()
+                        .header(ContentType::TEXT_HTML)
+                        .header(ContentTransferEncoding::QuotedPrintable)
+                        .body(h.clone()),
+                ),
+                None => MultiPart::mixed().singlepart(text_part()),
+            };
+            if p.attachments.is_empty() {
+                b.multipart(main)
+            } else {
+                let mut mixed = if html.is_some() {
+                    MultiPart::mixed().multipart(main)
+                } else {
+                    main
+                };
+                for a in &p.attachments {
+                    let ct = ContentType::parse(&a.mime).unwrap_or_else(|_| {
+                        ContentType::parse("application/octet-stream").expect("gültig")
+                    });
+                    let name = if a.name.is_empty() {
+                        "Anhang".to_owned()
+                    } else {
+                        a.name.clone()
+                    };
+                    mixed = mixed.singlepart(Attachment::new(name).body(a.data.to_vec(), ct));
+                }
+                b.multipart(mixed)
+            }
         }
     };
     let msg = built.map_err(|_| Error::InvalidInput("Nachricht kann nicht erstellt werden"))?;
@@ -420,6 +455,34 @@ pub fn compose(
         out.push(one(raw, vec![addr(m)], visible.is_empty() && i == 0));
     }
     Ok(out)
+}
+
+// ------------------------------------------------ Automatisch verschlüsseln
+
+const AUTO_ENCRYPT: &str = "auto_encrypt";
+
+/// Einstellung „Automatisch verschlüsseln, wenn Schlüssel vorhanden“
+/// (Standard: an). Aus: Das Schreibfenster schlägt Verschlüsseln nicht von
+/// selbst vor; Antworten und Weiterleitungen verschlüsselter Nachrichten
+/// bleiben trotzdem nur verschlüsselt sendbar.
+pub fn auto_encrypt(conn: &Connection) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [AUTO_ENCRYPT],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .is_none_or(|v| v != "0"))
+}
+
+pub fn set_auto_encrypt(conn: &Connection, on: bool) -> Result<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![AUTO_ENCRYPT, if on { "1" } else { "0" }],
+    )?;
+    Ok(())
 }
 
 // --------------------------------------------------------------- Postausgang

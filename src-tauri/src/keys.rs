@@ -59,7 +59,16 @@ fn run_import(
     passphrase: Option<&str>,
     account: Option<String>,
 ) -> CmdResult<ImportOutcome> {
-    match db(state)?.run(|c| keystore::import(c, &data, passphrase, account.as_deref())) {
+    // Nach dem Import: bisher nicht entschlüsselbare Nachrichten erneut für
+    // die Suche versuchen (nur wirksam, wenn die Suche eingeschaltet ist).
+    let r = db(state)?.run(|c| {
+        let r = keystore::import(c, &data, passphrase, account.as_deref());
+        if r.is_ok() {
+            mailkern::decrypted::retry_failed(c)?;
+        }
+        r
+    });
+    match r {
         Ok(results) => Ok(ImportOutcome {
             needs_passphrase: false,
             cancelled: false,
@@ -160,7 +169,14 @@ pub async fn import_keys_pending(
         .ok_or_else(|| "Kein Import wartet auf eine Passphrase.".to_owned())?;
     let st = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        match db(&st)?.run(|c| keystore::import(c, &data, Some(&pw), account.as_deref())) {
+        let r = db(&st)?.run(|c| {
+            let r = keystore::import(c, &data, Some(&pw), account.as_deref());
+            if r.is_ok() {
+                mailkern::decrypted::retry_failed(c)?;
+            }
+            r
+        });
+        match r {
             Ok(results) => Ok(ImportOutcome {
                 needs_passphrase: false,
                 cancelled: false,

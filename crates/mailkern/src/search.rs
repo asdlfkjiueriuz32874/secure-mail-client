@@ -1,9 +1,12 @@
 //! Lokale Volltextsuche (SQLite FTS5) im Tresor.
 //!
 //! - Der Index liegt in der SQLCipher-Datenbank, nie außerhalb.
-//! - Verschlüsselte Nachrichten: Betreff und Text werden nie indiziert
-//!   (Entscheidung des Inhabers), nur Absender und Empfänger, die ohnehin
-//!   unverschlüsselt im Kopf stehen.
+//! - Verschlüsselte Nachrichten: Betreff und Text werden standardmäßig nicht
+//!   indiziert, nur Absender und Empfänger, die ohnehin unverschlüsselt im
+//!   Kopf stehen. Nur wenn der Nutzer „Verschlüsselte Nachrichten
+//!   durchsuchbar machen“ einschaltet, kommen sie aus der entschlüsselten
+//!   Kopie in den Index (siehe `decrypted`). Fundstellen verschlüsselter
+//!   Nachrichten werden nie als Ausschnitt gezeigt.
 //! - Suchbegriffe sind fremde Eingabe für die FTS5-Abfragesprache: Jedes
 //!   Wort wird als Zeichenkette in Anführungszeichen übergeben; Operatoren,
 //!   Spaltenfilter und Klammern aus der Eingabe wirken nicht.
