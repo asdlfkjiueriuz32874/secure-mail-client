@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileBadge, fingerprint, folderLabel, initials, listSubject, fullDate, listDate, outboxLabel, replyDraft, senderName, size, splitRecipients } from "./format";
+import { fileBadge, fingerprint, folderLabel, initials, listSubject, fullDate, listDate, outboxLabel, replyDraft, senderName, size, snippetParts, splitRecipients } from "./format";
 
 describe("format", () => {
   it("Größen", () => {
@@ -105,5 +105,17 @@ describe("Design-Hilfen", () => {
     expect(fileBadge("Nachricht.html", "text/html")).toBe("HTML");
     expect(fileBadge("foto.jpg", "image/jpeg")).toBe("BILD");
     expect(fileBadge("x", "application/octet-stream")).toBe("DATEI");
+  });
+});
+
+describe("snippetParts", () => {
+  it("trennt Fundstellen", () => {
+    expect(snippetParts("a \u0002b\u0003 c")).toEqual([
+      { text: "a ", hit: false },
+      { text: "b", hit: true },
+      { text: " c", hit: false },
+    ]);
+    expect(snippetParts("")).toEqual([]);
+    expect(snippetParts("ohne")).toEqual([{ text: "ohne", hit: false }]);
   });
 });

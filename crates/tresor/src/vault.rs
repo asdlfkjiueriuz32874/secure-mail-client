@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -398,6 +398,18 @@ const MIGRATIONS: &[&str] = &[
     // Nachrichten haben nie eine Vorschau.
     "ALTER TABLE messages ADD COLUMN preview TEXT;
      ALTER TABLE messages ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0 CHECK (encrypted IN (0, 1));",
+    // 8: Lokale Volltextsuche (FTS5) im Tresor. Inhalte verschlüsselter
+    // Nachrichten werden nie indiziert (nur Absender und Empfänger).
+    // `indexed`: 0 = noch nicht im Index (wird nachgeholt).
+    "CREATE VIRTUAL TABLE messages_fts USING fts5(
+         subject, sender, recipients, body,
+         tokenize = 'unicode61 remove_diacritics 2'
+     );
+     ALTER TABLE messages ADD COLUMN indexed INTEGER NOT NULL DEFAULT 0 CHECK (indexed IN (0, 1));
+     CREATE INDEX messages_unindexed ON messages(indexed) WHERE indexed = 0;
+     CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
+         DELETE FROM messages_fts WHERE rowid = old.id;
+     END;",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

@@ -40,6 +40,7 @@
     "allow-publish-key",
     "allow-set-key-drop",
     "allow-delete-messages",
+    "allow-search-messages",
     "allow-list-drafts",
     "allow-open-draft",
     "allow-save-draft",
