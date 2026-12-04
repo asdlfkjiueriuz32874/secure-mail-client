@@ -13,6 +13,7 @@
 
 pub mod client;
 pub mod ical;
+pub mod invite;
 pub mod store;
 pub mod xml;
 
@@ -161,6 +162,8 @@ pub enum Outcome {
     Merged,
     /// Server nicht erreichbar: in der Warteschlange.
     Queued,
+    /// Nur auf diesem Gerät gespeichert (lokale Sammlung, kein Server).
+    Saved,
 }
 
 /// Vorübergehende Fehler: Änderung bleibt in der Warteschlange.
@@ -369,6 +372,29 @@ pub async fn delete(client: &DavClient, db: &VaultDb, item: &Item) -> Result<Out
         return Ok(Outcome::Sent);
     }
     flush_item(client, db, item.id).await
+}
+
+/// Neuer Eintrag in einer Sammlung nur auf diesem Gerät.
+pub fn create_local(
+    db: &VaultDb,
+    coll: &Collection,
+    uid: &str,
+    data: &str,
+) -> Result<(i64, Outcome)> {
+    let id = db.run(|c| store::local_store_new(c, coll, uid, data))?;
+    Ok((id, Outcome::Saved))
+}
+
+/// Geänderte Fassung eines Eintrags nur auf diesem Gerät.
+pub fn update_local(db: &VaultDb, item: &Item, data: &str) -> Result<Outcome> {
+    db.run(|c| store::local_store_update(c, item, data))?;
+    Ok(Outcome::Saved)
+}
+
+/// Eintrag nur auf diesem Gerät löschen.
+pub fn delete_local(db: &VaultDb, item: &Item) -> Result<Outcome> {
+    db.run(|c| store::local_store_delete(c, item))?;
+    Ok(Outcome::Saved)
 }
 
 /// Löst einen Konflikt: eigene Fassung erneut senden (gegen den aktuellen

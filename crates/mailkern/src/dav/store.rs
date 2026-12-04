@@ -20,6 +20,8 @@ pub struct DavAccount {
     pub last_sync: Option<i64>,
     /// Abgleich-Takt in Minuten (1, 5, 10, 30 oder 60).
     pub sync_minutes: u32,
+    /// Nur auf diesem Gerät (kein Server, nie abgeglichen).
+    pub local: bool,
 }
 
 /// Erlaubte Abgleich-Takte in Minuten.
@@ -62,12 +64,13 @@ fn account_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DavAccount> {
         username: r.get(3)?,
         last_sync: r.get(4)?,
         sync_minutes: r.get(5)?,
+        local: r.get(6)?,
     })
 }
 
 pub fn get_account(conn: &Connection, id: &str) -> Result<DavAccount> {
     conn.query_row(
-        "SELECT id, name, url, username, last_sync, sync_minutes FROM dav_accounts WHERE id = ?1",
+        "SELECT id, name, url, username, last_sync, sync_minutes, local FROM dav_accounts WHERE id = ?1",
         [id],
         account_row,
     )
@@ -75,9 +78,11 @@ pub fn get_account(conn: &Connection, id: &str) -> Result<DavAccount> {
     .ok_or(Error::AccountNotFound)
 }
 
+/// DAV-Konten mit Server (ohne das Konto für Daten nur auf diesem Gerät).
 pub fn list_accounts(conn: &Connection) -> Result<Vec<DavAccount>> {
     let mut st = conn.prepare(
-        "SELECT id, name, url, username, last_sync, sync_minutes FROM dav_accounts ORDER BY created, name",
+        "SELECT id, name, url, username, last_sync, sync_minutes, local FROM dav_accounts
+         WHERE local = 0 ORDER BY created, name",
     )?;
     Ok(st
         .query_map([], account_row)?
@@ -161,14 +166,17 @@ pub struct CollectionView {
     pub color: Option<String>,
     pub enabled: bool,
     pub count: i64,
+    /// Nur auf diesem Gerät.
+    pub local: bool,
 }
 
 pub fn list_collections(conn: &Connection) -> Result<Vec<CollectionView>> {
     let mut st = conn.prepare(
         "SELECT c.id, c.account_id, c.kind, c.name, c.color, c.enabled,
-                (SELECT count(*) FROM dav_items i WHERE i.collection_id = c.id)
+                (SELECT count(*) FROM dav_items i WHERE i.collection_id = c.id), a.local
          FROM dav_collections c JOIN dav_accounts a ON a.id = c.account_id
-         ORDER BY a.created, c.kind, c.name",
+         WHERE a.active = 1
+         ORDER BY a.local DESC, a.created, c.kind, c.name",
     )?;
     Ok(st
         .query_map([], |r| {
@@ -183,6 +191,7 @@ pub fn list_collections(conn: &Connection) -> Result<Vec<CollectionView>> {
                 color: r.get(4)?,
                 enabled: r.get(5)?,
                 count: r.get(6)?,
+                local: r.get(7)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
@@ -207,6 +216,8 @@ pub struct Collection {
     pub kind: CollectionKind,
     pub href: String,
     pub ctag: Option<String>,
+    /// Nur auf diesem Gerät: Änderungen gehen nie an einen Server.
+    pub local: bool,
 }
 
 fn collection_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Collection> {
@@ -217,12 +228,14 @@ fn collection_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Collection> {
         kind: CollectionKind::parse(&kind).unwrap_or(CollectionKind::Calendar),
         href: r.get(3)?,
         ctag: r.get(4)?,
+        local: r.get(5)?,
     })
 }
 
 pub fn collection(conn: &Connection, id: i64) -> Result<Collection> {
     conn.query_row(
-        "SELECT id, account_id, kind, href, ctag FROM dav_collections WHERE id = ?1",
+        "SELECT c.id, c.account_id, c.kind, c.href, c.ctag, a.local
+         FROM dav_collections c JOIN dav_accounts a ON a.id = c.account_id WHERE c.id = ?1",
         [id],
         collection_row,
     )
@@ -232,7 +245,9 @@ pub fn collection(conn: &Connection, id: i64) -> Result<Collection> {
 
 pub fn collections_of(conn: &Connection, account_id: &str) -> Result<Vec<Collection>> {
     let mut st = conn.prepare(
-        "SELECT id, account_id, kind, href, ctag FROM dav_collections WHERE account_id = ?1",
+        "SELECT c.id, c.account_id, c.kind, c.href, c.ctag, a.local
+         FROM dav_collections c JOIN dav_accounts a ON a.id = c.account_id
+         WHERE c.account_id = ?1",
     )?;
     Ok(st
         .query_map([account_id], collection_row)?
@@ -661,7 +676,8 @@ pub fn events_between(
     let mut st = conn.prepare(
         "SELECT i.id, i.collection_id, i.raw, i.conflict_raw IS NOT NULL, i.pending IS NOT NULL
          FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
-         WHERE c.kind = 'calendar' AND c.enabled = 1 AND i.start_at IS NOT NULL
+              JOIN dav_accounts a ON a.id = c.account_id
+         WHERE c.kind = 'calendar' AND c.enabled = 1 AND a.active = 1 AND i.start_at IS NOT NULL
            AND (i.pending IS NULL OR i.pending <> 'delete')
            AND (i.recurring = 1 OR (i.start_at < ?2 + 86400 AND i.end_at > ?1 - 86400))",
     )?;
@@ -715,7 +731,8 @@ pub fn contacts(conn: &Connection) -> Result<Vec<ContactRow>> {
         "SELECT i.id, i.collection_id, i.title, i.subtitle, i.conflict_raw IS NOT NULL,
                 i.pending IS NOT NULL
          FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
-         WHERE c.kind = 'addressbook' AND c.enabled = 1
+              JOIN dav_accounts a ON a.id = c.account_id
+         WHERE c.kind = 'addressbook' AND c.enabled = 1 AND a.active = 1
            AND (i.pending IS NULL OR i.pending <> 'delete')
          ORDER BY i.title COLLATE NOCASE, i.id",
     )?;
@@ -763,7 +780,8 @@ pub fn reminders(
     let mut st = conn.prepare(
         "SELECT i.id, i.raw, c.name
          FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
-         WHERE c.kind = 'calendar' AND c.enabled = 1 AND i.start_at IS NOT NULL
+              JOIN dav_accounts a ON a.id = c.account_id
+         WHERE c.kind = 'calendar' AND c.enabled = 1 AND a.active = 1 AND i.start_at IS NOT NULL
            AND (i.pending IS NULL OR i.pending <> 'delete')
            AND (i.recurring = 1 OR (i.start_at < ?2 AND i.end_at > ?1 - 86400))",
     )?;
@@ -810,4 +828,243 @@ pub fn reminders(
     out.sort_by_key(|r| (r.at, r.item_id));
     out.dedup_by_key(|r| (r.at, r.item_id, r.start));
     Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Kalender und Adressbuch nur auf diesem Gerät
+
+/// Adressen der lokalen Sammlungen (keine Server-URL).
+pub const LOCAL_CALENDAR_HREF: &str = "local:calendar/";
+pub const LOCAL_ADDRESSBOOK_HREF: &str = "local:addressbook/";
+
+/// Ob Kalender und Adressbuch nur auf diesem Gerät eingeschaltet sind.
+pub fn local_active(conn: &Connection) -> Result<bool> {
+    Ok(conn
+        .query_row("SELECT active FROM dav_accounts WHERE local = 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Schaltet Kalender und Adressbuch nur auf diesem Gerät ein oder aus.
+/// Beim ersten Einschalten werden beide angelegt. Ausschalten blendet sie
+/// nur aus; Termine und Kontakte bleiben im Tresor.
+pub fn set_local(conn: &mut Connection, on: bool) -> Result<()> {
+    let tx = conn.transaction()?;
+    let id: Option<String> = tx
+        .query_row("SELECT id FROM dav_accounts WHERE local = 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    match id {
+        Some(id) => {
+            tx.execute(
+                "UPDATE dav_accounts SET active = ?2 WHERE id = ?1",
+                params![id, on],
+            )?;
+        }
+        None if on => {
+            let id = crate::account::new_id();
+            tx.execute(
+                "INSERT INTO dav_accounts (id, name, url, username, local, active)
+                 VALUES (?1, 'Auf diesem Gerät', 'local:', '', 1, 1)",
+                [&id],
+            )?;
+            tx.execute(
+                "INSERT INTO dav_collections (account_id, kind, href, name)
+                 VALUES (?1, 'calendar', ?2, 'Kalender (nur auf diesem Gerät)'),
+                        (?1, 'addressbook', ?3, 'Adressbuch (nur auf diesem Gerät)')",
+                params![id, LOCAL_CALENDAR_HREF, LOCAL_ADDRESSBOOK_HREF],
+            )?;
+        }
+        None => {}
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn require_local(coll: &Collection) -> Result<()> {
+    if coll.local {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput("Sammlung liegt auf einem Server"))
+    }
+}
+
+/// Neuer Eintrag in einer lokalen Sammlung (sofort gültig, nichts vorgemerkt).
+pub fn local_store_new(conn: &Connection, coll: &Collection, uid: &str, raw: &str) -> Result<i64> {
+    require_local(coll)?;
+    let ext = match coll.kind {
+        CollectionKind::Calendar => "ics",
+        CollectionKind::Addressbook => "vcf",
+    };
+    upsert_item(conn, coll, &format!("{}{uid}.{ext}", coll.href), None, raw)
+}
+
+/// Geänderte Fassung eines lokalen Eintrags.
+pub fn local_store_update(conn: &Connection, item: &Item, raw: &str) -> Result<()> {
+    require_local(&item.collection)?;
+    if raw.len() > ical::MAX_OBJECT {
+        return Err(Error::MessageTooLarge);
+    }
+    mark_synced(conn, item, raw, None)
+}
+
+/// Lokalen Eintrag löschen.
+pub fn local_store_delete(conn: &Connection, item: &Item) -> Result<()> {
+    require_local(&item.collection)?;
+    delete_item(conn, item.id)
+}
+
+// ---------------------------------------------------------------------------
+// Dubletten und Wiedererkennung
+
+/// Vorhandener Kontakt mit derselben E-Mail-Adresse.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactMatch {
+    pub id: i64,
+    pub collection_id: i64,
+    pub name: String,
+    /// Name des Adressbuchs.
+    pub collection: String,
+}
+
+/// E-Mail-Adresse für Vergleiche: getrimmt, klein geschrieben, ohne `mailto:`.
+pub fn normalize_email(s: &str) -> String {
+    let s = s.trim();
+    let s = s
+        .get(..7)
+        .filter(|p| p.eq_ignore_ascii_case("mailto:"))
+        .map_or(s, |_| &s[7..]);
+    s.trim().to_lowercase()
+}
+
+/// Kontakte (alle eingeblendeten Adressbücher), die diese E-Mail-Adresse
+/// enthalten. Vorgemerkt gelöschte zählen nicht.
+pub fn contacts_with_email(conn: &Connection, email: &str) -> Result<Vec<ContactMatch>> {
+    let email = normalize_email(email);
+    if email.is_empty() || email.len() > 254 || !email.contains('@') {
+        return Err(Error::InvalidInput("E-Mail-Adresse ist ungültig"));
+    }
+    // Vorauswahl über den Rohtext, dann genauer Vergleich je Adresse.
+    let mut st = conn.prepare(
+        "SELECT i.id, i.collection_id, i.raw, c.name
+         FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
+              JOIN dav_accounts a ON a.id = c.account_id
+         WHERE c.kind = 'addressbook' AND a.active = 1
+           AND (i.pending IS NULL OR i.pending <> 'delete')
+           AND instr(lower(i.raw), ?1) > 0
+         ORDER BY i.id",
+    )?;
+    let rows: Vec<(i64, i64, String, String)> = st
+        .query_map([&email], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, cid, raw, coll)| {
+            let c = ical::contact(&raw).ok()?;
+            let hit = c.emails.iter().any(|e| normalize_email(&e.value) == email);
+            hit.then_some(ContactMatch {
+                id,
+                collection_id: cid,
+                name: c.full_name,
+                collection: coll,
+            })
+        })
+        .collect())
+}
+
+/// Termin mit dieser UID, schon in einem Kalender.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventMatch {
+    pub id: i64,
+    pub collection_id: i64,
+    /// Name des Kalenders.
+    pub collection: String,
+}
+
+/// Termine mit der UID `uid` in eingeblendeten Kalendern.
+pub fn events_with_uid(conn: &Connection, uid: &str) -> Result<Vec<EventMatch>> {
+    if uid.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut st = conn.prepare(
+        "SELECT i.id, i.collection_id, i.raw, c.name
+         FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
+              JOIN dav_accounts a ON a.id = c.account_id
+         WHERE c.kind = 'calendar' AND a.active = 1
+           AND (i.pending IS NULL OR i.pending <> 'delete')
+           AND instr(i.raw, ?1) > 0
+         ORDER BY i.id",
+    )?;
+    let rows: Vec<(i64, i64, String, String)> = st
+        .query_map([uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, _, raw, _)| ical::event(raw).is_ok_and(|e| e.uid == uid))
+        .map(|(id, collection_id, _, collection)| EventMatch {
+            id,
+            collection_id,
+            collection,
+        })
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
+// Kalender für Einladungen (je Mailkonto)
+
+fn invite_key(account_id: &str) -> String {
+    format!("invite_calendar:{account_id}")
+}
+
+/// Kalender, in dem angenommene Einladungen an dieses Mailkonto landen.
+/// `None`, wenn keiner gewählt ist oder der gewählte nicht mehr besteht.
+pub fn invite_calendar(conn: &Connection, account_id: &str) -> Result<Option<i64>> {
+    let v: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [invite_key(account_id)],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(id) = v.and_then(|v| v.parse::<i64>().ok()) else {
+        return Ok(None);
+    };
+    let ok: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM dav_collections c JOIN dav_accounts a ON a.id = c.account_id
+             WHERE c.id = ?1 AND c.kind = 'calendar' AND a.active = 1",
+        [id],
+        |r| r.get(0),
+    )?;
+    Ok(ok.then_some(id))
+}
+
+/// Wählt den Kalender für Einladungen (`None`: jedes Mal fragen).
+pub fn set_invite_calendar(conn: &Connection, account_id: &str, id: Option<i64>) -> Result<()> {
+    crate::account::get(conn, account_id)?;
+    match id {
+        None => {
+            conn.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [invite_key(account_id)],
+            )?;
+        }
+        Some(id) => {
+            if collection(conn, id)?.kind != CollectionKind::Calendar {
+                return Err(Error::InvalidInput("Kein Kalender"));
+            }
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![invite_key(account_id), id.to_string()],
+            )?;
+        }
+    }
+    Ok(())
 }

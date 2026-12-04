@@ -418,7 +418,7 @@ export interface DavAccount {
 export const SYNC_MINUTES = [1, 5, 10, 30, 60] as const;
 
 /** Ergebnis einer lokalen Änderung. */
-export type Outcome = "sent" | "merged" | "queued";
+export type Outcome = "sent" | "merged" | "queued" | "saved";
 export type Pending = "create" | "update" | "delete";
 
 export interface DavAddResult {
@@ -436,6 +436,8 @@ export interface DavCollection {
   color: string | null;
   enabled: boolean;
   count: number;
+  /** Nur auf diesem Gerät (kein Server). */
+  local: boolean;
 }
 
 export interface EventOccurrence {
@@ -517,6 +519,84 @@ export function outcomeText(o: Outcome): string {
   if (o === "merged") return "Mit Änderungen vom Server zusammengeführt und gespeichert.";
   if (o === "queued") return "Server nicht erreichbar: Die Änderung ist vorgemerkt und wird automatisch gesendet.";
   return "";
+}
+
+// ---------------------------------------------------------------------------
+// Etappe 10: nur auf diesem Gerät, Dubletten, ICS-Import, Einladungen
+
+export const davLocalGet = () => invoke<boolean>("dav_local_get");
+export const davLocalSet = (on: boolean) => invoke<void>("dav_local_set", { on });
+
+export interface ContactMatch {
+  id: number;
+  collectionId: number;
+  name: string;
+  /** Name des Adressbuchs. */
+  collection: string;
+}
+export const davContactsWithEmail = (email: string) =>
+  invoke<ContactMatch[]>("dav_contacts_with_email", { email });
+
+export interface IcsPerson {
+  email: string;
+  name: string;
+  status: string;
+}
+export interface IcsEvent {
+  index: number;
+  uid: string;
+  summary: string;
+  location: string;
+  description: string;
+  allDay: boolean;
+  start: number;
+  end: number;
+  startDate: string | null;
+  endDate: string | null;
+  recurring: boolean;
+  organizer: IcsPerson | null;
+  attendees: IcsPerson[];
+  moreAttendees: number;
+  /** Schon in diesen Kalendern (gleiche UID). */
+  existing: { id: number; collectionId: number; collection: string }[];
+}
+export interface IcsPreview {
+  method: string | null;
+  events: IcsEvent[];
+  skipped: number;
+  /** Adresse, unter der dieses Konto eingeladen ist (beantwortbar). */
+  invitedAs: string | null;
+  cancelled: boolean;
+  inviteCalendar: number | null;
+}
+export type InviteResponse = "accepted" | "tentative" | "declined";
+
+export const icsPreview = (accountId: string, messageId: number, index: number) =>
+  invoke<IcsPreview>("ics_preview", { accountId, messageId, index, tz: localZone() });
+export const icsImport = (accountId: string, messageId: number, index: number, collectionId: number, selected: number[]) =>
+  invoke<{ imported: number; queued: number }>("ics_import", { accountId, messageId, index, collectionId, selected });
+export const inviteRespond = (
+  accountId: string,
+  messageId: number,
+  index: number,
+  response: InviteResponse,
+  collectionId: number | null,
+) =>
+  invoke<{ stored: Outcome | null; encrypted: boolean }>("invite_respond", {
+    accountId,
+    messageId,
+    index,
+    response,
+    collectionId,
+  });
+export const inviteCalendarGet = (accountId: string) => invoke<number | null>("invite_calendar_get", { accountId });
+export const inviteCalendarSet = (accountId: string, collectionId: number | null) =>
+  invoke<void>("invite_calendar_set", { accountId, collectionId });
+
+/** Kalenderanhang? (Typ oder Dateiendung, wie im Kern) */
+export function isCalendarAttachment(name: string, mime: string): boolean {
+  const m = mime.toLowerCase();
+  return m === "text/calendar" || m === "application/ics" || name.toLowerCase().endsWith(".ics");
 }
 
 export interface EventInput {

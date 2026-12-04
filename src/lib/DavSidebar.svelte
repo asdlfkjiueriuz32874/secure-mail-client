@@ -32,6 +32,8 @@
   } = $props();
 
   const mine = $derived(collections.filter((c) => c.kind === kind));
+  // Sammlungen nur auf diesem Gerät (ohne DAV-Konto in `accounts`).
+  const local = $derived(mine.filter((c) => c.local));
   const newLabel = $derived(kind === "calendar" ? "Neuer Termin" : "Neuer Kontakt");
 </script>
 
@@ -50,15 +52,33 @@
   <ModeSwitch {mode} {onmode} />
 
   <nav class="scroll" aria-label={kind === "calendar" ? "Kalender" : "Adressbücher"}>
-    {#if accounts.length === 0}
+    {#if accounts.length === 0 && mine.length === 0}
       <p class="hint pad">
-        Noch kein Kalender- oder Kontaktkonto. Lege unter „Einstellungen → Kalender &amp; Kontakte“ ein Konto an.
+        Noch kein Kalender- oder Kontaktkonto. Lege unter „Einstellungen → Kalender &amp; Kontakte“ ein Konto an
+        oder schalte dort „Kalender und Adressbuch nur auf diesem Gerät“ ein.
       </p>
     {:else if mine.length === 0}
       <p class="hint pad">{kind === "calendar" ? "Keine Kalender gefunden." : "Keine Adressbücher gefunden."}</p>
     {/if}
+    {#if local.length > 0}
+      <div class="account" data-testid="lokal-gruppe">
+        <div class="acc-head"><span class="acc-name">Auf diesem Gerät</span></div>
+        <ul>
+          {#each local as c (c.id)}
+            <li>
+              <label class="item">
+                <input type="checkbox" checked={c.enabled} onchange={() => ontoggle(c)} />
+                <span class="swatch" style:--cal-color={c.color ?? "var(--accent)"} aria-hidden="true"></span>
+                <span class="lbl">{c.name}</span>
+                <span class="count" aria-label={`${c.count} Einträge`}>{c.count}</span>
+              </label>
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
     {#each accounts as a (a.id)}
-      {@const list = mine.filter((c) => c.accountId === a.id)}
+      {@const list = mine.filter((c) => c.accountId === a.id && !c.local)}
       {#if list.length > 0}
         <div class="account">
           <div class="acc-head">

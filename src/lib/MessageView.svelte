@@ -4,16 +4,22 @@
   // - Links werden nicht anklickbar gemacht, externe Inhalte nie geladen.
   // - Die HTML-Fassung wird nicht angezeigt, nur als Anhang angeboten.
   // - Statushinweise (PGP, Signatur) stehen außerhalb des Nachrichteninhalts.
-  import type { ExportResult, ReadResult } from "./api";
-  import { emailOf, fileBadge, fingerprint, fullDate, initials, senderName, size, splitRecipients } from "./format";
+  import { isCalendarAttachment, type ExportResult, type ReadResult } from "./api";
+  import { addressOf, emailOf, fileBadge, fingerprint, fullDate, initials, senderName, size, splitRecipients } from "./format";
   import Icon from "./Icon.svelte";
 
   let {
     result,
     onExport,
+    onSaveContact,
+    onImportCalendar,
   }: {
     result: ReadResult;
     onExport?: (index: number) => Promise<ExportResult>;
+    /** „Kontakt speichern“ für Absender oder Empfänger (Name, Adresse). */
+    onSaveContact?: (name: string, email: string) => void;
+    /** „Als Termin importieren“ für Kalenderanhänge. */
+    onImportCalendar?: (index: number) => void;
   } = $props();
   const v = $derived(result.view);
   const c = $derived(result.crypto ?? null);
@@ -90,10 +96,32 @@
     <header class="head">
       <div class="avatar" aria-hidden="true">{initials(v.from)}</div>
       <div class="who">
-        <div><strong>{senderName(v.from)}</strong> <span class="addr">{emailOf(v.from)}</span></div>
+        <div>
+          <strong>{senderName(v.from)}</strong> <span class="addr">{emailOf(v.from)}</span>
+          {#if onSaveContact && addressOf(v.from)}
+            <button
+              type="button"
+              class="contactbtn"
+              aria-label={`${senderName(v.from)} als Kontakt speichern`}
+              title="Kontakt speichern"
+              onclick={() => onSaveContact(senderName(v.from), addressOf(v.from))}
+              data-testid="kontakt-absender"
+            ><Icon name="userPlus" size="s" /></button>
+          {/if}
+        </div>
         {#if recipients.length > 0}
           <div class="rcpt">
-            An: {(showAll ? recipients : recipients.slice(0, 2)).join(", ")}
+            An:
+            {#each showAll ? recipients : recipients.slice(0, 2) as r, i (i)}
+              <span class="r">{r}{#if onSaveContact && addressOf(r)}<button
+                    type="button"
+                    class="contactbtn"
+                    aria-label={`${senderName(r)} als Kontakt speichern`}
+                    title="Kontakt speichern"
+                    onclick={() => onSaveContact(senderName(r), addressOf(r))}
+                    data-testid="kontakt-empfaenger"
+                  ><Icon name="userPlus" size="s" /></button>{/if}</span>
+            {/each}
             {#if recipients.length > 2}
               <button type="button" class="link" aria-expanded={showAll} onclick={() => (showAll = !showAll)}>
                 {showAll ? "weniger" : `und ${recipients.length - 2} weitere`}
@@ -124,6 +152,11 @@
                   {a.mime === "text/html" && a.name === "Nachricht.html" ? "HTML-Fassung · wird nicht angezeigt" : size(a.size)}
                 </span>
               </span>
+              {#if onImportCalendar && isCalendarAttachment(a.name, a.mime)}
+                <button type="button" class="small" onclick={() => onImportCalendar(a.index)} data-testid="als-termin">
+                  <Icon name="calendarPlus" size="s" />Als Termin importieren
+                </button>
+              {/if}
               {#if onExport}
                 {#if confirmIndex === a.index}
                   <div class="confirm" role="alertdialog" aria-label="Anhang speichern">
@@ -315,5 +348,26 @@
   }
   .confirm p {
     margin: 0 0 var(--sp-2);
+  }
+  .r + .r::before {
+    content: ", ";
+  }
+  .contactbtn {
+    all: unset;
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    margin-left: var(--sp-1);
+    padding: 2px;
+    border-radius: var(--radius-s);
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .contactbtn:hover {
+    color: var(--accent);
+    background: var(--bg-hover);
+  }
+  .contactbtn:focus-visible {
+    outline: 2px solid var(--focus);
   }
 </style>

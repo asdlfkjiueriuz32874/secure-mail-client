@@ -360,3 +360,37 @@ textarea:focus-visible {
     transition: none !important;
   }
 }
+
+/* Dialoge (Kontakt speichern, Kalenderimport) */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-overlay);
+  z-index: 30;
+}
+
+.modal {
+  width: min(520px, 94vw);
+  max-height: 88vh;
+  overflow: auto;
+  padding: var(--sp-5);
+  border-radius: var(--radius-l);
+  background: var(--bg-content);
+  box-shadow: var(--shadow-dialog);
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.modal h2 {
+  margin: 0;
+  font-size: var(--fs-l);
+}
+
+.modal .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
