@@ -364,3 +364,199 @@ async fn gesperrt_veraendert_nichts_auf_dem_server() {
     assert_eq!(e.store.lock().unwrap().write_commands, vorher);
     assert_eq!(e.server_subjects("INBOX").len(), 3);
 }
+
+// ------------------------------- Verschieben, Archivieren, Markieren (Etappe 15)
+
+use mailkern::actions::{self, Flag};
+
+#[tokio::test]
+async fn verschieben_und_archivieren() {
+    let e = env(true).await;
+    e.store.lock().unwrap().create("Archiv", &["\\Archive"]);
+    e.store.lock().unwrap().create("Projekte", &[]);
+    e.sync().await;
+    let inbox = e.folder("INBOX");
+    let id = e.message("INBOX", 1);
+    // Verschieben in einen beliebigen Ordner.
+    let projekte = e.folder("Projekte");
+    let plan = e
+        .db()
+        .run(|c| actions::move_plan(c, &e.account, inbox, &[id], projekte))
+        .unwrap();
+    let mut s = e.session().await;
+    assert_eq!(
+        actions::execute_move(&e.db(), &mut s, &e.account, &plan)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(e.server_subjects("Projekte"), vec!["Nachricht 1"]);
+    assert_eq!(e.local_count("INBOX"), 2);
+    // Archivieren: Archivordner des Kontos.
+    let arch = e
+        .db()
+        .run(|c| actions::archive_folder(c, &e.account))
+        .unwrap()
+        .unwrap();
+    assert_eq!(arch, e.folder("Archiv"));
+    let id2 = e.message("INBOX", 2);
+    let plan = e
+        .db()
+        .run(|c| actions::move_plan(c, &e.account, inbox, &[id2], arch))
+        .unwrap();
+    actions::execute_move(&e.db(), &mut s, &e.account, &plan)
+        .await
+        .unwrap();
+    assert_eq!(e.server_subjects("Archiv"), vec!["Nachricht 2"]);
+    // Gleicher Ordner und fremde Ordner: abgelehnt.
+    let id3 = e.message("INBOX", 3);
+    assert!(matches!(
+        e.db()
+            .run(|c| actions::move_plan(c, &e.account, inbox, &[id3], inbox)),
+        Err(mailkern::Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        e.db()
+            .run(|c| actions::move_plan(c, &e.account, inbox, &[id3], 99_999)),
+        Err(mailkern::Error::NotFound)
+    ));
+    let _ = s.logout().await;
+}
+
+#[tokio::test]
+async fn ohne_archivordner_keiner() {
+    let e = env(true).await;
+    assert_eq!(
+        e.db()
+            .run(|c| actions::archive_folder(c, &e.account))
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn fahne_und_ungelesen() {
+    let e = env(true).await;
+    let inbox = e.folder("INBOX");
+    let id = e.message("INBOX", 1);
+    let mut s = e.session().await;
+    actions::set_flag(
+        &e.db(),
+        &mut s,
+        &e.account,
+        inbox,
+        &[id],
+        Flag::Flagged,
+        true,
+    )
+    .await
+    .unwrap();
+    actions::set_flag(&e.db(), &mut s, &e.account, inbox, &[id], Flag::Seen, true)
+        .await
+        .unwrap();
+    {
+        let mut st = e.store.lock().unwrap();
+        let m = st
+            .mailbox("INBOX")
+            .messages
+            .iter()
+            .find(|m| m.uid == 1)
+            .unwrap()
+            .clone();
+        assert!(
+            m.flags.contains(&"\\Flagged".to_owned()) && m.flags.contains(&"\\Seen".to_owned())
+        );
+    }
+    let row = |e: &Env| {
+        e.db()
+            .run(|c| store::list_messages(c, &e.account, inbox, 0, 10))
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == id)
+            .unwrap()
+    };
+    assert!(row(&e).flagged && row(&e).seen);
+    // Als ungelesen: auch eine vorgemerkte Gelesen-Markierung verfällt.
+    e.db().run(|c| store::mark_seen(c, &e.account, id)).unwrap();
+    actions::set_flag(&e.db(), &mut s, &e.account, inbox, &[id], Flag::Seen, false)
+        .await
+        .unwrap();
+    assert!(!row(&e).seen);
+    let (_, pend) = e
+        .db()
+        .run(|c| store::pending_seen(c, &e.account, inbox))
+        .unwrap();
+    assert!(pend.is_empty(), "keine nachträgliche Gelesen-Markierung");
+    {
+        let mut st = e.store.lock().unwrap();
+        let m = st
+            .mailbox("INBOX")
+            .messages
+            .iter()
+            .find(|m| m.uid == 1)
+            .unwrap()
+            .clone();
+        assert!(!m.flags.contains(&"\\Seen".to_owned()));
+    }
+    let _ = s.logout().await;
+}
+
+#[tokio::test]
+async fn markieren_bei_neuer_uidvalidity_nichts() {
+    let e = env(true).await;
+    let inbox = e.folder("INBOX");
+    let id = e.message("INBOX", 1);
+    e.store.lock().unwrap().renumber("INBOX");
+    let mut s = e.session().await;
+    let r = actions::set_flag(
+        &e.db(),
+        &mut s,
+        &e.account,
+        inbox,
+        &[id],
+        Flag::Flagged,
+        true,
+    )
+    .await;
+    assert!(matches!(r, Err(mailkern::Error::UidValidityChanged)));
+    assert!(
+        e.store
+            .lock()
+            .unwrap()
+            .mailbox("INBOX")
+            .messages
+            .iter()
+            .all(|m| m.flags.is_empty())
+    );
+}
+
+#[test]
+fn signatur_pruefen() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let e = rt.block_on(env(true));
+    let db = e.db();
+    assert_eq!(
+        db.run(|c| mailkern::account::signature(c, &e.account))
+            .unwrap(),
+        ""
+    );
+    db.run(|c| mailkern::account::set_signature(c, &e.account, "Alice Beispiel\r\nTel. 0000  \n"))
+        .unwrap();
+    assert_eq!(
+        db.run(|c| mailkern::account::signature(c, &e.account))
+            .unwrap(),
+        "Alice Beispiel\nTel. 0000"
+    );
+    assert!(
+        db.run(|c| mailkern::account::set_signature(c, &e.account, "a\u{7}b"))
+            .is_err()
+    );
+    assert!(
+        db.run(|c| mailkern::account::set_signature(c, &e.account, &"x".repeat(4001)))
+            .is_err()
+    );
+    assert!(
+        db.run(|c| mailkern::account::set_signature(c, "fremd", "x"))
+            .is_err()
+    );
+}

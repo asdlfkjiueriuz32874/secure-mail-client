@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -508,6 +508,8 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX compose_attachments_draft ON compose_attachments(draft_id);
      ALTER TABLE folders ADD COLUMN highest_modseq INTEGER;
      ALTER TABLE dav_collections ADD COLUMN sync_token TEXT;",
+    // 16: Signatur je Mailkonto (reiner Text).
+    "ALTER TABLE accounts ADD COLUMN signature TEXT NOT NULL DEFAULT '';",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

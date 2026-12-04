@@ -345,6 +345,40 @@ pub fn set_last_sync(conn: &Connection, id: &str, at: i64) -> Result<()> {
     Ok(())
 }
 
+/// Höchstlänge einer Signatur (Zeichen).
+pub const MAX_SIGNATURE: usize = 4000;
+
+/// Signatur eines Kontos (reiner Text, leer = keine).
+pub fn signature(conn: &Connection, id: &str) -> Result<String> {
+    conn.query_row("SELECT signature FROM accounts WHERE id = ?1", [id], |r| {
+        r.get(0)
+    })
+    .optional()?
+    .ok_or(Error::AccountNotFound)
+}
+
+/// Speichert die Signatur. Zeilenumbrüche erlaubt, sonst keine Steuerzeichen.
+pub fn set_signature(conn: &Connection, id: &str, text: &str) -> Result<()> {
+    let text = text.replace("\r\n", "\n");
+    if text.chars().count() > MAX_SIGNATURE
+        || text
+            .chars()
+            .any(|c| (c.is_control() && c != '\n') || crate::mime::is_bidi_control(c))
+    {
+        return Err(Error::InvalidInput(
+            "Signatur ist zu lang oder enthält Steuerzeichen",
+        ));
+    }
+    if conn.execute(
+        "UPDATE accounts SET signature = ?2 WHERE id = ?1",
+        params![id, text.trim_end()],
+    )? == 0
+    {
+        return Err(Error::AccountNotFound);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

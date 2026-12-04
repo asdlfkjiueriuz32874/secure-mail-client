@@ -373,3 +373,12 @@ export function applyRecipient(field: string, s: { name: string; email: string }
   const entry = name && name !== s.email ? (/[,;@()]/.test(name) ? `"${name}" <${s.email}>` : `${name} <${s.email}>`) : s.email;
   return `${head}${entry}, `;
 }
+
+/** Signatur in einen neuen Entwurf einsetzen: unter dem eigenen Text, über
+ *  einem Zitat; mit dem üblichen Trenner „-- “. */
+export function insertSignature(body: string, signature: string): string {
+  const sig = signature.trim();
+  if (!sig) return body;
+  const block = `\n\n-- \n${sig}`;
+  return body.trim() === "" ? block : `${block}${body.startsWith("\n\n") ? body : `\n\n${body}`}`;
+}
