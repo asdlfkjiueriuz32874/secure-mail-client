@@ -13,6 +13,7 @@ pub mod drafts;
 mod error;
 pub mod export;
 pub mod html;
+pub mod html_view;
 pub mod imap;
 pub mod mime;
 pub mod openpgp;

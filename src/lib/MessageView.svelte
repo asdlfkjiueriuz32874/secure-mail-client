@@ -1,10 +1,14 @@
 <script lang="ts">
   // Leseansicht. Sicherheitsregeln (Konzept Kap. 3):
-  // - Inhalt nur als reiner Text (Svelte-Textknoten, kein {@html}).
-  // - Links werden nicht anklickbar gemacht, externe Inhalte nie geladen.
-  // - Die HTML-Fassung wird nicht angezeigt, nur als Anhang angeboten.
+  // - Standard: Inhalt als reiner Text (Svelte-Textknoten, kein {@html}).
+  // - HTML nur nach bewusster Wahl: vom Kern bereinigt, aus eigener Origin
+  //   (`smc-html`, CSP mit sandbox) in einem <iframe sandbox> ohne Freigaben.
+  //   Fremde Bilder nur auf Wunsch (lädt der Kern). Links sind im Inhalt
+  //   nicht anklickbar; Ziele stehen außerhalb des Inhalts und werden erst
+  //   nach Anzeige und Bestätigung geöffnet.
   // - Statushinweise (PGP, Signatur) stehen außerhalb des Nachrichteninhalts.
-  import { isCalendarAttachment, type ExportResult, type ReadResult } from "./api";
+  import { untrack } from "svelte";
+  import { isCalendarAttachment, type ExportResult, type HtmlView, type ReadResult } from "./api";
   import { addressOf, emailOf, fileBadge, fingerprint, fullDate, initials, senderName, size, splitRecipients } from "./format";
   import Icon from "./Icon.svelte";
 
@@ -13,6 +17,9 @@
     onExport,
     onSaveContact,
     onImportCalendar,
+    onHtml,
+    onOpenLink,
+    onWriteTo,
   }: {
     result: ReadResult;
     onExport?: (index: number) => Promise<ExportResult>;
@@ -20,7 +27,61 @@
     onSaveContact?: (name: string, email: string) => void;
     /** „Als Termin importieren“ für Kalenderanhänge. */
     onImportCalendar?: (index: number) => void;
+    /** HTML-Fassung abgeschottet vorbereiten (Bilder nur auf Wunsch). */
+    onHtml?: (loadImages: boolean) => Promise<HtmlView>;
+    /** Link Nummer `number` einer Ansicht im Browser öffnen. */
+    onOpenLink?: (token: string, number: number) => Promise<void>;
+    /** mailto-Link: Schreibfenster an diese Adresse. */
+    onWriteTo?: (address: string) => void;
   } = $props();
+
+  // Darstellung: Standard reiner Text; HTML nur nach bewusster Wahl, je
+  // Nachricht (wird beim Wechsel der Nachricht zurückgesetzt).
+  let mode = $state<"text" | "html">("text");
+  let html = $state<HtmlView | null>(null);
+  let htmlBusy = $state(false);
+  let htmlError = $state("");
+  let confirmLink = $state<number | null>(null);
+  let lastResult: ReadResult | null = null;
+  $effect.pre(() => {
+    if (result !== lastResult) {
+      lastResult = result;
+      untrack(() => {
+        mode = "text";
+        html = null;
+        htmlError = "";
+        confirmLink = null;
+      });
+    }
+  });
+
+  async function showHtml(loadImages: boolean) {
+    if (!onHtml) return;
+    htmlBusy = true;
+    htmlError = "";
+    confirmLink = null;
+    try {
+      html = await onHtml(loadImages);
+      mode = "html";
+    } catch (e) {
+      htmlError = typeof e === "string" ? e : "Die HTML-Fassung kann nicht angezeigt werden.";
+      mode = "text";
+    } finally {
+      htmlBusy = false;
+    }
+  }
+
+  async function openLink(n: number) {
+    if (!onOpenLink || !html?.token) return;
+    htmlError = "";
+    try {
+      await onOpenLink(html.token, n);
+    } catch (e) {
+      htmlError = typeof e === "string" ? e : "Der Link konnte nicht geöffnet werden.";
+    } finally {
+      confirmLink = null;
+    }
+  }
   const v = $derived(result.view);
   const c = $derived(result.crypto ?? null);
 
@@ -84,12 +145,47 @@
       {#if c?.inlinePgp}
         <span class="pill warn">Enthält Inline-PGP. Das wird noch nicht unterstützt; angezeigt wird der Rohtext.</span>
       {/if}
-      {#if !c?.decryptError}
+      {#if !c?.decryptError && mode === "text"}
         <span class="plain">
           Angezeigt als reiner Text.
           {#if v.fromHtml}Die Nachricht war HTML; Formatierung, Bilder und Skripte wurden entfernt.{/if}
           {#if v.truncated}Der Text wurde gekürzt.{/if}
         </span>
+      {:else if mode === "html" && html}
+        <span class="plain" data-testid="html-status">
+          HTML-Fassung, abgeschottet: ohne Skripte, Formulare und Netzzugriff. Links sind nicht anklickbar.
+          {#if html.remoteImages > html.loadedImages}
+            {html.remoteImages - html.loadedImages} fremde Bilder blockiert.
+          {:else if html.loadedImages > 0}
+            Fremde Bilder auf Wunsch geladen.
+          {/if}
+        </span>
+      {/if}
+      {#if !c?.decryptError && v.hasHtml && onHtml}
+        <span class="modes" role="radiogroup" aria-label="Darstellung">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={mode === "text"}
+            class="mode"
+            onclick={() => { mode = "text"; confirmLink = null; }}
+            data-testid="ansicht-text"
+          >Text</button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={mode === "html"}
+            class="mode"
+            disabled={htmlBusy}
+            onclick={() => (html ? (mode = "html") : showHtml(false))}
+            data-testid="ansicht-html"
+          >HTML</button>
+        </span>
+      {/if}
+      {#if mode === "html" && html && html.remoteImages > html.loadedImages}
+        <button type="button" class="small secondary" disabled={htmlBusy} onclick={() => showHtml(true)} data-testid="bilder-laden">
+          Bilder laden
+        </button>
       {/if}
     </div>
 
@@ -135,7 +231,44 @@
 
     <h1 class="subject">{v.subject || "(kein Betreff)"}</h1>
 
-    {#if !c?.decryptError}
+    {#if htmlError}<p class="notice warn" role="alert">{htmlError}</p>{/if}
+    {#if !c?.decryptError && mode === "html" && html?.url}
+      <iframe
+        class="htmlframe"
+        src={html.url}
+        sandbox=""
+        referrerpolicy="no-referrer"
+        title="HTML-Fassung der Nachricht (abgeschottet)"
+        data-testid="html-rahmen"
+      ></iframe>
+      {#if html.links.length > 0}
+        <section class="links" aria-labelledby="links-titel" data-testid="html-links">
+          <h2 id="links-titel">Links in dieser Nachricht</h2>
+          <ol>
+            {#each html.links as l (l.number)}
+              <li>
+                <span class="num">[{l.number}]</span>
+                <span class="ltext">{l.text || "(ohne Text)"}</span>
+                <span class="target" data-testid="link-ziel">{l.href}</span>
+                {#if l.mail}
+                  {#if onWriteTo}
+                    <button type="button" class="small secondary" onclick={() => onWriteTo(l.mail!)}>E-Mail an {l.mail} …</button>
+                  {/if}
+                {:else if confirmLink === l.number}
+                  <span class="confirm" role="group" aria-label="Link öffnen bestätigen">
+                    <span class="hint">Im Browser öffnen: <strong>{l.href}</strong></span>
+                    <button type="button" class="small" onclick={() => openLink(l.number)} data-testid="link-oeffnen-ja">Öffnen</button>
+                    <button type="button" class="small secondary" onclick={() => (confirmLink = null)}>Abbrechen</button>
+                  </span>
+                {:else if onOpenLink}
+                  <button type="button" class="small secondary" onclick={() => (confirmLink = l.number)} data-testid="link-oeffnen">Öffnen …</button>
+                {/if}
+              </li>
+            {/each}
+          </ol>
+        </section>
+      {/if}
+    {:else if !c?.decryptError}
       <pre class="body" data-testid="body">{v.text}</pre>
     {/if}
 
@@ -149,7 +282,7 @@
               <span class="meta">
                 <span class="name">{a.name}</span>
                 <span class="sub">
-                  {a.mime === "text/html" && a.name === "Nachricht.html" ? "HTML-Fassung · wird nicht angezeigt" : size(a.size)}
+                  {a.mime === "text/html" && a.name === "Nachricht.html" ? "HTML-Fassung als Datei" : size(a.size)}
                 </span>
               </span>
               {#if onImportCalendar && isCalendarAttachment(a.name, a.mime)}
@@ -278,6 +411,69 @@
     font-size: var(--fs-m);
     line-height: 1.55;
     margin: 0;
+  }
+  .modes {
+    display: inline-flex;
+    margin-left: auto;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-s);
+    overflow: hidden;
+  }
+  .mode {
+    background: none;
+    border: none;
+    border-radius: 0;
+    padding: 2px var(--sp-3);
+    font-size: var(--fs-s);
+    color: var(--text);
+    min-height: 0;
+  }
+  .mode[aria-checked="true"] {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .htmlframe {
+    display: block;
+    width: 100%;
+    min-height: 480px;
+    height: 65vh;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-m);
+    /* Mails sind für hellen Hintergrund gestaltet (siehe html_view.rs). */
+    background: var(--bg-content);
+  }
+  .links h2 {
+    font-size: var(--fs-base);
+    margin: var(--sp-3) 0 var(--sp-2);
+  }
+  .links ol {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--sp-2);
+  }
+  .links li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-2);
+    font-size: var(--fs-s);
+  }
+  .links .num {
+    color: var(--text-2);
+  }
+  .links .target {
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+    flex: 1 1 200px;
+  }
+  .links .confirm {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    align-items: center;
+    flex-basis: 100%;
   }
   .attachments ul {
     list-style: none;

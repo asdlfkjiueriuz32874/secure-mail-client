@@ -14,6 +14,8 @@ const COMMANDS: &[&str] = &[
     "backup_create",
     "backup_restore",
     "vault_reset",
+    "html_view",
+    "open_link",
     "list_accounts",
     "add_account",
     "delete_account",

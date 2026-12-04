@@ -92,6 +92,7 @@ describe("Kontakt aus E-Mail", () => {
           text: "x",
           truncated: false,
           fromHtml: false,
+          hasHtml: false,
           attachments: [
             { index: 0, name: "einladung.ics", mime: "application/octet-stream", size: 900 },
             { index: 1, name: "bild.png", mime: "image/png", size: 10 },
