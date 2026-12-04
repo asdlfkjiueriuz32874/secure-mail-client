@@ -295,6 +295,60 @@ pub fn propfind(props: &[(&str, &str)]) -> String {
     s
 }
 
+/// `sync-collection` (RFC 6578) ab `token` mit ETags.
+pub fn sync_collection(token: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><d:sync-collection xmlns:d="DAV:"><d:sync-token>{}</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>"#,
+        escape(token)
+    )
+}
+
+/// Neuer `sync-token` aus einer `sync-collection`-Antwort (Kind von
+/// `multistatus`, außerhalb der einzelnen Antworten).
+pub fn sync_token(body: &[u8]) -> Result<Option<String>> {
+    let text = std::str::from_utf8(body).map_err(|_| Error::Protocol)?;
+    let mut r = NsReader::from_str(text);
+    let mut depth = 0usize;
+    let mut inside = false;
+    let mut out = String::new();
+    loop {
+        let (ns, ev) = r.read_resolved_event().map_err(|_| Error::Protocol)?;
+        let is_dav = matches!(&ns, ResolveResult::Bound(n) if n.0 == DAV);
+        match ev {
+            Event::Start(e) => {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return Err(Error::Protocol);
+                }
+                if depth == 2 && is_dav && e.local_name().as_ref() == "sync-token" {
+                    inside = true;
+                }
+            }
+            Event::End(_) => {
+                if inside {
+                    let t = out.trim().to_owned();
+                    return Ok((!t.is_empty()).then_some(t));
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Event::Text(t) if inside => out.push_str(&t.xml10_content()),
+            Event::CData(t) if inside => out.push_str(&t.xml10_content()),
+            Event::GeneralRef(g) if inside => {
+                let c = match g.resolve_char_ref() {
+                    Ok(Some(c)) => Some(c),
+                    _ => entity(&g.xml10_content()),
+                };
+                out.push(c.ok_or(Error::Protocol)?);
+            }
+            Event::Eof => return Ok(None),
+            _ => {}
+        }
+        if out.len() > 1024 {
+            return Err(Error::Protocol);
+        }
+    }
+}
+
 /// `calendar-multiget` bzw. `addressbook-multiget` für die angegebenen Pfade.
 pub fn multiget(calendar: bool, hrefs: &[String]) -> String {
     let (root, data) = if calendar {

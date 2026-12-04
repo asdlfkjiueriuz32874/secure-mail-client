@@ -70,13 +70,55 @@ pub async fn sync_collection(
     if flushed.offline {
         return Err(Error::Connect);
     }
-    let ctag = if flushed.sent > 0 {
-        None
+    // Stand der Sammlung. Nach eigenen Änderungen immer neu abgleichen.
+    let (ctag, token) = if flushed.sent > 0 {
+        (None, None)
     } else {
-        client.ctag(&coll.href).await.ok().flatten()
+        client.state(&coll.href).await.unwrap_or_default()
     };
     if ctag.is_some() && ctag == coll.ctag {
         return Ok(report);
+    }
+    // Mit bekanntem sync-token (RFC 6578) nur die Änderungen holen. Lehnt
+    // der Server ab (Token ungültig, Bericht nicht unterstützt), wird
+    // vollständig abgeglichen.
+    if let Some(old) = coll.sync_token.as_deref() {
+        match client.sync_changes(&coll.href, old).await {
+            Ok(ch) => {
+                let local = db.run(|c| store::etags(c, coll.id))?;
+                let changed: Vec<(String, String)> = ch
+                    .changed
+                    .into_iter()
+                    .filter(|(h, e)| {
+                        local
+                            .get(h)
+                            .is_none_or(|l| l.as_deref() != Some(e.as_str()))
+                    })
+                    // Einträge mit offenen lokalen Änderungen stehen nicht in
+                    // `local`; `upsert_item` lässt sie ohnehin unberührt.
+                    .collect();
+                // Nur bekannte Einträge ohne offene Änderung entfernen.
+                let removed: Vec<String> = ch
+                    .removed
+                    .into_iter()
+                    .filter(|h| local.contains_key(h))
+                    .collect();
+                report.changed += fetch_into(client, db, coll, &changed).await?;
+                db.run(|c| {
+                    for h in &removed {
+                        store::delete_by_href(c, coll.id, h)?;
+                    }
+                    store::set_ctag(c, coll.id, ctag.as_deref())?;
+                    store::set_sync_token(c, coll.id, Some(&ch.token))
+                })?;
+                report.removed = removed.len();
+                return Ok(report);
+            }
+            Err(e) if client::fatal(&e) => return Err(e),
+            Err(_) => {
+                db.run(|c| store::set_sync_token(c, coll.id, None))?;
+            }
+        }
     }
     let remote = client.etags(&coll.href).await?;
     let local = db.run(|c| store::etags(c, coll.id))?;
@@ -94,7 +136,34 @@ pub async fn sync_collection(
         .filter(|h| !remote.iter().any(|(r, _)| r == *h))
         .cloned()
         .collect();
-    for chunk in changed.chunks(MULTIGET_BATCH) {
+    let with_etags: Vec<(String, String)> = remote
+        .iter()
+        .filter(|(h, _)| changed.contains(h))
+        .cloned()
+        .collect();
+    report.changed += fetch_into(client, db, coll, &with_etags).await?;
+    db.run(|c| {
+        for h in &removed {
+            store::delete_by_href(c, coll.id, h)?;
+        }
+        store::set_ctag(c, coll.id, ctag.as_deref())?;
+        store::set_sync_token(c, coll.id, token.as_deref())
+    })?;
+    report.removed = removed.len();
+    Ok(report)
+}
+
+/// Lädt geänderte Einträge (Pfad, ETag aus der Liste) per Multiget und legt
+/// sie ab. Gibt die Anzahl übernommener Einträge zurück.
+async fn fetch_into(
+    client: &DavClient,
+    db: &VaultDb,
+    coll: &Collection,
+    changed: &[(String, String)],
+) -> Result<usize> {
+    let mut n = 0;
+    let hrefs: Vec<String> = changed.iter().map(|(h, _)| h.clone()).collect();
+    for chunk in hrefs.chunks(MULTIGET_BATCH) {
         let items = client.multiget(coll.kind, &coll.href, chunk).await?;
         db.run(|c| {
             let tx = c.transaction()?;
@@ -104,7 +173,7 @@ pub async fn sync_collection(
                     continue;
                 }
                 let etag = etag.clone().or_else(|| {
-                    remote
+                    changed
                         .iter()
                         .find(|(h, _)| h == href)
                         .map(|(_, e)| e.clone())
@@ -114,16 +183,9 @@ pub async fn sync_collection(
             tx.commit()?;
             Ok(())
         })?;
-        report.changed += items.len();
+        n += items.len();
     }
-    db.run(|c| {
-        for h in &removed {
-            store::delete_by_href(c, coll.id, h)?;
-        }
-        store::set_ctag(c, coll.id, ctag.as_deref())
-    })?;
-    report.removed = removed.len();
-    Ok(report)
+    Ok(n)
 }
 
 /// Gleicht alle Sammlungen eines Kontos ab. Neue Sammlungen werden

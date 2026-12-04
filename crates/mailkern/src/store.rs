@@ -177,6 +177,11 @@ pub fn set_uidvalidity(
             "DELETE FROM messages WHERE folder_id = ?1 AND account_id = ?2",
             params![folder, account],
         )?;
+        // CONDSTORE-Stand gilt nur für die alte UIDVALIDITY.
+        tx.execute(
+            "UPDATE folders SET highest_modseq = NULL WHERE id = ?1 AND account_id = ?2",
+            params![folder, account],
+        )?;
     }
     tx.execute(
         "UPDATE folders SET uidvalidity = ?3 WHERE id = ?1 AND account_id = ?2",
@@ -309,6 +314,33 @@ pub fn update_flags(
         )?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+/// Letzter bekannter HIGHESTMODSEQ eines Ordners (CONDSTORE, RFC 7162).
+pub fn folder_modseq(conn: &Connection, account: &str, folder: i64) -> Result<Option<u64>> {
+    Ok(conn
+        .query_row(
+            "SELECT highest_modseq FROM folders WHERE id = ?1 AND account_id = ?2",
+            params![folder, account],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .flatten()
+        .and_then(|v| u64::try_from(v).ok()))
+}
+
+pub fn set_folder_modseq(
+    conn: &Connection,
+    account: &str,
+    folder: i64,
+    modseq: Option<u64>,
+) -> Result<()> {
+    let v = modseq.and_then(|m| i64::try_from(m).ok());
+    conn.execute(
+        "UPDATE folders SET highest_modseq = ?3 WHERE id = ?1 AND account_id = ?2",
+        params![folder, account, v],
+    )?;
     Ok(())
 }
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import CryptoSettings from "./CryptoSettings.svelte";
+  import StartSettings from "./StartSettings.svelte";
   // Einstellungen als Dialog mit Reitern: Konten, Schlüssel, Sicherheit, Darstellung.
   import { onMount } from "svelte";
   import * as api from "./api";
@@ -113,6 +114,7 @@
       {:else if tab === "sicherheit"}
         <div class="cards">
           <section class="card" aria-labelledby="krypto-titel"><CryptoSettings /></section>
+          <section class="card" aria-labelledby="start-titel"><StartSettings /></section>
           <section class="card">
             <h2>Automatische Sperre</h2>
             <p class="hint">Der Tresor wird außerdem gesperrt, sobald das System gesperrt wird oder in den Ruhezustand geht.</p>

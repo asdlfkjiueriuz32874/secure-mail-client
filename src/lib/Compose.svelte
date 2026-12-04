@@ -1,8 +1,9 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import * as api from "./api";
-  import { fingerprint, keyProblemLabel, splitRecipients, textToHtml, type ComposeDraft } from "./format";
+  import { fingerprint, keyProblemLabel, size as fmtSize, splitRecipients, textToHtml, type ComposeDraft } from "./format";
   import HtmlEditor from "./HtmlEditor.svelte";
+  import RecipientInput from "./RecipientInput.svelte";
   import Icon from "./Icon.svelte";
 
   let {
@@ -24,6 +25,10 @@
   let sign = $state(false);
   let chosen = $state(false);
   let draftId = $state<number | null>(null);
+  // Eigene Anhänge: liegen im Tresor, hier nur Nummer, Name und Größe.
+  let attachments = $state<{ id: number; name: string; mime: string; size: number }[]>([]);
+  const MAX_ATTACH = 20 * 1024 * 1024;
+  const attachTotal = $derived(attachments.reduce((n, a) => n + a.size, 0));
   let lastSaved = $state("");
   // Format je Nachricht: HTML (Standard) oder „Nur Text“. Im HTML-Modus hält
   // `body` die Textfassung des Editors (für Entwurfsliste und Leerprüfung);
@@ -40,6 +45,7 @@
     subject = initial.subject;
     body = initial.body;
     draftId = initial.draftId;
+    attachments = [...(initial.attachments ?? [])];
     // Format und Editorinhalt nur aus der Vorbelegung, ohne Abhängigkeit
     // von späteren Eingaben (sonst setzt jede Änderung den Editor zurück).
     untrack(() => {
@@ -67,7 +73,17 @@
     if (initial.encrypted) encrypt = true;
     if (initial.draftId !== null) {
       // Unveränderter Entwurf wird nicht erneut gespeichert.
-      lastSaved = JSON.stringify({ to, cc, bcc, subject, body, encrypt, sign, html: untrack(() => (format === "html" ? html : null)) });
+      lastSaved = JSON.stringify({
+        to,
+        cc,
+        bcc,
+        subject,
+        body,
+        encrypt,
+        sign,
+        html: untrack(() => (format === "html" ? html : null)),
+        att: (initial.attachments ?? []).map((a) => a.id),
+      });
     }
   });
   let busy = $state(false);
@@ -169,17 +185,42 @@
     // Zu „Nur Text“: `body` hält bereits die Textfassung des Editors.
     format = next;
   }
-  const snapshot = $derived(JSON.stringify(fields));
-  const empty = $derived(!to.trim() && !cc.trim() && !bcc.trim() && !subject.trim() && !body.trim());
+  const snapshot = $derived(JSON.stringify({ ...fields, att: attachments.map((a) => a.id) }));
+  const empty = $derived(
+    !to.trim() && !cc.trim() && !bcc.trim() && !subject.trim() && !body.trim() && attachments.length === 0,
+  );
+
+  let attaching = $state(false);
+  async function attach() {
+    attaching = true;
+    error = "";
+    try {
+      const neu = await api.pickAttachments(accountId);
+      attachments = [...attachments, ...neu];
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      attaching = false;
+    }
+  }
+  async function detach(id: number) {
+    attachments = attachments.filter((a) => a.id !== id);
+    try {
+      await api.removeAttachment(accountId, id);
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
 
   function saveNow(): Promise<void> {
     const data = fields;
     const snap = snapshot;
+    const ids = attachments.map((a) => a.id);
     saving = saving.then(async () => {
       if (closed || snap === lastSaved) return;
       if (draftId === null && empty) return;
       try {
-        draftId = await api.saveDraft(accountId, draftId, initial.replyTo, data, initial.forwardOf);
+        draftId = await api.saveDraft(accountId, draftId, initial.replyTo, data, initial.forwardOf, ids);
         lastSaved = snap;
         savedAt = new Date();
       } catch (e) {
@@ -246,6 +287,7 @@
         html: format === "html" ? html : null,
         forwardOf: initial.forwardOf,
         forwardAttachments: initial.forwardOf !== null && withAttachments,
+        attachmentIds: attachments.map((a) => a.id),
       });
       onDone();
     } catch (e) {
@@ -276,10 +318,10 @@
       {blocked ? "Gesperrt" : willEncrypt ? "Verschlüsselt" : "Unverschlüsselt"}
     </span>
   </div>
-  <label>An <input bind:value={to} placeholder="name@example.org, …" /></label>
-  <label>Cc <input bind:value={cc} /></label>
+  <RecipientInput label="An" bind:value={to} placeholder="name@example.org, …" testid="feld-an" />
+  <RecipientInput label="Cc" bind:value={cc} testid="feld-cc" />
   {#if showBcc}
-    <label>Bcc <input bind:value={bcc} /></label>
+    <RecipientInput label="Bcc" bind:value={bcc} testid="feld-bcc" />
     <p class="hint">Bcc-Empfänger stehen nicht in der Nachricht und sind für andere Empfänger unsichtbar.</p>
   {:else}
     <button type="button" class="link" onclick={() => (showBcc = true)}>Bcc hinzufügen</button>
@@ -310,6 +352,27 @@
   {:else}
     <textarea bind:value={body} rows="14" aria-labelledby="text-label" data-testid="text-eingabe"></textarea>
   {/if}
+
+  <div class="atts" data-testid="anhaenge">
+    <button type="button" class="small secondary" onclick={attach} disabled={attaching || busy} data-testid="datei-anhaengen">
+      <Icon name="clip" size="s" />{attaching ? "Wird angehängt …" : "Datei anhängen …"}
+    </button>
+    {#if attachments.length > 0}
+      <ul aria-label="Anhänge">
+        {#each attachments as a (a.id)}
+          <li>
+            <span>{a.name}</span> <small>{fmtSize(a.size)}</small>
+            <button type="button" class="x" aria-label={`Anhang ${a.name} entfernen`} onclick={() => detach(a.id)}>
+              <Icon name="close" size="s" />
+            </button>
+          </li>
+        {/each}
+      </ul>
+      {#if attachTotal > MAX_ATTACH}
+        <p class="error" role="alert">Die Anhänge sind zusammen größer als 20 MB und werden so nicht gesendet.</p>
+      {/if}
+    {/if}
+  </div>
 
   {#if initial.forwardOf !== null}
     <div class="fwd" data-testid="weiterleitung-anhaenge">
@@ -420,7 +483,7 @@
   </fieldset>
 
   <div class="actions">
-    <button type="submit" disabled={busy || blocked || !check || stale || recipients.length === 0}>
+    <button type="submit" disabled={busy || blocked || !check || stale || recipients.length === 0 || attachTotal > MAX_ATTACH}>
       {busy ? "Wird übergeben …" : willEncrypt ? "Verschlüsselt senden" : fallback ? "Unverschlüsselt senden" : "Senden"}
     </button>
     <button type="button" class="secondary" onclick={saveAndClose} disabled={busy} data-testid="entwurf-schliessen">
@@ -467,6 +530,43 @@
   .lockpill.on {
     background: var(--ok-bg);
     color: var(--ok);
+  }
+  .atts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .atts ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .atts li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 2px 2px 2px var(--sp-2);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-s);
+    font-size: var(--fs-s);
+  }
+  .atts small {
+    color: var(--text-2);
+  }
+  .atts .x {
+    all: unset;
+    display: inline-flex;
+    padding: 2px;
+    border-radius: var(--radius-s);
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .atts .x:focus-visible {
+    outline: 2px solid var(--focus);
   }
   .fwd {
     display: grid;

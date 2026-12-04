@@ -772,3 +772,164 @@ async fn erinnerungen() {
     e.db.run(|c| store::set_enabled(c, coll.id, false)).unwrap();
     assert!(r(Some(15)).is_empty());
 }
+
+// ------------------------------------------- sync-token, RFC 6578 (Etappe 14)
+
+/// Sammlung mit ctag und sync-token.
+fn listing_token(coll: &str, ctag: &str, token: &str, items: &[(&str, &str)]) -> String {
+    listing(coll, ctag, items).replacen(
+        "</cs:getctag>",
+        &format!("</cs:getctag><d:sync-token>{token}</d:sync-token>"),
+        1,
+    )
+}
+
+fn sync_antwort(token: &str, changed: &[(&str, &str)], removed: &[&str]) -> String {
+    let mut s = String::from(r#"<d:multistatus xmlns:d="DAV:">"#);
+    for (h, e) in changed {
+        s.push_str(&format!(
+            r#"<d:response><d:href>{h}</d:href><d:propstat><d:prop><d:getetag>{e}</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#
+        ));
+    }
+    for h in removed {
+        s.push_str(&format!(
+            r#"<d:response><d:href>{h}</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>"#
+        ));
+    }
+    s.push_str(&format!(
+        "<d:sync-token>{token}</d:sync-token></d:multistatus>"
+    ));
+    s
+}
+
+fn termin(uid: &str, titel: &str) -> String {
+    TERMIN
+        .replace("UID:a@example.org", &format!("UID:{uid}"))
+        .replace("Abstimmung", titel)
+}
+
+fn sync_token(e: &Env) -> Option<String> {
+    e.db.run(|c| {
+        Ok(c.query_row(
+            "SELECT sync_token FROM dav_collections WHERE href = ?1",
+            [CAL],
+            |r| r.get(0),
+        )?)
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn sync_token_nur_aenderungen() {
+    let e = env().await;
+    // Server bietet einen sync-token an: vollständiger Abgleich merkt ihn.
+    e.server.route(
+        "PROPFIND",
+        CAL,
+        Reply::multistatus(&listing_token(CAL, "c1", "t1", &[(A, "\"e1\"")])),
+    );
+    let id = e.synced().await;
+    assert_eq!(sync_token(&e).as_deref(), Some("t1"));
+
+    // Änderung: B neu, A gelöscht. Nur der Bericht ab t1 wird gelesen.
+    let b = "/dav/cal/alice/work/b.ics";
+    e.server.route(
+        "PROPFIND",
+        CAL,
+        Reply::multistatus(&listing_token(CAL, "c2", "t2", &[(b, "\"eb\"")])),
+    );
+    e.server.route_body(
+        "REPORT",
+        CAL,
+        "sync-collection",
+        Reply::multistatus(&sync_antwort("t2", &[(b, "\"eb\"")], &[A])),
+    );
+    e.server.route(
+        "REPORT",
+        CAL,
+        Reply::multistatus(&multiget(
+            "urn:ietf:params:xml:ns:caldav",
+            "calendar-data",
+            &[(b, "\"eb\"", &termin("b@example.org", "Neu"))],
+        )),
+    );
+    let vorher = e.server.requests().len();
+    let r = dav::sync_account(&e.client(), &e.db, &id).await.unwrap();
+    assert_eq!((r.changed, r.removed), (1, 1));
+    assert_eq!(sync_token(&e).as_deref(), Some("t2"));
+    let neu: Vec<_> = e.server.requests().into_iter().skip(vorher).collect();
+    assert!(
+        neu.iter().any(|q| q.method == "REPORT"
+            && String::from_utf8_lossy(&q.body).contains("<d:sync-token>t1</d:sync-token>")),
+        "Bericht ab dem bekannten Token"
+    );
+    assert!(
+        !neu.iter()
+            .any(|q| q.method == "PROPFIND" && q.header("depth") == Some("1") && q.target == CAL),
+        "keine vollständige Liste"
+    );
+}
+
+#[tokio::test]
+async fn ungueltiger_sync_token_vollstaendig() {
+    let e = env().await;
+    e.server.route(
+        "PROPFIND",
+        CAL,
+        Reply::multistatus(&listing_token(CAL, "c1", "t1", &[(A, "\"e1\"")])),
+    );
+    let id = e.synced().await;
+    // Server verwirft den Token (403 valid-sync-token): vollständiger Abgleich.
+    e.server.route(
+        "PROPFIND",
+        CAL,
+        Reply::multistatus(&listing_token(CAL, "c2", "t9", &[(A, "\"e2\"")])),
+    );
+    e.server
+        .route_body("REPORT", CAL, "sync-collection", Reply::status(403));
+    e.server.route(
+        "REPORT",
+        CAL,
+        Reply::multistatus(&multiget(
+            "urn:ietf:params:xml:ns:caldav",
+            "calendar-data",
+            &[(A, "\"e2\"", &termin("a@example.org", "Geändert"))],
+        )),
+    );
+    let r = dav::sync_account(&e.client(), &e.db, &id).await.unwrap();
+    assert_eq!(
+        r.changed, 1,
+        "kein Anmeldefehler, sondern vollständiger Abgleich"
+    );
+    assert_eq!(sync_token(&e).as_deref(), Some("t9"));
+}
+
+#[tokio::test]
+async fn sync_token_ungueltig_409_vollstaendig() {
+    let e = env().await;
+    e.server.route(
+        "PROPFIND",
+        CAL,
+        Reply::multistatus(&listing_token(CAL, "c1", "t1", &[(A, "\"e1\"")])),
+    );
+    let id = e.synced().await;
+    e.server.route(
+        "PROPFIND",
+        CAL,
+        Reply::multistatus(&listing_token(CAL, "c2", "t9", &[(A, "\"e2\"")])),
+    );
+    e.server
+        .route_body("REPORT", CAL, "sync-collection", Reply::status(409));
+    e.server.route(
+        "REPORT",
+        CAL,
+        Reply::multistatus(&multiget(
+            "urn:ietf:params:xml:ns:caldav",
+            "calendar-data",
+            &[(A, "\"e2\"", &termin("a@example.org", "Geändert"))],
+        )),
+    );
+    let r = dav::sync_account(&e.client(), &e.db, &id).await.unwrap();
+    assert_eq!(r.changed, 1, "Rückfall auf den vollständigen Abgleich");
+    assert_eq!(sync_token(&e).as_deref(), Some("t9"));
+}

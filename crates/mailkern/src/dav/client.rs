@@ -382,10 +382,78 @@ impl DavClient {
 
     /// Kennung des Sammlungsstands (`getctag`), falls angeboten.
     pub async fn ctag(&self, href: &str) -> Result<Option<String>> {
+        Ok(self.state(href).await?.0)
+    }
+
+    /// Stand der Sammlung: `getctag` und `sync-token` (RFC 6578), falls
+    /// angeboten.
+    pub async fn state(&self, href: &str) -> Result<(Option<String>, Option<String>)> {
         let rs = self
-            .propfind(self.resolve(href)?, "0", &[(CS, "getctag")])
+            .propfind(
+                self.resolve(href)?,
+                "0",
+                &[(CS, "getctag"), (DAV, "sync-token")],
+            )
             .await?;
-        Ok(rs.first().and_then(|r| r.text(CS, "getctag")))
+        let r = rs.first();
+        Ok((
+            r.and_then(|r| r.text(CS, "getctag")),
+            r.and_then(|r| r.text(DAV, "sync-token")),
+        ))
+    }
+
+    /// Änderungen seit `token` (`sync-collection`, RFC 6578): geänderte
+    /// Einträge mit ETag, entfernte Einträge und neuer Token. Lehnt der
+    /// Server ab (z. B. Token ungültig), Fehler: Der Aufrufer gleicht dann
+    /// vollständig ab.
+    pub async fn sync_changes(&self, href: &str, token: &str) -> Result<SyncChanges> {
+        let coll = self.resolve(href)?;
+        let r = self
+            .send(
+                "REPORT",
+                coll.clone(),
+                Some("0"),
+                &[],
+                Some((
+                    xml::sync_collection(token),
+                    "application/xml; charset=utf-8",
+                )),
+            )
+            .await
+            // 403 heißt hier „Token ungültig“ (RFC 6578 Abschn. 3.2,
+            // DAV:valid-sync-token); die Anmeldung hat der Aufrufer gerade
+            // mit derselben Sammlung geprüft. Kein Anmeldefehler, sondern
+            // Rückfall auf den vollständigen Abgleich.
+            .map_err(|e| match e {
+                Error::LoginRejected => Error::DavStatus(403),
+                other => other,
+            })?;
+        if r.status != 207 {
+            return Err(Error::DavStatus(r.status));
+        }
+        let token = xml::sync_token(&r.body)?.ok_or(Error::Unparsable)?;
+        let mut out = SyncChanges {
+            token,
+            ..Default::default()
+        };
+        for resp in xml::multistatus(&r.body)? {
+            let Ok(u) = self.resolve(&resp.href) else {
+                continue;
+            };
+            if u.path() == coll.path() || !u.path().starts_with(coll.path()) {
+                continue;
+            }
+            let path = Self::path_of(&u);
+            if matches!(resp.status, Some(404) | Some(410)) {
+                out.removed.push(path);
+            } else if let Some(e) = resp.text(DAV, "getetag") {
+                out.changed.push((path, e));
+            }
+            if out.changed.len() + out.removed.len() > MAX_ITEMS {
+                return Err(Error::MessageTooLarge);
+            }
+        }
+        Ok(out)
     }
 
     /// Alle Einträge einer Sammlung mit ETag (Pfad, ETag).
@@ -527,6 +595,16 @@ impl DavClient {
 }
 
 /// Fehler, bei denen die Suche nicht mit der nächsten Adresse weitermacht.
+/// Ergebnis von [`DavClient::sync_changes`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncChanges {
+    pub token: String,
+    /// Geänderte oder neue Einträge (Pfad, ETag).
+    pub changed: Vec<(String, String)>,
+    /// Entfernte Einträge (Pfad).
+    pub removed: Vec<String>,
+}
+
 pub fn fatal(e: &Error) -> bool {
     matches!(
         e,

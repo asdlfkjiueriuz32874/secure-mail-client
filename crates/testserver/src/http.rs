@@ -134,6 +134,16 @@ impl HttpServer {
             .insert(format!("{method} {target}#{etag}"), reply);
     }
 
+    /// Antwort nur für Anfragen, deren Inhalt `needle` enthält (Vorrang vor
+    /// `route`); trennt z. B. `sync-collection` von Multiget (beide REPORT).
+    pub fn route_body(&self, method: &str, target: &str, needle: &str, reply: Reply) {
+        self.routes
+            .lock()
+            .unwrap()
+            .map
+            .insert(format!("{method} {target}~{needle}"), reply);
+    }
+
     pub fn requests(&self) -> Vec<Request> {
         self.routes.lock().unwrap().log.clone()
     }
@@ -172,6 +182,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         .iter()
         .find(|(k, _)| k == "if-match")
         .map(|(_, v)| v.clone());
+    let body_text = String::from_utf8_lossy(&body).into_owned();
     let reply = {
         let mut r = routes.lock().unwrap();
         r.log.push(Request {
@@ -180,8 +191,17 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             headers,
             body,
         });
-        if_match
-            .and_then(|e| r.map.get(&format!("{method} {target}#{e}")).cloned())
+        let prefix = format!("{method} {target}~");
+        let by_body = r
+            .map
+            .iter()
+            .filter_map(|(k, v)| k.strip_prefix(&prefix).map(|n| (n, v)))
+            .find(|(n, _)| body_text.contains(*n))
+            .map(|(_, v)| v.clone());
+        by_body
+            .or_else(|| {
+                if_match.and_then(|e| r.map.get(&format!("{method} {target}#{e}")).cloned())
+            })
             .or_else(|| r.map.get(&format!("{method} {target}")).cloned())
             .unwrap_or_else(|| Reply::status(404))
     };

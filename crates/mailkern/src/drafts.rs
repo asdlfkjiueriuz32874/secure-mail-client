@@ -59,6 +59,8 @@ pub struct StoredDraft {
     #[serde(flatten)]
     pub meta: ReplyMeta,
     pub updated: i64,
+    /// Angehängte Dateien (im Tresor).
+    pub attachments: Vec<AttachmentRef>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -174,11 +176,16 @@ pub fn get(conn: &Connection, account: &str, id: i64) -> Result<StoredDraft> {
                     forward_of: r.get(13)?,
                 },
                 updated: r.get(11)?,
+                attachments: Vec::new(),
             })
         },
     )
     .optional()?
     .ok_or(Error::NotFound)
+    .and_then(|mut d| {
+        d.attachments = draft_attachments(conn, account, id)?;
+        Ok(d)
+    })
 }
 
 pub fn list(conn: &Connection, account: &str) -> Result<Vec<DraftSummary>> {
@@ -229,4 +236,182 @@ pub fn forward_meta(message_id: i64, raw: &[u8]) -> ReplyMeta {
         forward_of: Some(message_id),
         ..Default::default()
     }
+}
+
+// ---------------------------------------------------------------------------
+// Anhänge beim Schreiben
+//
+// Die Datei wählt der Nutzer im Systemdialog, den der Kern öffnet; der Kern
+// liest sie und legt sie sofort im Tresor ab (verschlüsselte Datenbank, nie
+// als Klartextdatei). Die Oberfläche kennt nur Nummer, Name und Größe.
+// Beim Senden lädt der Kern die Anhänge selbst; danach werden sie gelöscht.
+// Nicht gebundene Anhänge (Schreibfenster ohne Entwurf verworfen) räumt
+// `purge_orphans` beim Entsperren auf.
+
+/// Ein abgelegter Anhang (für die Oberfläche).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentRef {
+    pub id: i64,
+    pub name: String,
+    pub mime: String,
+    pub size: usize,
+}
+
+/// Höchstzahl Anhänge je Nachricht.
+pub const MAX_COMPOSE_ATTACHMENTS: usize = 50;
+
+/// Typ aus der Dateiendung (nur für die Kennzeichnung im Anhang).
+pub fn mime_for(name: &str) -> &'static str {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "pdf" => "application/pdf",
+        "txt" | "log" | "md" => "text/plain",
+        "csv" => "text/csv",
+        "ics" => "text/calendar",
+        "vcf" => "text/vcard",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "zip" => "application/zip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "asc" => "application/pgp-keys",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Legt einen Anhang ab. `name` ist der Dateiname (bereinigt, steuert nie
+/// einen Pfad).
+pub fn add_attachment(
+    conn: &Connection,
+    account: &str,
+    name: &str,
+    data: &[u8],
+) -> Result<AttachmentRef> {
+    if data.len() > crate::send::MAX_ATTACHMENTS {
+        return Err(Error::InvalidInput("Anhang ist zu groß (höchstens 20 MB)"));
+    }
+    let name = crate::mime::clean_filename(name);
+    let name = if name.is_empty() {
+        "Anhang".to_owned()
+    } else {
+        name
+    };
+    let mime = mime_for(&name);
+    conn.execute(
+        "INSERT INTO compose_attachments (account_id, name, mime, data) VALUES (?1, ?2, ?3, ?4)",
+        params![account, name, mime, data],
+    )?;
+    Ok(AttachmentRef {
+        id: conn.last_insert_rowid(),
+        name,
+        mime: mime.to_owned(),
+        size: data.len(),
+    })
+}
+
+fn refs(conn: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<AttachmentRef>> {
+    let mut st = conn.prepare(sql)?;
+    let rows = st.query_map(p, |r| {
+        Ok(AttachmentRef {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            mime: r.get(2)?,
+            size: r.get::<_, i64>(3)? as usize,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Anhänge eines Entwurfs.
+pub fn draft_attachments(
+    conn: &Connection,
+    account: &str,
+    draft: i64,
+) -> Result<Vec<AttachmentRef>> {
+    refs(
+        conn,
+        "SELECT id, name, mime, length(data) FROM compose_attachments
+         WHERE account_id = ?1 AND draft_id = ?2 ORDER BY id",
+        &[&account, &draft],
+    )
+}
+
+/// Bindet die Anhänge `ids` an den Entwurf; andere bisher gebundene werden
+/// gelöscht (im Schreibfenster entfernt).
+pub fn bind_attachments(conn: &Connection, account: &str, draft: i64, ids: &[i64]) -> Result<()> {
+    let keep: Vec<i64> = ids.to_vec();
+    let old = draft_attachments(conn, account, draft)?;
+    for a in old.iter().filter(|a| !keep.contains(&a.id)) {
+        conn.execute("DELETE FROM compose_attachments WHERE id = ?1", [a.id])?;
+    }
+    for id in keep {
+        conn.execute(
+            "UPDATE compose_attachments SET draft_id = ?3
+             WHERE id = ?1 AND account_id = ?2 AND (draft_id IS NULL OR draft_id = ?3)",
+            params![id, account, draft],
+        )?;
+    }
+    Ok(())
+}
+
+/// Lädt die Anhänge `ids` des Kontos zum Senden. Fremde oder unbekannte
+/// Nummern: Fehler (nichts wird gesendet).
+pub fn load_attachments(
+    conn: &Connection,
+    account: &str,
+    ids: &[i64],
+) -> Result<Vec<crate::mime::Attachment>> {
+    if ids.len() > MAX_COMPOSE_ATTACHMENTS {
+        return Err(Error::InvalidInput("Zu viele Anhänge"));
+    }
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let a = conn
+            .query_row(
+                "SELECT name, mime, data FROM compose_attachments WHERE id = ?1 AND account_id = ?2",
+                params![id, account],
+                |r| {
+                    Ok(crate::mime::Attachment {
+                        name: r.get(0)?,
+                        mime: r.get(1)?,
+                        data: zeroize::Zeroizing::new(r.get(2)?),
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(Error::NotFound)?;
+        out.push(a);
+    }
+    Ok(out)
+}
+
+/// Löscht Anhänge (nach dem Ablegen im Postausgang oder beim Entfernen).
+pub fn remove_attachments(conn: &Connection, account: &str, ids: &[i64]) -> Result<()> {
+    for id in ids {
+        conn.execute(
+            "DELETE FROM compose_attachments WHERE id = ?1 AND account_id = ?2",
+            params![id, account],
+        )?;
+    }
+    Ok(())
+}
+
+/// Löscht nicht gebundene Anhänge, die älter als `max_age` Sekunden sind.
+pub fn purge_orphans(conn: &Connection, now: i64, max_age: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM compose_attachments WHERE draft_id IS NULL AND created < ?1",
+        [now - max_age],
+    )?)
 }

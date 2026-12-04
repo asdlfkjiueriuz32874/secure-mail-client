@@ -129,6 +129,8 @@ export interface ComposeDraft {
   forwardOf: number | null;
   /** Anhänge der weitergeleiteten Nachricht (nur zur Anzeige; die Daten holt der Kern). */
   forwardAttachments: { name: string; size: number }[];
+  /** Eigene Anhänge (im Tresor abgelegt). */
+  attachments: { id: number; name: string; mime: string; size: number }[];
 }
 
 export const emptyDraft = (): ComposeDraft => ({
@@ -145,6 +147,7 @@ export const emptyDraft = (): ComposeDraft => ({
   html: null,
   forwardOf: null,
   forwardAttachments: [],
+  attachments: [],
 });
 
 /** Gespeicherten Entwurf im Schreibfenster fortsetzen. */
@@ -161,6 +164,7 @@ export function fromStoredDraft(d: {
   protected: boolean;
   html?: string | null;
   forwardOf?: number | null;
+  attachments?: { id: number; name: string; mime: string; size: number }[];
 }): ComposeDraft {
   return {
     to: d.to,
@@ -176,6 +180,7 @@ export function fromStoredDraft(d: {
     html: d.html ?? null,
     forwardOf: d.forwardOf ?? null,
     forwardAttachments: [],
+    attachments: d.attachments ?? [],
   };
 }
 
@@ -350,4 +355,21 @@ export function normalizeHref(h: string): string {
   if (/^[^\s@/:]+@[^\s@/]+\.[^\s@/]+$/.test(t)) return `mailto:${t}`;
   if (!/^[a-z][a-z0-9+.-]*:/i.test(t) && /^[^\s]+\.[^\s]+/.test(t)) return `https://${t}`;
   return t;
+}
+
+/** Letzter Eintrag eines Empfängerfelds (nach dem letzten Komma/Semikolon). */
+export function lastRecipientToken(field: string): string {
+  const i = Math.max(field.lastIndexOf(","), field.lastIndexOf(";"));
+  return field.slice(i + 1).trim();
+}
+
+/** Ersetzt den letzten Eintrag durch „Name <adresse>, “. Anführungszeichen
+ *  um Namen mit Sonderzeichen, Steuerzeichen entfernt. */
+export function applyRecipient(field: string, s: { name: string; email: string }): string {
+  const i = Math.max(field.lastIndexOf(","), field.lastIndexOf(";"));
+  const head = i >= 0 ? field.slice(0, i + 1) + " " : "";
+  // eslint-disable-next-line no-control-regex
+  const name = s.name.replace(/[\u0000-\u001f"<>]/g, "").trim();
+  const entry = name && name !== s.email ? (/[,;@()]/.test(name) ? `"${name}" <${s.email}>` : `${name} <${s.email}>`) : s.email;
+  return `${head}${entry}, `;
 }
