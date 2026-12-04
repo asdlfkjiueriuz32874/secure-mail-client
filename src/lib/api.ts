@@ -190,6 +190,9 @@ export interface DraftInput {
   draftId: number | null;
   encrypt: boolean;
   sign: boolean;
+  /** HTML aus dem Editor; `null` bei „Nur Text“. Der Kern bereinigt es
+   *  (Allowlist) und erzeugt daraus die Textfassung. */
+  html: string | null;
 }
 
 /** Entwurfsinhalt (Empfängerfelder als eingegebener Text). */
@@ -201,6 +204,8 @@ export interface DraftFields {
   body: string;
   encrypt: boolean;
   sign: boolean;
+  /** HTML aus dem Editor; `null` bei „Nur Text“. */
+  html: string | null;
 }
 
 export interface StoredDraft extends DraftFields {

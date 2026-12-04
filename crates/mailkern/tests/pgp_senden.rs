@@ -768,3 +768,42 @@ fn kalenderantwort_verschluesselt_und_signiert_rundlauf() {
         [Signature::Good { .. }]
     ));
 }
+
+// ------------------------------------------------- HTML-Nachricht (Etappe 11)
+
+#[test]
+fn html_nachricht_verschluesselt_rundlauf() {
+    let e = env();
+    let mut d = entwurf(&["bob@example.org"], &[], &[]);
+    d.html = Some(format!(
+        "<p>Hallo <strong>{KANARIE}</strong></p><blockquote><p>Zitat</p></blockquote><script>alert(1)</script>"
+    ));
+    let out = e.senden(d, VOLL, false).unwrap();
+    assert!(!enthaelt(&out[0].raw, KANARIE), "HTML nur verschlüsselt");
+    assert!(
+        !enthaelt(&out[0].raw, "text/html"),
+        "Aufbau außen nicht sichtbar"
+    );
+    let m = e.oeffnen(&out[0].raw, &e.bob);
+    assert!(m.crypto.decrypt_error.is_none());
+    assert!(matches!(
+        m.crypto.signatures.as_slice(),
+        [Signature::Good { .. }]
+    ));
+    let innen = String::from_utf8_lossy(&m.content).to_string();
+    assert!(innen.contains("multipart/alternative"));
+    assert!(innen.contains("text/html"));
+    assert!(!innen.contains("<script"), "im Kern bereinigt");
+    // Textfassung aus dem bereinigten HTML, Zitat mit „> “.
+    assert!(m.view.text.contains(&format!("Hallo {KANARIE}")));
+    assert!(m.view.text.contains("> Zitat"));
+}
+
+#[test]
+fn html_antwort_auf_verschluesselte_nachricht_nur_verschluesselt() {
+    let e = env();
+    let mut d = entwurf(&["bob@example.org"], &[], &[]);
+    d.html = Some("<blockquote><p>geheimes Zitat</p></blockquote>".into());
+    let r = e.senden(d, Protection::default(), true);
+    assert!(matches!(r, Err(Error::ProtectedReply)));
+}

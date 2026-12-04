@@ -50,6 +50,9 @@ pub struct Draft {
     pub references: Vec<String>,
     /// Kalenderteil (iTIP-Antwort), vom Kern erzeugt, nie aus der Oberfläche.
     pub calendar: Option<CalendarPart>,
+    /// HTML aus dem Editor (fremde Eingabe). Wird im Kern bereinigt; die
+    /// Textfassung entsteht dann aus dem bereinigten HTML und ersetzt `body`.
+    pub html: Option<String>,
 }
 
 /// Kalenderteil einer Nachricht (`text/calendar`), z. B. Zu- oder Absage.
@@ -112,6 +115,8 @@ struct Parsed {
     references: Vec<String>,
     body: String,
     calendar: Option<CalendarPart>,
+    /// Bereinigtes HTML-Dokument für den `text/html`-Teil.
+    html: Option<String>,
 }
 
 fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
@@ -134,6 +139,20 @@ fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
     if d.body.len() > MAX_BODY || d.calendar.as_ref().is_some_and(|c| c.data.len() > MAX_BODY) {
         return Err(Error::InvalidInput("Text ist zu lang"));
     }
+    // HTML: verbindlich bereinigen; Textfassung aus dem bereinigten Inhalt.
+    let (body, html) = match &d.html {
+        Some(_) if d.calendar.is_some() => {
+            return Err(Error::InvalidInput("Nachricht kann nicht erstellt werden"));
+        }
+        Some(h) => {
+            let clean = crate::html::sanitize(h)?;
+            (
+                crate::html::to_text(&clean),
+                Some(crate::html::document(&clean)),
+            )
+        }
+        None => (d.body.replace("\r\n", "\n"), None),
+    };
     let from: Mailbox = format!("{} <{}>", account.name, account.email)
         .parse()
         .or_else(|_| account.email.parse())
@@ -153,8 +172,9 @@ fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
         in_reply_to,
         references,
         // Zeilenenden vereinheitlichen.
-        body: d.body.replace("\r\n", "\n"),
+        body,
         calendar: d.calendar.clone(),
+        html,
     })
 }
 
@@ -194,14 +214,32 @@ fn plain(p: &Parsed) -> Result<Vec<u8>> {
     let envelope = Envelope::new(Some(p.from.email.clone()), env_to)
         .map_err(|_| Error::InvalidInput("Empfängeradresse ist ungültig"))?;
     let b = b.envelope(envelope);
-    let built = match &p.calendar {
-        None => b
+    let built = match (&p.calendar, &p.html) {
+        // HTML-Nachricht: Textfassung und HTML als Alternativen. Beide Teile
+        // quoted-printable, damit Signatur und Verschlüsselung (PGP/MIME)
+        // unverändert darüber laufen.
+        (None, Some(html)) => b.multipart(
+            MultiPart::alternative()
+                .singlepart(
+                    SinglePart::builder()
+                        .header(ContentType::TEXT_PLAIN)
+                        .header(ContentTransferEncoding::QuotedPrintable)
+                        .body(p.body.clone()),
+                )
+                .singlepart(
+                    SinglePart::builder()
+                        .header(ContentType::TEXT_HTML)
+                        .header(ContentTransferEncoding::QuotedPrintable)
+                        .body(html.clone()),
+                ),
+        ),
+        (None, None) => b
             .header(ContentType::TEXT_PLAIN)
             .header(ContentTransferEncoding::QuotedPrintable)
             .body(p.body.clone()),
         // Einladungsantwort: Text und Kalenderteil als Alternativen
         // (RFC 6047, wie gängige Kalenderprogramme sie erwarten).
-        Some(cal) => {
+        (Some(cal), _) => {
             let ct = ContentType::parse(&format!(
                 "text/calendar; charset=utf-8; method={}",
                 cal.method

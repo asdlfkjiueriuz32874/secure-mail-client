@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import * as api from "./api";
-  import { fingerprint, keyProblemLabel, splitRecipients, type ComposeDraft } from "./format";
+  import { fingerprint, keyProblemLabel, splitRecipients, textToHtml, type ComposeDraft } from "./format";
+  import HtmlEditor from "./HtmlEditor.svelte";
 
   let {
     accountId,
@@ -22,6 +24,13 @@
   let chosen = $state(false);
   let draftId = $state<number | null>(null);
   let lastSaved = $state("");
+  // Format je Nachricht: HTML (Standard) oder „Nur Text“. Im HTML-Modus hält
+  // `body` die Textfassung des Editors (für Entwurfsliste und Leerprüfung);
+  // die verbindliche Textfassung erzeugt der Kern aus dem bereinigten HTML.
+  let format = $state<"html" | "text">("html");
+  let html = $state("");
+  let editorInit = $state("<p></p>");
+  let editorKey = $state(0);
   $effect.pre(() => {
     to = initial.to;
     cc = initial.cc;
@@ -30,6 +39,22 @@
     subject = initial.subject;
     body = initial.body;
     draftId = initial.draftId;
+    // Format und Editorinhalt nur aus der Vorbelegung, ohne Abhängigkeit
+    // von späteren Eingaben (sonst setzt jede Änderung den Editor zurück).
+    untrack(() => {
+      if (initial.draftId !== null) {
+        format = initial.html !== null ? "html" : "text";
+        editorInit = initial.html ?? "<p></p>";
+      } else {
+        format = "html";
+        // Antwort: leerer Absatz oben, darunter Einleitung und Zitat als
+        // Blockzitat (aus dem Textteil der Originalnachricht, maskiert).
+        editorInit =
+          initial.replyTo !== null ? `<p></p>${textToHtml(initial.body.trimStart())}` : textToHtml(initial.body);
+      }
+      html = format === "html" ? editorInit : "";
+      editorKey++;
+    });
     if (initial.encrypt !== null && initial.sign !== null) {
       // Fortgesetzter Entwurf: gespeicherte Wahl gilt.
       encrypt = initial.encrypt;
@@ -39,7 +64,7 @@
     if (initial.encrypted) encrypt = true;
     if (initial.draftId !== null) {
       // Unveränderter Entwurf wird nicht erneut gespeichert.
-      lastSaved = JSON.stringify({ to, cc, bcc, subject, body, encrypt, sign });
+      lastSaved = JSON.stringify({ to, cc, bcc, subject, body, encrypt, sign, html: untrack(() => (format === "html" ? html : null)) });
     }
   });
   let busy = $state(false);
@@ -118,7 +143,18 @@
   let closed = false;
   let saving: Promise<void> = Promise.resolve();
   let savedAt = $state<Date | null>(null);
-  const fields = $derived<api.DraftFields>({ to, cc, bcc, subject, body, encrypt, sign });
+  const fields = $derived<api.DraftFields>({ to, cc, bcc, subject, body, encrypt, sign, html: format === "html" ? html : null });
+
+  function setFormat(next: "html" | "text") {
+    if (next === format) return;
+    if (next === "html") {
+      editorInit = textToHtml(body);
+      html = editorInit;
+      editorKey++;
+    }
+    // Zu „Nur Text“: `body` hält bereits die Textfassung des Editors.
+    format = next;
+  }
   const snapshot = $derived(JSON.stringify(fields));
   const empty = $derived(!to.trim() && !cc.trim() && !bcc.trim() && !subject.trim() && !body.trim());
 
@@ -193,6 +229,7 @@
         draftId,
         encrypt: willEncrypt,
         sign,
+        html: format === "html" ? html : null,
       });
       onDone();
     } catch (e) {
@@ -215,7 +252,31 @@
     <button type="button" class="link" onclick={() => (showBcc = true)}>Bcc hinzufügen</button>
   {/if}
   <label>Betreff <input bind:value={subject} maxlength="500" /></label>
-  <label>Text <textarea bind:value={body} rows="14"></textarea></label>
+  <div class="bodyhead">
+    <span class="lbl" id="text-label">Text</span>
+    <label class="check plainswitch">
+      <input
+        type="checkbox"
+        checked={format === "text"}
+        onchange={(e) => setFormat(e.currentTarget.checked ? "text" : "html")}
+        data-testid="nur-text"
+      />
+      Nur Text
+    </label>
+  </div>
+  {#if format === "html"}
+    {#key editorKey}
+      <HtmlEditor
+        content={editorInit}
+        onchange={(h, t) => {
+          html = h;
+          body = t;
+        }}
+      />
+    {/key}
+  {:else}
+    <textarea bind:value={body} rows="14" aria-labelledby="text-label" data-testid="text-eingabe"></textarea>
+  {/if}
 
   <fieldset class="protection" data-testid="schutz">
     <legend>Schutz</legend>
@@ -333,6 +394,21 @@
   }
   h2 {
     margin: 0;
+  }
+  .bodyhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .bodyhead .lbl {
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+  .plainswitch {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    color: var(--text);
   }
   textarea {
     font: inherit;

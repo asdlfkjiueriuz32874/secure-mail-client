@@ -186,11 +186,13 @@ describe("Compose", () => {
       recipients: [{ email: "bob@example.org", fingerprint: fpr, problem: null }],
     };
     oeffnen({ ...emptyDraft(), to: "bob@example.org" });
+    // HTML ist Standard; dieser Test prüft „Nur Text“ (HTML siehe HtmlEditor.test.ts).
+    await fireEvent.click(screen.getByTestId("nur-text"));
     await fireEvent.input(screen.getByLabelText("Text"), { target: { value: "Halbfertiger Text" } });
     await waitFor(() => expect(api.saveDraft).toHaveBeenCalled(), { timeout: 3000 });
     const [konto, id, bezug, inhalt] = vi.mocked(api.saveDraft).mock.calls.at(-1)!;
     expect([konto, id, bezug]).toEqual(["a", null, null]);
-    expect(inhalt).toMatchObject({ to: "bob@example.org", body: "Halbfertiger Text", encrypt: true, sign: true });
+    expect(inhalt).toMatchObject({ to: "bob@example.org", body: "Halbfertiger Text", encrypt: true, sign: true, html: null });
     await screen.findByTestId("gespeichert");
 
     await waitFor(() => expect(senden().disabled).toBe(false));

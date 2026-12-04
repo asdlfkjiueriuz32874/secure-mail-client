@@ -31,6 +31,8 @@ pub struct DraftData {
     pub body: String,
     pub encrypt: bool,
     pub sign: bool,
+    /// HTML aus dem Editor (`None`: Nur Text). Wird beim Speichern bereinigt.
+    pub html: Option<String>,
 }
 
 /// Antwortbezug, vom Kern ermittelt.
@@ -77,15 +79,21 @@ fn validate(d: &DraftData) -> Result<()> {
     if d.subject.chars().count() > MAX_SUBJECT_CHARS {
         return Err(Error::InvalidInput("Betreff ist zu lang"));
     }
-    if d.body.len() > MAX_BODY {
+    if d.body.len() > MAX_BODY || d.html.as_ref().is_some_and(|h| h.len() > MAX_BODY) {
         return Err(Error::InvalidInput("Text ist zu lang"));
     }
     Ok(())
 }
 
+/// HTML eines Entwurfs bereinigen (wie beim Senden), bevor es in den Tresor geht.
+fn clean_html(d: &DraftData) -> Result<Option<String>> {
+    d.html.as_deref().map(crate::html::sanitize).transpose()
+}
+
 /// Legt einen Entwurf an.
 pub fn insert(conn: &Connection, account: &str, d: &DraftData, meta: &ReplyMeta) -> Result<i64> {
     validate(d)?;
+    let html = clean_html(d)?;
     let n: i64 = conn.query_row(
         "SELECT count(*) FROM drafts WHERE account_id = ?1",
         [account],
@@ -96,8 +104,8 @@ pub fn insert(conn: &Connection, account: &str, d: &DraftData, meta: &ReplyMeta)
     }
     conn.execute(
         "INSERT INTO drafts (account_id, to_addrs, cc_addrs, bcc_addrs, subject, body,
-                             encrypt, sign, reply_to, protected, in_reply_to, refs)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                             encrypt, sign, reply_to, protected, in_reply_to, refs, html)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             account,
             d.to,
@@ -111,6 +119,7 @@ pub fn insert(conn: &Connection, account: &str, d: &DraftData, meta: &ReplyMeta)
             meta.protected,
             meta.in_reply_to,
             meta.references.join(" "),
+            html,
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -119,12 +128,13 @@ pub fn insert(conn: &Connection, account: &str, d: &DraftData, meta: &ReplyMeta)
 /// Ändert den Inhalt. Antwortbezug und Schutzpflicht bleiben unverändert.
 pub fn update(conn: &Connection, account: &str, id: i64, d: &DraftData) -> Result<()> {
     validate(d)?;
+    let html = clean_html(d)?;
     let n = conn.execute(
         "UPDATE drafts SET to_addrs = ?3, cc_addrs = ?4, bcc_addrs = ?5, subject = ?6,
-                body = ?7, encrypt = ?8, sign = ?9, updated = unixepoch()
+                body = ?7, encrypt = ?8, sign = ?9, html = ?10, updated = unixepoch()
          WHERE id = ?1 AND account_id = ?2",
         params![
-            id, account, d.to, d.cc, d.bcc, d.subject, d.body, d.encrypt, d.sign
+            id, account, d.to, d.cc, d.bcc, d.subject, d.body, d.encrypt, d.sign, html
         ],
     )?;
     if n == 0 {
@@ -136,7 +146,7 @@ pub fn update(conn: &Connection, account: &str, id: i64, d: &DraftData) -> Resul
 pub fn get(conn: &Connection, account: &str, id: i64) -> Result<StoredDraft> {
     conn.query_row(
         "SELECT to_addrs, cc_addrs, bcc_addrs, subject, body, encrypt, sign,
-                reply_to, protected, in_reply_to, refs, updated
+                reply_to, protected, in_reply_to, refs, updated, html
          FROM drafts WHERE id = ?1 AND account_id = ?2",
         params![id, account],
         |r| {
@@ -151,6 +161,7 @@ pub fn get(conn: &Connection, account: &str, id: i64) -> Result<StoredDraft> {
                     body: r.get(4)?,
                     encrypt: r.get(5)?,
                     sign: r.get(6)?,
+                    html: r.get(12)?,
                 },
                 meta: ReplyMeta {
                     reply_to: r.get(7)?,

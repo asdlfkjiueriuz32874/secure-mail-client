@@ -37,6 +37,9 @@ pub struct DraftFields {
     body: String,
     encrypt: bool,
     sign: bool,
+    /// HTML aus dem Editor; fehlt oder `null` bei „Nur Text“.
+    #[serde(default)]
+    html: Option<String>,
 }
 
 impl From<DraftFields> for DraftData {
@@ -49,6 +52,7 @@ impl From<DraftFields> for DraftData {
             body: f.body,
             encrypt: f.encrypt,
             sign: f.sign,
+            html: f.html,
         }
     }
 }
