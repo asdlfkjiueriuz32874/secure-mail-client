@@ -16,6 +16,7 @@ function result(text: string, extra: Partial<NonNullable<ReadResult["view"]>> = 
       text,
       truncated: false,
       fromHtml: false,
+      hasHtml: false,
       attachments: [],
       ...extra,
     },

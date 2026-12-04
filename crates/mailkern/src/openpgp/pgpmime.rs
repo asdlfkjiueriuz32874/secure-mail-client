@@ -220,6 +220,7 @@ pub fn open(raw: &[u8], secrets: &[Cert], publics: &[Cert]) -> Result<Opened> {
                         attachments: Vec::new(),
                         truncated: false,
                         from_html: false,
+                        has_html: false,
                         ..outer
                     };
                     return Ok(Opened {
@@ -264,6 +265,7 @@ pub fn open(raw: &[u8], secrets: &[Cert], publics: &[Cert]) -> Result<Opened> {
         text: inner.text,
         truncated: inner.truncated,
         from_html: inner.from_html,
+        has_html: inner.has_html,
         attachments: inner.attachments,
     };
     Ok(Opened {

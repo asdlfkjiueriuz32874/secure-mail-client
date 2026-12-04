@@ -164,8 +164,33 @@ export interface MessageView {
   text: string;
   truncated: boolean;
   fromHtml: boolean;
+  /** Es gibt eine HTML-Fassung (abgeschottete Ansicht möglich). */
+  hasHtml: boolean;
   attachments: AttachmentInfo[];
 }
+
+/** Link aus der HTML-Fassung; das Ziel wird vor dem Öffnen angezeigt. */
+export interface HtmlLink {
+  number: number;
+  href: string;
+  text: string;
+  /** mailto: Adresse für das Schreibfenster. */
+  mail: string | null;
+}
+
+export interface HtmlView {
+  /** Adresse für den abgeschotteten Rahmen; null: keine HTML-Fassung. */
+  url: string | null;
+  token: string | null;
+  links: HtmlLink[];
+  remoteImages: number;
+  loadedImages: number;
+}
+
+export const htmlView = (accountId: string, messageId: number, loadImages: boolean) =>
+  invoke<HtmlView>("html_view", { accountId, messageId, loadImages });
+/** Öffnet Link Nummer `number` im Browser; das Ziel bestimmt der Kern. */
+export const openLink = (token: string, number: number) => invoke<void>("open_link", { token, number });
 
 export type SignatureStatus =
   | { kind: "good"; fingerprint: string; signer: string; senderMatches: boolean }

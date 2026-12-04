@@ -6,6 +6,7 @@ mod backup;
 mod crypto;
 mod dav;
 mod drafts;
+mod html;
 mod invite;
 mod keys;
 mod mail;
@@ -54,6 +55,8 @@ pub(crate) struct AppState {
     pub(crate) key_drop: std::sync::atomic::AtomicBool,
     /// Benachrichtigungen (neue Mails, Erinnerungen).
     pub(crate) notify: notify::Notifier,
+    /// Abgeschottete HTML-Ansichten (nur Arbeitsspeicher, bis zur Sperre).
+    pub(crate) html_views: html::Views,
 }
 
 impl AppState {
@@ -72,6 +75,7 @@ impl AppState {
         self.creds_cache.lock();
         self.pending_keys.clear();
         self.found_keys.clear();
+        self.html_views.clear();
     }
 
     /// Verwirft den (gesperrten) Tresor und löscht seine Dateien.
@@ -393,6 +397,22 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        // Nur für den Kern (Links aus der HTML-Ansicht); die Oberfläche hat
+        // keine opener-Rechte in den Capabilities.
+        .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol(html::SCHEME, |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let resp = match app.try_state::<Arc<AppState>>() {
+                    Some(state) => html::respond(&state, &request),
+                    None => tauri::http::Response::builder()
+                        .status(404)
+                        .body(Vec::new())
+                        .unwrap_or_default(),
+                };
+                responder.respond(resp);
+            });
+        })
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![tray::HIDDEN_ARG]),
@@ -426,6 +446,7 @@ pub fn run() {
                 found_keys: Default::default(),
                 key_drop: Default::default(),
                 notify: Default::default(),
+                html_views: Default::default(),
             });
             // Erscheinungsbild der Titelleiste schon vor dem Entsperren setzen.
             if let Ok(cfg) = app.path().app_config_dir() {
@@ -474,6 +495,8 @@ pub fn run() {
             backup::backup_create,
             backup::backup_restore,
             backup::vault_reset,
+            html::html_view,
+            html::open_link,
             accounts::list_accounts,
             accounts::add_account,
             accounts::delete_account,

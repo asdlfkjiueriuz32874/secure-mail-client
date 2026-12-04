@@ -690,6 +690,14 @@
             onImportCalendar={selected && openId !== null
               ? (index) => (importIcs = { accountId: selected!.accountId, messageId: openId!, index })
               : undefined}
+            onHtml={selected && openId !== null
+              ? (loadImages) => api.htmlView(selected!.accountId, openId!, loadImages)
+              : undefined}
+            onOpenLink={(token, number) => api.openLink(token, number)}
+            onWriteTo={(address) => {
+              const acc = selected?.accountId ?? accounts[0]?.id;
+              if (acc) void signed(acc, { ...emptyDraft(), to: address }).then((draft) => showPane({ kind: "compose", accountId: acc, draft }));
+            }}
           />
         {:else if openId !== null}
           <p class="hint">Wird geladen …</p>
