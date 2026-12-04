@@ -377,3 +377,27 @@ pub fn forget_account_password(
     }
     Ok(())
 }
+
+/// Signatur eines Mailkontos (reiner Text).
+#[tauri::command]
+pub fn account_signature_get(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+) -> CmdResult<String> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| mailkern::account::signature(c, &account_id))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn account_signature_set(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    text: String,
+) -> CmdResult<()> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| mailkern::account::set_signature(c, &account_id, &text))
+        .map_err(|e| e.to_string())
+}

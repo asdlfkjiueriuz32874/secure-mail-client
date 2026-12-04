@@ -6,6 +6,30 @@
   let accounts = $state<api.Account[]>([]);
   // Gewähltes Konto in der Liste (Master-Detail).
   let selectedId = $state<string | null>(null);
+  // Signatur je Konto (im Tresor).
+  let sigs = $state<Record<string, string>>({});
+  let sigDraft = $state<{ id: string; text: string } | null>(null);
+  $effect(() => {
+    const id = current?.id;
+    if (!id || sigs[id] !== undefined) return;
+    api.accountSignatureGet(id).then(
+      (t) => (sigs = { ...sigs, [id]: t }),
+      () => {},
+    );
+  });
+  async function saveSig(a: { id: string }) {
+    if (!sigDraft || sigDraft.id !== a.id) return;
+    error = "";
+    try {
+      await api.accountSignatureSet(a.id, sigDraft.text);
+      sigs = { ...sigs, [a.id]: sigDraft.text.trim() };
+      sigDraft = null;
+      info = "Signatur gespeichert.";
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
+
   const current = $derived(accounts.find((a) => a.id === selectedId) ?? accounts[0] ?? null);
   let busy = $state(false);
   let error = $state("");
@@ -236,6 +260,23 @@
               <option value={m}>{m === 1 ? "jede Minute" : `alle ${m} Minuten`}</option>
             {/each}
           </select>
+        </dd>
+        <dt><label for={`sig-${a.id}`}>Signatur</label></dt>
+        <dd class="sig">
+          {#key a.id}
+            <textarea
+              id={`sig-${a.id}`}
+              rows="4"
+              maxlength="4000"
+              value={sigs[a.id] ?? ""}
+              oninput={(e) => (sigDraft = { id: a.id, text: e.currentTarget.value })}
+              data-testid="signatur"
+            ></textarea>
+          {/key}
+          <div class="sigrow">
+            <button type="button" class="small secondary" onclick={() => saveSig(a)} disabled={sigDraft?.id !== a.id} data-testid="signatur-speichern">Signatur speichern</button>
+            <small class="hint">Wird neuen Nachrichten, Antworten und Weiterleitungen angefügt (mit „-- “ davor).</small>
+          </div>
         </dd>
       </dl>
       <div class="actions">
@@ -479,5 +520,17 @@
   .summary li.warn {
     color: var(--danger);
     font-weight: 600;
+  }
+  .sig textarea {
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+  }
+  .sigrow {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+    margin-top: var(--sp-1);
   }
 </style>

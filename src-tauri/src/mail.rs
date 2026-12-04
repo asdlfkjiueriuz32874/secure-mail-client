@@ -487,3 +487,107 @@ pub async fn delete_messages(
     }
     result
 }
+
+/// Führt eine IMAP-Aktion für ein Konto aus (nicht gleichzeitig mit einem
+/// Abgleich desselben Kontos; Sperre bricht ab). Danach baldiger Abgleich.
+async fn with_session<T, F>(
+    app: &AppHandle,
+    state: &AppState,
+    account_id: &str,
+    f: F,
+) -> CmdResult<T>
+where
+    F: for<'a> FnOnce(
+        &'a VaultDb,
+        &'a mut mailkern::imap::ImapSession,
+        &'a str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = mailkern::Result<T>> + Send + 'a>,
+    >,
+{
+    let db = db(state)?;
+    let acc = db.run(|c| account::get(c, account_id)).map_err(kern)?;
+    if !state.running.start(&acc.id) {
+        return Err(
+            "Für dieses Konto läuft gerade ein Abgleich. Bitte gleich erneut versuchen.".into(),
+        );
+    }
+    let result = async {
+        let password = state
+            .creds
+            .load(&CredentialKey::new(&acc, Service::Imap))
+            .map_err(kern)?
+            .ok_or_else(|| kern(mailkern::Error::MissingCredentials))?;
+        crate::cancellable(state, async {
+            let mut s = imap::connect(&acc.imap, &acc.username, &password, &state.trust).await?;
+            let r = f(&db, &mut s, &acc.id).await;
+            let _ = s.logout().await;
+            r
+        })
+        .await
+    }
+    .await;
+    state.running.stop(&acc.id);
+    if result.is_ok() {
+        sync_soon(app, &acc.id);
+    }
+    result
+}
+
+/// Nachrichten in einen anderen Ordner desselben Kontos verschieben.
+#[tauri::command]
+pub async fn move_messages(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    folder_id: i64,
+    message_ids: Vec<i64>,
+    target_folder_id: i64,
+) -> CmdResult<usize> {
+    let db = db(&state)?;
+    let plan = db
+        .run(|c| {
+            mailkern::actions::move_plan(c, &account_id, folder_id, &message_ids, target_folder_id)
+        })
+        .map_err(kern)?;
+    with_session(&app, &state, &account_id, move |db, s, acc| {
+        Box::pin(async move { mailkern::actions::execute_move(db, s, acc, &plan).await })
+    })
+    .await
+}
+
+/// Nachrichten in den Archivordner des Kontos verschieben.
+#[tauri::command]
+pub async fn archive_messages(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    folder_id: i64,
+    message_ids: Vec<i64>,
+) -> CmdResult<usize> {
+    let db = db(&state)?;
+    let target = db
+        .run(|c| mailkern::actions::archive_folder(c, &account_id))
+        .map_err(kern)?
+        .ok_or("Dieses Konto hat keinen Archivordner.")?;
+    move_messages(app, state, account_id, folder_id, message_ids, target).await
+}
+
+/// Markierung setzen oder entfernen (`flagged`: Fahne, `seen`: gelesen).
+#[tauri::command]
+pub async fn set_message_flag(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    folder_id: i64,
+    message_ids: Vec<i64>,
+    flag: mailkern::actions::Flag,
+    on: bool,
+) -> CmdResult<usize> {
+    with_session(&app, &state, &account_id, move |db, s, acc| {
+        Box::pin(async move {
+            mailkern::actions::set_flag(db, s, acc, folder_id, &message_ids, flag, on).await
+        })
+    })
+    .await
+}

@@ -26,7 +26,7 @@
   import Drafts from "./Drafts.svelte";
   import Icon from "./Icon.svelte";
   import type { Mode } from "./ModeSwitch.svelte";
-  import { emptyDraft, forwardDraft, fromStoredDraft, replyDraft, type ComposeDraft } from "./format";
+  import { emptyDraft, forwardDraft, fromStoredDraft, insertSignature, replyDraft, type ComposeDraft } from "./format";
 
   let {
     onsettings = () => {},
@@ -81,6 +81,9 @@
   // Wechsel bricht ab, ohne Fensterfokus pausiert der Zeitgeber.
   const dwell = new DwellTimer(READ_AFTER_MS, () => void markOpenRead());
   let dwellFor: number | null = null;
+  // Von Hand als ungelesen markiert: bis zum Öffnen einer anderen Nachricht
+  // nicht automatisch wieder als gelesen markieren.
+  let keepUnread = $state<number | null>(null);
 
   async function markOpenRead() {
     const at = openAt ?? selected;
@@ -102,7 +105,7 @@
     const shown = reading !== null && pane.kind === "read" && !prefs.readerCollapsed;
     const row = rows.find((m) => m.id === id);
     const unread = row ? !row.seen : true;
-    if (id !== null && shown && unread) {
+    if (id !== null && shown && unread && keepUnread !== id) {
       if (dwellFor !== id) {
         dwellFor = id;
         dwell.start(typeof document === "undefined" || document.hasFocus());
@@ -204,8 +207,15 @@
     if (p.kind !== "read" && prefs.readerCollapsed) prefs.setReaderCollapsed(false);
   }
 
-  function compose(accountId: string) {
-    showPane({ kind: "compose", accountId, draft: emptyDraft() });
+  // Neue Entwürfe erhalten die Signatur des Kontos (unter dem eigenen
+  // Text, über dem Zitat). Fortgesetzte Entwürfe bleiben unverändert.
+  async function signed(accountId: string, d: ComposeDraft): Promise<ComposeDraft> {
+    const sig = await api.accountSignatureGet(accountId).catch(() => "");
+    return { ...d, body: insertSignature(d.body, sig) };
+  }
+
+  async function compose(accountId: string) {
+    showPane({ kind: "compose", accountId, draft: await signed(accountId, emptyDraft()) });
   }
 
   async function reply(all: boolean) {
@@ -217,7 +227,7 @@
     await guard(async () => {
       const info = await api.replyInfo(accountId, messageId);
       const intro = `${info.from || "Absender"} schrieb:`;
-      showPane({ kind: "compose", accountId, draft: replyDraft(info, messageId, own, all, intro) });
+      showPane({ kind: "compose", accountId, draft: await signed(accountId, replyDraft(info, messageId, own, all, intro)) });
     });
   }
 
@@ -230,8 +240,65 @@
     const messageId = openId;
     await guard(async () => {
       const info = await api.forwardInfo(accountId, messageId);
-      showPane({ kind: "compose", accountId, draft: forwardDraft(info, messageId) });
+      showPane({ kind: "compose", accountId, draft: await signed(accountId, forwardDraft(info, messageId)) });
     });
+  }
+
+  // ------------------------------------------- Verschieben, Archivieren, Markieren
+  const at = $derived(openAt ?? selected);
+  const openRow = $derived(rows.find((m) => m.id === openId) ?? null);
+  const archiveId = $derived(at ? (folders[at.accountId]?.find((f) => f.specialUse === "archive")?.id ?? null) : null);
+  const moveTargets = $derived(
+    at ? (folders[at.accountId] ?? []).filter((f) => f.selectable && f.id !== at.folderId) : [],
+  );
+  let moveOpen = $state(false);
+  let acting = $state(false);
+
+  async function afterMove(accountId: string) {
+    openId = null;
+    reading = null;
+    moveOpen = false;
+    await loadMessages();
+    await loadFolders(accountId);
+  }
+
+  async function moveOpenTo(target: number) {
+    const a = at;
+    if (!a || openId === null) return;
+    acting = true;
+    await guard(async () => {
+      await api.moveMessages(a.accountId, a.folderId, [openId!], target);
+      await afterMove(a.accountId);
+    });
+    acting = false;
+  }
+
+  async function archiveOpen() {
+    const a = at;
+    if (!a || openId === null) return;
+    acting = true;
+    await guard(async () => {
+      await api.archiveMessages(a.accountId, a.folderId, [openId!]);
+      await afterMove(a.accountId);
+    });
+    acting = false;
+  }
+
+  async function toggleFlag(flag: "flagged" | "seen") {
+    const a = at;
+    const row = openRow;
+    if (!a || !row) return;
+    const on = flag === "flagged" ? !row.flagged : !row.seen;
+    acting = true;
+    await guard(async () => {
+      await api.setMessageFlag(a.accountId, a.folderId, [row.id], flag, on);
+      if (flag === "seen" && !on) keepUnread = row.id;
+      const patch = <T extends { id: number }>(m: T): T => (m.id === row.id ? { ...m, [flag]: on } : m);
+      messages = messages.map(patch);
+      hits = hits.map(patch);
+      await loadFolders(a.accountId);
+    });
+    acting = false;
   }
 
   async function loadAccounts() {
@@ -349,6 +416,8 @@
     if (!at) return;
     pane = { kind: "read" };
     confirmDelete = false;
+    moveOpen = false;
+    if (keepUnread !== m.id) keepUnread = null;
     openAt = at;
     openId = m.id;
     reading = null;
@@ -404,7 +473,7 @@
       await loadAccounts();
       const to = composeTo?.address;
       const first = selected?.accountId ?? accounts[0]?.id;
-      if (to && first) showPane({ kind: "compose", accountId: first, draft: { ...emptyDraft(), to } });
+      if (to && first) void signed(first, { ...emptyDraft(), to }).then((draft) => showPane({ kind: "compose", accountId: first, draft }));
     });
     const unlisten = api.onSync((e) => {
       const next = new Set(syncing);
@@ -489,7 +558,15 @@
           <Icon name="forward" />
         </button>
         <span class="sep" role="separator"></span>
-        <button type="button" class="iconbtn" aria-label="Archivieren (folgt)" title="Archivieren – folgt in einer späteren Etappe" aria-disabled="true">
+        <button
+          type="button"
+          class="iconbtn"
+          aria-label="Archivieren"
+          title={archiveId === null ? "Archivieren – dieses Konto hat keinen Archivordner" : "Archivieren"}
+          disabled={acting || openId === null || !reading || pane.kind !== "read" || archiveId === null || at?.folderId === archiveId}
+          onclick={archiveOpen}
+          data-testid="archivieren"
+        >
           <Icon name="archive" />
         </button>
         <button
@@ -512,8 +589,53 @@
             {/if}
           </span>
         </button>
-        <button type="button" class="iconbtn" aria-label="Markieren (folgt)" title="Markieren – folgt in einer späteren Etappe" aria-disabled="true">
+        <span class="movewrap">
+          <button
+            type="button"
+            class="iconbtn"
+            aria-label="Verschieben …"
+            title="In Ordner verschieben"
+            aria-haspopup="listbox"
+            aria-expanded={moveOpen}
+            disabled={acting || openId === null || !reading || pane.kind !== "read" || moveTargets.length === 0}
+            onclick={() => (moveOpen = !moveOpen)}
+            data-testid="verschieben"
+          >
+            <Icon name="folder" />
+          </button>
+          {#if moveOpen}
+            <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+            <ul class="movelist" role="listbox" aria-label="Zielordner" tabindex="-1" onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); moveOpen = false; } }}>
+              {#each moveTargets as f (f.id)}
+                <li role="option" aria-selected="false">
+                  <button type="button" onclick={() => moveOpenTo(f.id)} data-testid="ziel-ordner">{folderLabel(f)}</button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </span>
+        <button
+          type="button"
+          class="iconbtn"
+          aria-label="Markieren"
+          aria-pressed={openRow?.flagged ?? false}
+          title={openRow?.flagged ? "Markierung entfernen" : "Markieren"}
+          disabled={acting || !openRow || pane.kind !== "read"}
+          onclick={() => toggleFlag("flagged")}
+          data-testid="markieren"
+        >
           <Icon name="flag" />
+        </button>
+        <button
+          type="button"
+          class="iconbtn"
+          aria-label={openRow && !openRow.seen ? "Als gelesen markieren" : "Als ungelesen markieren"}
+          title={openRow && !openRow.seen ? "Als gelesen markieren" : "Als ungelesen markieren"}
+          disabled={acting || !openRow || pane.kind !== "read"}
+          onclick={() => toggleFlag("seen")}
+          data-testid="ungelesen"
+        >
+          <Icon name="unread" />
         </button>
         <span class="grow"></span>
         <button
@@ -663,5 +785,41 @@
     border-left: 3px solid var(--danger);
     background: var(--danger-bg);
     border-radius: 0 var(--radius-s) var(--radius-s) 0;
+  }
+  .movewrap {
+    position: relative;
+    display: inline-flex;
+  }
+  .movelist {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 15;
+    min-width: 200px;
+    max-height: 320px;
+    overflow: auto;
+    margin: 4px 0 0;
+    padding: var(--sp-1);
+    list-style: none;
+    background: var(--bg-content);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-m);
+    box-shadow: var(--shadow-dialog);
+  }
+  .movelist button {
+    all: unset;
+    box-sizing: border-box;
+    display: block;
+    width: 100%;
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--radius-s);
+    cursor: pointer;
+    color: var(--text);
+  }
+  .movelist button:hover,
+  .movelist button:focus-visible {
+    background: var(--sel-bg);
+    color: var(--on-accent);
+    outline: none;
   }
 </style>

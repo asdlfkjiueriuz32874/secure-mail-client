@@ -311,6 +311,17 @@ export const autostartGet = () => invoke<boolean>("autostart_get");
 export const autostartSet = (on: boolean) => invoke<boolean>("autostart_set", { on });
 export const trayAvailable = () => invoke<boolean>("tray_available");
 
+// Etappe 15: Verschieben, Archivieren, Markieren, Signatur
+export const moveMessages = (accountId: string, folderId: number, messageIds: number[], targetFolderId: number) =>
+  invoke<number>("move_messages", { accountId, folderId, messageIds, targetFolderId });
+export const archiveMessages = (accountId: string, folderId: number, messageIds: number[]) =>
+  invoke<number>("archive_messages", { accountId, folderId, messageIds });
+export const setMessageFlag = (accountId: string, folderId: number, messageIds: number[], flag: "flagged" | "seen", on: boolean) =>
+  invoke<number>("set_message_flag", { accountId, folderId, messageIds, flag, on });
+export const accountSignatureGet = (accountId: string) => invoke<string>("account_signature_get", { accountId });
+export const accountSignatureSet = (accountId: string, text: string) =>
+  invoke<void>("account_signature_set", { accountId, text });
+
 export const sendMessage = (accountId: string, draft: DraftInput) =>
   invoke<number>("send_message", { accountId, draft });
 export const listOutbox = (accountId: string) => invoke<OutboxItem[]>("list_outbox", { accountId });

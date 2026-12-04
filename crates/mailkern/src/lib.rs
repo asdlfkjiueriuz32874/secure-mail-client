@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod account;
+pub mod actions;
 pub mod credentials;
 pub mod dav;
 pub mod decrypted;
