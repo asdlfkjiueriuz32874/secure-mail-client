@@ -93,6 +93,9 @@ Diese Entscheidungen gelten vor dem Konzept. Sie werden nicht ohne neue Entschei
 | Merge-Freigabe | Unabhängige Zustimmung durch zweite Person | Der Inhaber prüft und merged selbst; die KI merged nie. |
 | npm audit | Blockiert ab High | Blockiert bereits ab Low (strenger). |
 | Fehlender Empfängerschlüssel | Versand blockieren oder ausdrückliche Wahl | Fehlt für einen Empfänger (auch Bcc) ein gültiger Schlüssel, geht die Nachricht an alle Empfänger unverschlüsselt (mit eigenem Schlüssel signiert). Das Schreibfenster zeigt das vor dem Senden an und nennt die betroffenen Empfänger. Ausnahme: Antworten auf verschlüsselte Nachrichten bleiben gesperrt („Geschütztes Zitat nie in unverschlüsselter Antwort“). |
+| Darstellungseinstellungen | Klartextspuren nie in WebView-Persistenz | Erscheinungsbild, Breite der Nachrichtenliste und eingeklappter Lesebereich liegen in `ui.json` im Konfigurationsordner der App (außerhalb des Tresors, nur vom Rust-Kern geschrieben, keine Maildaten), damit der Sperrbildschirm im gewählten Erscheinungsbild erscheint. Die zuletzt gewählte Nachricht bleibt im Tresor. |
+| HTML-Mails | HTML nur nach bewusster Auswahl in getrennter Ansicht | Bis zur HTML-Etappe wird HTML nicht angezeigt; die HTML-Fassung steht als Anhang „Nachricht.html“ bereit (Speichern nur nach Bestätigung). |
+| macOS-Titelleiste | – | Titelleiste „Overlay“ mit sichtbaren Fensterknöpfen, aber ohne durchscheinende Seitenleiste: `macOSPrivateApi` wird nicht aktiviert. |
 
 ## 9. CI-Pflichtprüfungen
 
@@ -111,3 +114,22 @@ Fehlende Lockfiles, eine fehlgeschlagene Datenbankabfrage oder ein blockierender
 ## 11. Erst ab Pilot
 
 Echte Konten nach bestandener Abnahme, verifizierbare und signierte Installationspakete, SBOM, Herkunftsnachweis, signierte Updates.
+
+## 12. Design-Vorgaben
+
+Verbindlich für jede Oberfläche (Mail, Kalender, Kontakte, Einstellungen). Vorbild ist die Aufteilung von Apple Mail ab macOS Ventura; es werden keine Apple-Markenassets, geschützten Grafiken oder kopierten Icons verwendet.
+
+1. **Ein Design-System:** Farben, Typografie, Abstände, Radien, Icon-Größen und Spaltenbreiten kommen ausschließlich aus den CSS-Variablen in `src/app.css`. Komponenten enthalten keine festen Farbwerte (Ausnahme: dokumentierte Kennfarben wie Dateityp-Badges). Kein zweites Styling-System.
+2. **Erscheinungsbild:** `data-theme="light" | "dark"` am `<html>`-Element; alle Tokens schalten per CSS um. Zustände „System“ (Standard, folgt `prefers-color-scheme` live), „Hell“, „Dunkel“; die manuelle Wahl hat Vorrang. Logik in `src/lib/theme.ts`, Persistenz über `ui_preferences_get/set`.
+3. **Layout:** drei Spalten – Seitenleiste (224 px), Liste (Standard 340 px, verstellbar 280–600 px per Zieh-Griff, Doppelklick = Standard), Inhalt. Der Inhaltsbereich ist einklappbar (Knopf mit `aria-pressed`, Kürzel Strg/⌘ + Umschalt + M); die Auswahl bleibt dabei erhalten. Neue Bereiche (Kalender, Kontakte) übernehmen dieses Raster.
+4. **Typografie und Maße:** System-Schriften (`--font-ui`), Basis 13 px, Seitenleistenzeilen 28 px, Listenzeilen 64 px, Radien 6–10 px, Abstände im 4/8-px-Raster (`--sp-1` … `--sp-6`).
+5. **Farben:** Richtwerte hell #F2F2F7 / #FFFFFF / Text #1D1D1F, dunkel #1E1E20 / #28282A / Text #F5F5F7, Akzent Systemblau. Abweichungen für WCAG AA sind in `src/app.css` begründet (sekundärer Text #6E6E73, Akzent hell #0A64D8, dunkel Auswahl #0A6FD9 und Links #4DA3FF). Jede neue Farbkombination für Text muss ≥ 4,5:1 erreichen, Bedienelemente ≥ 3:1.
+6. **Icons:** eigene Inline-SVGs in `src/lib/Icon.svelte`, dünn (1,5 px), einfarbig über `currentColor`. Keine Emoji als Icons.
+7. **Listen:** Absender (fett bei ungelesen), Betreff, einzeilige graue Vorschau, Datum rechts („14:32“ heute, sonst „3. Dez.“). Auswahl mit Akzent-Hintergrund, dezenter Hover. Verschlüsselte Inhalte erscheinen nie als Vorschau.
+8. **Statushinweise** (PGP, Signatur, Fehler) als Pillen außerhalb des Nachrichteninhalts; Inhalte nur als Text.
+9. **Einstellungen:** Dialog mit Reitern (Konten, Schlüssel, Sicherheit, Darstellung; weitere Reiter für neue Bereiche); Master-Detail für Listen.
+10. **Fenster:** macOS Titelleiste „Overlay“ mit Einrückung für die Fensterknöpfe (`--traffic-inset`), Zieh-Bereich über `data-tauri-drag-region`; Windows/Linux native Titelleiste, eingefärbt nach Erscheinungsbild über `set_theme`.
+11. **Barrierefreiheit:** sichtbarer Fokus-Ring (`--focus`), korrekte Rollen und Zustände (`listbox`/`option`, `toolbar`, `separator` mit `aria-valuenow`, `tablist`/`tab`, `radiogroup`, `aria-pressed`, `aria-expanded`), alle Funktionen per Tastatur erreichbar.
+12. **Bewegung:** Übergänge höchstens 120–150 ms, nie während eines Zieh-Vorgangs; `prefers-reduced-motion` wird beachtet. Kein Flackern beim Umschalten.
+13. **Noch nicht verfügbare Funktionen** werden sichtbar, aber ausgegraut (`aria-disabled`) mit Hinweis „folgt“ angezeigt, nicht versteckt.
+

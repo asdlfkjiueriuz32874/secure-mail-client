@@ -97,8 +97,20 @@
     const f = filter.trim().toLowerCase();
     return !f || k.userIds.some((u) => u.toLowerCase().includes(f)) || k.fingerprint.toLowerCase().includes(f.replace(/\s/g, ""));
   };
-  const own = $derived(keys.filter((k) => k.secret && matches(k)));
-  const contacts = $derived(keys.filter((k) => !k.secret && matches(k)));
+  const ownAll = $derived(keys.filter((k) => k.secret));
+  const contactsAll = $derived(keys.filter((k) => !k.secret));
+  const own = $derived(ownAll.filter(matches));
+  const contacts = $derived(contactsAll.filter(matches));
+
+  // Ansicht: alle, eigene, Kontakte oder Online-Suche.
+  type View = "alle" | "eigene" | "kontakte" | "online";
+  const VIEWS: { id: View; label: string }[] = [
+    { id: "alle", label: "Alle" },
+    { id: "eigene", label: "Eigene" },
+    { id: "kontakte", label: "Kontakte" },
+    { id: "online", label: "Online suchen" },
+  ];
+  let view = $state<View>("alle");
 
   // Online-Suche: nur auf Knopfdruck.
   let searchEmail = $state("");
@@ -174,46 +186,30 @@
   {/if}
 {/snippet}
 
-<section>
-  <h2>OpenPGP-Schlüssel</h2>
-  <p class="hint">
-    Öffentliche Schlüssel deiner Kontakte und deine eigenen privaten Schlüssel. Private Schlüssel
-    werden einem Konto zugeordnet und nur für dieses Konto verwendet. Vergleiche den Fingerabdruck
-    mit dem Inhaber, bevor du einem Schlüssel vertraust.
-  </p>
-
-  <div class="import">
-    <label>Privaten Schlüssel zuordnen zu
-      <select bind:value={accountId}>
-        <option value="">(nur öffentliche Schlüssel importieren)</option>
-        {#each accounts as a (a.id)}<option value={a.id}>{a.name} – {a.email}</option>{/each}
-      </select>
-    </label>
-    <div class="actions">
-      <button type="button" onclick={importFile} disabled={busy}>Aus Datei importieren …</button>
-      <button type="button" class="secondary" onclick={() => (showText = !showText)} disabled={busy}>Text einfügen</button>
+<div class="pane">
+  <div class="bar">
+    <div class="seg" role="radiogroup" aria-label="Ansicht">
+      {#each VIEWS as v (v.id)}
+        <button type="button" role="radio" aria-checked={view === v.id} class:on={view === v.id} onclick={() => (view = v.id)}>
+          {v.label}{#if v.id === "eigene"}{` (${ownAll.length})`}{:else if v.id === "kontakte"}{` (${contactsAll.length})`}{/if}
+        </button>
+      {/each}
     </div>
-    {#if showText}
-      <label>Schlüssel (ASCII, „-----BEGIN PGP …“)
-        <textarea bind:value={text} rows="6" spellcheck="false"></textarea>
+    <span class="grow"></span>
+    {#if view !== "online"}
+      <label class="filter">
+        <span class="sr-only">Filtern</span>
+        <input type="search" bind:value={filter} placeholder="Name, Adresse oder Fingerabdruck" />
       </label>
-      <button type="button" onclick={importText} disabled={busy || !text.trim()}>Importieren</button>
-    {/if}
-    {#if needsPassphrase}
-      <form class="pass" onsubmit={(e) => { e.preventDefault(); submitPassphrase(); }}>
-        <label>Passphrase des privaten Schlüssels
-          <!-- svelte-ignore a11y_autofocus -->
-          <input type="password" bind:value={passphrase} required autocomplete="off" autofocus />
-        </label>
-        <p class="hint">Die Passphrase wird nur einmal zum Entsperren benötigt. Danach schützt der Tresor den Schlüssel.</p>
-        <div class="actions">
-          <button type="submit" disabled={busy}>Importieren</button>
-          <button type="button" class="secondary" onclick={cancelPassphrase} disabled={busy}>Abbrechen</button>
-        </div>
-      </form>
     {/if}
   </div>
 
+  <div class="body">
+    <p class="hint intro">
+      Öffentliche Schlüssel deiner Kontakte und deine eigenen privaten Schlüssel. Private Schlüssel
+      werden einem Konto zugeordnet und nur für dieses Konto verwendet. Vergleiche den Fingerabdruck
+      mit dem Inhaber, bevor du einem Schlüssel vertraust.
+    </p>
   {#if results.length}
     <ul class="results" aria-label="Importergebnis">
       {#each results as r, i (i)}
@@ -226,8 +222,8 @@
     </ul>
   {/if}
 
-  <p class="drop hint">Schlüsseldateien (.asc, .gpg, .pgp, .key, .pub) kannst du auch auf dieses Fenster ziehen. So werden nur öffentliche Schlüssel übernommen.</p>
 
+    {#if view === "online"}
   <section class="online" aria-label="Online suchen">
     <h3>Schlüssel online suchen</h3>
     <form class="row" onsubmit={(e) => { e.preventDefault(); search(); }}>
@@ -260,9 +256,8 @@
       </ul>
     {/if}
   </section>
-
-  <label class="filter">Filtern <input bind:value={filter} placeholder="Name, Adresse oder Fingerabdruck" /></label>
-
+    {:else}
+      {#if view !== "kontakte"}
   <h3>Eigene Schlüssel</h3>
   {#if own.length === 0}
     <p class="hint">Kein eigener privater Schlüssel{filter ? " passt zum Filter" : ""}.</p>
@@ -297,6 +292,8 @@
     {/each}
   </ul>
 
+      {/if}
+      {#if view !== "eigene"}
   <h3>Schlüssel von Kontakten</h3>
   {#if contacts.length === 0}
     <p class="hint">Keine öffentlichen Schlüssel{filter ? " passen zum Filter" : ""}.</p>
@@ -310,25 +307,136 @@
     {/each}
   </ul>
 
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-</section>
+      {/if}
+    {/if}
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
+  </div>
+
+  <div class="foot">
+  <div class="import">
+    <label>Privaten Schlüssel zuordnen zu
+      <select bind:value={accountId}>
+        <option value="">(nur öffentliche Schlüssel importieren)</option>
+        {#each accounts as a (a.id)}<option value={a.id}>{a.name} – {a.email}</option>{/each}
+      </select>
+    </label>
+    <div class="actions">
+      <button type="button" onclick={importFile} disabled={busy}>Aus Datei importieren …</button>
+      <button type="button" class="secondary" onclick={() => (showText = !showText)} disabled={busy}>Text einfügen</button>
+    </div>
+    {#if showText}
+      <label>Schlüssel (ASCII, „-----BEGIN PGP …“)
+        <textarea bind:value={text} rows="6" spellcheck="false"></textarea>
+      </label>
+      <button type="button" onclick={importText} disabled={busy || !text.trim()}>Importieren</button>
+    {/if}
+    {#if needsPassphrase}
+      <form class="pass" onsubmit={(e) => { e.preventDefault(); submitPassphrase(); }}>
+        <label>Passphrase des privaten Schlüssels
+          <!-- svelte-ignore a11y_autofocus -->
+          <input type="password" bind:value={passphrase} required autocomplete="off" autofocus />
+        </label>
+        <p class="hint">Die Passphrase wird nur einmal zum Entsperren benötigt. Danach schützt der Tresor den Schlüssel.</p>
+        <div class="actions">
+          <button type="submit" disabled={busy}>Importieren</button>
+          <button type="button" class="secondary" onclick={cancelPassphrase} disabled={busy}>Abbrechen</button>
+        </div>
+      </form>
+    {/if}
+  </div>
+    <p class="drop hint">Schlüsseldateien (.asc, .gpg, .pgp, .key, .pub) kannst du auch auf dieses Fenster ziehen. So werden nur öffentliche Schlüssel übernommen.</p>
+  </div>
+</div>
 
 <style>
-  .import {
+  .pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 460px;
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-5);
+    border-bottom: 1px solid var(--line);
+  }
+  .grow {
+    flex: 1;
+  }
+  .seg {
+    display: inline-flex;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-s);
+    overflow: hidden;
+  }
+  .seg button {
+    all: unset;
+    padding: 4px 14px;
+    font-size: var(--fs-s);
+    border-right: 1px solid var(--line-strong);
+    cursor: pointer;
+    color: var(--text);
+  }
+  .seg button:last-child {
+    border-right: 0;
+  }
+  .seg button.on {
+    background: var(--sel-bg);
+    color: var(--on-accent);
+  }
+  .seg button:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .filter input {
+    width: 260px;
+    border-radius: var(--radius-pill);
+    padding: 4px 12px;
+    background: var(--bg-subtle);
+    border-color: transparent;
+  }
+  .body {
+    flex: 1;
+    padding: var(--sp-3) var(--sp-5) var(--sp-4);
     display: grid;
-    gap: 0.6rem;
-    margin-bottom: 0.75rem;
+    align-content: start;
+    gap: var(--sp-2);
+  }
+  .intro {
+    margin: 0 0 var(--sp-1);
+  }
+  .foot {
+    border-top: 1px solid var(--line);
+    padding: var(--sp-3) var(--sp-5);
+    background: var(--bg-toolbar);
+  }
+  .import {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: var(--sp-2) var(--sp-3);
+  }
+  .import > label:first-child {
+    flex: 1;
+    min-width: 260px;
+  }
+  .import > label,
+  .import > form,
+  .import > button {
+    flex-basis: 100%;
+  }
+  .import > label:first-child,
+  .import > .actions {
+    flex-basis: auto;
   }
   textarea {
-    font-family: ui-monospace, monospace;
-    font-size: 0.8rem;
-    padding: 0.5rem;
-    border: 1px solid #c4cad1;
-    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: var(--fs-s);
   }
   .pass {
-    border-left: 3px solid #1f5fbf;
-    padding-left: 0.6rem;
+    border-left: 3px solid var(--accent);
+    padding-left: var(--sp-3);
   }
   ul.keys,
   ul.results {
@@ -336,99 +444,97 @@
     margin: 0;
     padding: 0;
     display: grid;
-    gap: 0.6rem;
+  }
+  ul.results {
+    gap: var(--sp-1);
   }
   ul.results li.bad {
-    color: #b3261e;
+    color: var(--danger);
   }
   ul.keys li {
-    border-top: 1px solid #e7ebf0;
-    padding-top: 0.5rem;
+    border-top: 1px solid var(--line);
+    padding: var(--sp-3) var(--sp-2);
     display: grid;
-    gap: 0.2rem;
+    gap: var(--sp-1);
+  }
+  ul.keys li:first-child {
+    border-top: 0;
   }
   .head {
     display: flex;
-    gap: 0.5rem;
+    gap: var(--sp-2);
     align-items: center;
     flex-wrap: wrap;
   }
   .fpr {
-    font-size: 0.85rem;
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    color: var(--text-2);
     letter-spacing: 0.02em;
     overflow-wrap: anywhere;
   }
   .badge {
-    font-size: 0.75rem;
-    padding: 0.05rem 0.4rem;
-    border-radius: 4px;
-    background: #e7ebf0;
+    font-size: var(--fs-xs);
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-subtle);
+    font-weight: 500;
   }
   .badge.valid {
-    background: #e3f3e8;
-    color: #1e7a3c;
+    background: var(--ok-bg);
+    color: var(--ok);
   }
   .badge.revoked,
   .badge.expired,
   .badge.weak {
-    background: #fbeeee;
-    color: #b3261e;
+    background: var(--danger-bg);
+    color: var(--danger);
   }
   .badge.own {
-    background: #dbe7f7;
-    color: #1f5fbf;
+    background: var(--accent-soft);
+    color: var(--link);
   }
   .online {
     display: grid;
-    gap: 0.4rem;
-    margin: 0.75rem 0;
-    padding: 0.6rem 0.75rem;
-    border: 1px solid #e7ebf0;
-    border-radius: 6px;
+    gap: var(--sp-2);
   }
-  .online h3,
   h3 {
-    margin: 0.75rem 0 0.25rem;
-    font-size: 1rem;
+    margin: var(--sp-3) 0 0;
+    font-size: var(--fs-m);
   }
   .row {
     display: flex;
-    gap: 0.5rem;
+    gap: var(--sp-2);
   }
   .row input {
     flex: 1;
   }
-  .filter {
-    display: grid;
-    gap: 0.2rem;
+  details summary {
+    cursor: pointer;
+    font-size: var(--fs-s);
+    color: var(--link);
+    width: max-content;
   }
   details dl {
     display: grid;
     grid-template-columns: max-content 1fr;
-    gap: 0.1rem 0.75rem;
-    margin: 0.3rem 0;
-    font-size: 0.85rem;
+    gap: 2px var(--sp-3);
+    margin: var(--sp-1) 0;
+    font-size: var(--fs-s);
+  }
+  details dt {
+    color: var(--text-2);
   }
   details dd {
     margin: 0;
   }
-  .actions {
-    display: flex;
-    gap: 0.4rem;
-    align-items: center;
-    flex-wrap: wrap;
-  }
   ul.published {
-    margin: 0.2rem 0 0;
-    padding-left: 1rem;
-    font-size: 0.85rem;
+    margin: var(--sp-1) 0 0;
+    padding-left: var(--sp-4);
+    font-size: var(--fs-s);
   }
   .problems {
-    font-size: 0.85rem;
-    color: #b3261e;
-  }
-  .small {
-    padding: 0.2rem 0.55rem;
-    font-size: 0.85rem;
+    font-size: var(--fs-s);
+    color: var(--danger);
   }
 </style>

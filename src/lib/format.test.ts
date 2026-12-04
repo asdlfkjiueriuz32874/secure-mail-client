@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fingerprint, folderLabel, listSubject, fullDate, listDate, outboxLabel, replyDraft, senderName, size, splitRecipients } from "./format";
+import { fileBadge, fingerprint, folderLabel, initials, listSubject, fullDate, listDate, outboxLabel, replyDraft, senderName, size, splitRecipients } from "./format";
 
 describe("format", () => {
   it("Größen", () => {
@@ -29,7 +29,9 @@ describe("format", () => {
     const heute = new Date(2026, 11, 2, 9, 5).getTime() / 1000;
     const frueher = new Date(2026, 10, 30, 9, 5).getTime() / 1000;
     expect(listDate(heute, now)).toBe("09:05");
-    expect(listDate(frueher, now)).toBe("30.11.2026");
+    // Design-Vorgabe (AGENTS.md Abschn. 12): sonst „Tag. Monat“.
+    expect(listDate(frueher, now)).toBe("30. Nov.");
+    expect(listDate(frueher - 365 * 86400, now)).toBe("30. Nov. 2025");
     expect(listDate(null, now)).toBe("");
     expect(fullDate(null)).toBe("unbekannt");
   });
@@ -91,5 +93,17 @@ describe("Liste", () => {
     expect(listSubject("[...]")).toBe("Verschlüsselte Nachricht");
     expect(listSubject("")).toBe("(kein Betreff)");
     expect(listSubject("Hallo")).toBe("Hallo");
+  });
+});
+
+describe("Design-Hilfen", () => {
+  it("Initialen und Anhangkennung", () => {
+    expect(initials("Bob Beispiel <bob@example.org>")).toBe("BB");
+    expect(initials("alice@example.org")).toBe("AE");
+    expect(initials("")).toBe("?");
+    expect(fileBadge("Angebot.pdf", "application/pdf")).toBe("PDF");
+    expect(fileBadge("Nachricht.html", "text/html")).toBe("HTML");
+    expect(fileBadge("foto.jpg", "image/jpeg")).toBe("BILD");
+    expect(fileBadge("x", "application/octet-stream")).toBe("DATEI");
   });
 });

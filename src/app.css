@@ -1,31 +1,140 @@
+/*
+ * Design-System des Secure Mailclient (AGENTS.md Abschn. 12).
+ *
+ * Alle Farben, Schriften, Abstände, Radien, Icon-Größen und Spaltenbreiten
+ * kommen aus diesen Variablen. Das aktive Erscheinungsbild steht als
+ * data-theme="light" | "dark" am <html>-Element (siehe src/lib/theme.ts).
+ * Komponenten verwenden nur Variablen, keine festen Farbwerte.
+ */
+
 :root {
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: 15px;
-  line-height: 1.5;
-  color: #1d2125;
-  background: #f5f6f8;
-  color-scheme: light dark;
+  /* Typografie */
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --fs-xs: 11px;
+  --fs-s: 12px;
+  --fs-base: 13px;
+  --fs-m: 14px;
+  --fs-l: 15px;
+  --fs-title: 20px;
+  --lh: 1.45;
+
+  /* Abstände (4/8-Raster) */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+
+  /* Radien */
+  --radius-s: 6px;
+  --radius-m: 8px;
+  --radius-l: 10px;
+  --radius-pill: 999px;
+
+  /* Icons */
+  --icon-s: 14px;
+  --icon-m: 16px;
+  --icon-l: 20px;
+
+  /* Zeilenhöhen */
+  --row-sidebar: 28px;
+  --row-list: 64px;
+
+  /* Spalten */
+  --col-sidebar: 224px;
+  --col-list-default: 340px;
+  --col-list-min: 280px;
+  --col-list-max: 600px;
+  --col-list: var(--col-list-default);
+  --splitter-hit: 5px;
+
+  /* Titelleiste; auf macOS Platz für die Fensterknöpfe des Systems */
+  --titlebar-h: 52px;
+  --traffic-inset: 0px;
+
+  /* Bewegung */
+  --t-fast: 130ms;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color: #e6e8eb;
-    background: #17191c;
-  }
-  section,
-  .topbar {
-    background: #212429 !important;
-    border-color: #33373d !important;
-  }
-  input {
-    background: #17191c;
-    color: inherit;
-    border-color: #444a52 !important;
-  }
+:root.macos {
+  --traffic-inset: 84px;
 }
 
-body {
-  margin: 0;
+/* Abweichungen von den Richtwerten (für WCAG AA, Kontrast ≥ 4,5:1 bei Text):
+ * - Text sekundär hell #6E6E73 statt #86868B (3,6:1 → 5,1:1)
+ * - Akzent hell #0A64D8 statt #0A84FF (Weiß darauf 3,65:1 → 5,5:1)
+ * - Dunkel: Auswahl/Badge #0A6FD9 (4,9:1), Link #4DA3FF (5,6:1) */
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-window: #ffffff;
+  --bg-sidebar: #f2f2f7;
+  --bg-content: #ffffff;
+  --bg-toolbar: #fbfbfd;
+  --bg-field: #ffffff;
+  --bg-hover: rgb(0 0 0 / 4%);
+  --bg-subtle: rgb(0 0 0 / 5%);
+  --bg-overlay: rgb(0 0 0 / 30%);
+  --text: #1d1d1f;
+  --text-2: #6e6e73;
+  --text-disabled: #a1a1a6;
+  --line: #e5e5ea;
+  --line-strong: #d1d1d6;
+  --accent: #0a64d8;
+  --accent-soft: rgb(10 100 216 / 12%);
+  --on-accent: #ffffff;
+  --sel-bg: #0a64d8;
+  --sel-inactive: #e3e3e8;
+  --badge-bg: #0a64d8;
+  --link: #0a64d8;
+  --focus: #0a64d8;
+  --ok: #1e7a3c;
+  --ok-bg: #e7f5ec;
+  --warn: #8a5300;
+  --warn-bg: #fff4e0;
+  --danger: #b3261e;
+  --danger-bg: #fcebea;
+  --flag: #b07800;
+  --shadow-dialog: 0 20px 50px rgb(0 0 0 / 25%), 0 0 0 1px var(--line);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-window: #28282a;
+  --bg-sidebar: #1e1e20;
+  --bg-content: #28282a;
+  --bg-toolbar: #232325;
+  --bg-field: #1e1e20;
+  --bg-hover: rgb(255 255 255 / 6%);
+  --bg-subtle: rgb(255 255 255 / 7%);
+  --bg-overlay: rgb(0 0 0 / 50%);
+  --text: #f5f5f7;
+  --text-2: #a1a1a6;
+  --text-disabled: #6e6e73;
+  --line: #38383a;
+  --line-strong: #48484a;
+  --accent: #0a84ff;
+  --accent-soft: rgb(10 132 255 / 18%);
+  --on-accent: #ffffff;
+  --sel-bg: #0a6fd9;
+  --sel-inactive: #3a3a3c;
+  --badge-bg: #0a6fd9;
+  --link: #4da3ff;
+  --focus: #4da3ff;
+  --ok: #6fd08c;
+  --ok-bg: #1f3326;
+  --warn: #ffc56b;
+  --warn-bg: #3a2e19;
+  --danger: #ff8a80;
+  --danger-bg: #3a1f1d;
+  --flag: #ffc84a;
+  --shadow-dialog: 0 20px 50px rgb(0 0 0 / 60%), 0 0 0 1px var(--line);
+}
+
+* {
+  box-sizing: border-box;
 }
 
 html,
@@ -34,99 +143,168 @@ body,
   height: 100%;
 }
 
-main.center {
-  max-width: 560px;
-  margin: 0 auto;
-  padding: 2rem 1.25rem;
-}
-
-.app {
-  display: grid;
-  grid-template-rows: auto 1fr;
-  height: 100%;
-}
-
-.topbar {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  padding: 0.5rem 1rem;
-  border-bottom: 1px solid #dde1e6;
-  background: #fff;
-}
-
-.topbar nav {
-  display: flex;
-  gap: 0.25rem;
-  flex: 1;
-}
-
-button.tab {
-  background: transparent;
-  color: inherit;
-  padding: 0.35rem 0.75rem;
-}
-
-button.tab.active {
-  background: #dbe7f7;
-  color: #1f5fbf;
-}
-
-main.content {
-  min-height: 0;
-  overflow: auto;
+body {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
+  line-height: var(--lh);
+  color: var(--text);
+  background: var(--bg-window);
+  -webkit-font-smoothing: antialiased;
 }
 
 h1 {
-  font-size: 1.4rem;
-  margin: 0 0 1.5rem;
+  font-size: var(--fs-title);
+  font-weight: 600;
+  margin: 0 0 var(--sp-4);
 }
 
 h2 {
-  font-size: 1.1rem;
-  margin: 0 0 0.75rem;
+  font-size: var(--fs-l);
+  font-weight: 600;
+  margin: 0 0 var(--sp-3);
 }
 
-section {
-  background: #fff;
-  border: 1px solid #dde1e6;
-  border-radius: 8px;
-  padding: 1.25rem;
-  margin-bottom: 1rem;
+h3 {
+  font-size: var(--fs-m);
+  font-weight: 600;
+  margin: var(--sp-3) 0 var(--sp-1);
 }
 
+/* Formulare */
 form {
   display: grid;
-  gap: 0.75rem;
+  gap: var(--sp-3);
 }
 
 label {
   display: grid;
-  gap: 0.25rem;
-  font-weight: 500;
+  gap: var(--sp-1);
+  font-size: var(--fs-s);
+  color: var(--text-2);
 }
 
-input {
+input,
+select,
+textarea {
   font: inherit;
-  padding: 0.5rem 0.6rem;
-  border: 1px solid #c4cad1;
-  border-radius: 6px;
+  font-size: var(--fs-base);
+  color: var(--text);
+  background: var(--bg-field);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  padding: 5px 8px;
+  min-height: 28px;
 }
 
+input[type="checkbox"],
+input[type="radio"] {
+  min-height: 0;
+  accent-color: var(--accent);
+}
+
+textarea {
+  line-height: var(--lh);
+}
+
+fieldset {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  padding: var(--sp-3);
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+}
+
+legend {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0 var(--sp-1);
+}
+
+/* Knöpfe */
 button {
   font: inherit;
-  padding: 0.5rem 1rem;
-  border: 0;
-  border-radius: 6px;
-  background: #1f5fbf;
-  color: #fff;
+  font-size: var(--fs-base);
+  font-weight: 500;
+  min-height: 28px;
+  padding: 4px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  background: var(--sel-bg);
+  color: var(--on-accent);
   cursor: pointer;
   justify-self: start;
 }
 
+button.secondary {
+  background: var(--bg-content);
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+button.danger {
+  background: var(--bg-content);
+  color: var(--danger);
+  border-color: var(--line-strong);
+}
+
 button:disabled {
-  opacity: 0.6;
-  cursor: progress;
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.link {
+  all: unset;
+  color: var(--link);
+  cursor: pointer;
+  font-size: var(--fs-s);
+}
+
+button.small,
+.small {
+  min-height: 24px;
+  padding: 2px 10px;
+  font-size: var(--fs-s);
+}
+
+/* Sichtbarer, dezenter Fokus für alle Bedienelemente */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline-offset: 0;
+}
+
+/* Rückmeldungen */
+.hint {
+  color: var(--text-2);
+  font-size: var(--fs-s);
+  margin: var(--sp-1) 0 0;
+}
+
+.error {
+  color: var(--danger);
+}
+
+.info {
+  color: var(--ok);
+}
+
+.warning {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-left: 3px solid var(--warn);
+  border-radius: 0 var(--radius-s) var(--radius-s) 0;
+  background: var(--warn-bg);
+  color: var(--text);
 }
 
 .row {
@@ -139,74 +317,40 @@ button:disabled {
   margin: 0;
 }
 
-.hint {
-  color: #6b737c;
-  font-size: 0.9rem;
-  margin: 0.5rem 0 0;
-}
-
-.error {
-  color: #b3261e;
-}
-
-.info {
-  color: #1e7a3c;
-}
-
-select {
-  font: inherit;
-  padding: 0.45rem 0.5rem;
-  border: 1px solid #c4cad1;
-  border-radius: 6px;
-}
-
-fieldset {
-  border: 1px solid #dde1e6;
-  border-radius: 6px;
-  padding: 0.75rem;
-  display: grid;
-  gap: 0.6rem;
-}
-
-legend {
-  font-weight: 600;
-  padding: 0 0.25rem;
-}
-
 .pair {
   display: grid;
   grid-template-columns: 2fr 1fr;
-  gap: 0.6rem;
+  gap: var(--sp-2);
 }
 
 .actions {
   display: flex;
-  gap: 0.5rem;
+  gap: var(--sp-2);
   flex-wrap: wrap;
-}
-
-button.secondary {
-  background: #e7ebf0;
-  color: #1d2125;
-}
-
-button.danger {
-  background: #b3261e;
-}
-
-ul.accounts {
-  list-style: none;
-  padding: 0;
-  margin: 0.75rem 0;
-  display: grid;
-  gap: 0.5rem;
-}
-
-ul.accounts li {
-  display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 0.75rem;
-  border-top: 1px solid #e7ebf0;
-  padding-top: 0.5rem;
+}
+
+/* Nur für Screenreader */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Zieh-Bereich der Titelleiste (macOS „Overlay“): Elemente darin bleiben bedienbar */
+[data-tauri-drag-region] {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
 }

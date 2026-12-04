@@ -90,6 +90,8 @@ export const defaultPort = {
 export interface Folder {
   id: number;
   name: string;
+  /** Hierarchie-Trenner des Servers für Unterordner. */
+  delimiter: string | null;
   displayName: string;
   specialUse: "inbox" | "sent" | "drafts" | "trash" | "junk" | "archive" | null;
   selectable: boolean;
@@ -108,6 +110,9 @@ export interface MessageRow {
   hasAttachments: boolean;
   size: number;
   state: "ok" | "too_large" | "unparsable";
+  /** Einzeilige Vorschau; leer bei verschlüsselten Nachrichten. */
+  preview: string;
+  encrypted: boolean;
 }
 
 export interface AttachmentInfo {
@@ -357,3 +362,23 @@ export const publishKey = (accountId: string) => invoke<PublishStatus>("publish_
 export const setKeyDrop = (enabled: boolean) => invoke<void>("set_key_drop", { enabled });
 export const onKeysDropped = (cb: (e: { results: ImportResult[]; errors: string[] }) => void): Promise<UnlistenFn> =>
   listen<{ results: ImportResult[]; errors: string[] }>("schluessel-abgelegt", (e) => cb(e.payload));
+
+// ---------------------------------------------------------------- Oberfläche
+
+/** Darstellung; liegt in der App-Konfiguration (nicht im Tresor). */
+export interface UiPreferences {
+  theme: "system" | "light" | "dark";
+  listWidth: number;
+  readerCollapsed: boolean;
+}
+export const uiPreferencesGet = () => invoke<UiPreferences>("ui_preferences_get");
+export const uiPreferencesSet = (prefs: UiPreferences) => invoke<UiPreferences>("ui_preferences_set", { prefs });
+
+/** Zuletzt gewählte Nachricht; liegt im Tresor. */
+export interface UiSelection {
+  accountId: string;
+  folderId: number;
+  messageId: number | null;
+}
+export const uiSelectionGet = () => invoke<UiSelection | null>("ui_selection_get");
+export const uiSelectionSet = (selection: UiSelection) => invoke<void>("ui_selection_set", { selection });

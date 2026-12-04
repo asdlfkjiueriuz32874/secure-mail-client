@@ -28,7 +28,14 @@ pub struct Summary {
     pub date: Option<i64>,
     pub message_id: Option<String>,
     pub has_attachments: bool,
+    /// Einzeilige Vorschau des Texts (leer bei verschlüsselten Nachrichten).
+    pub preview: String,
+    /// PGP/MIME-verschlüsselt (RFC 3156): Inhalt wird nie als Vorschau gezeigt.
+    pub encrypted: bool,
 }
+
+/// Höchstlänge der Vorschauzeile in Zeichen.
+pub const MAX_PREVIEW: usize = 200;
 
 #[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -71,10 +78,66 @@ fn parse(raw: &[u8]) -> Result<Message<'_>> {
     Ok(msg)
 }
 
+fn is_encrypted(m: &Message<'_>) -> bool {
+    m.content_type().is_some_and(|ct| {
+        ct.ctype().eq_ignore_ascii_case("multipart")
+            && ct
+                .subtype()
+                .is_some_and(|s| s.eq_ignore_ascii_case("encrypted"))
+    })
+}
+
+/// Einzeilige Vorschau: Steuerzeichen und Zeilenumbrüche fallen weg,
+/// Zitatzeilen („> …“) werden übersprungen.
+pub fn preview_of(text: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('>') {
+            continue;
+        }
+        for word in l.split_whitespace() {
+            let w = clean_header(word);
+            if w.is_empty() {
+                continue;
+            }
+            if count > 0 {
+                out.push(' ');
+                count += 1;
+            }
+            for c in w.chars() {
+                if count >= MAX_PREVIEW {
+                    out.push('…');
+                    return out;
+                }
+                out.push(c);
+                count += 1;
+            }
+        }
+    }
+    out
+}
+
 /// Kurzfassung aus der Rohnachricht.
 pub fn summarize(raw: &[u8]) -> Result<Summary> {
     let m = parse(raw)?;
+    let encrypted = is_encrypted(&m);
+    let preview = if encrypted {
+        String::new()
+    } else {
+        let body = m.body_text(0).map(|c| c.into_owned()).unwrap_or_default();
+        // Höchstens die ersten 4 KB betrachten.
+        let cut = body
+            .char_indices()
+            .nth(4096)
+            .map(|(i, _)| i)
+            .unwrap_or(body.len());
+        preview_of(&body[..cut])
+    };
     Ok(Summary {
+        preview,
+        encrypted,
         subject: clean_header(m.subject().unwrap_or("")),
         from: addresses(m.from()),
         to: addresses(m.to()),
@@ -96,23 +159,26 @@ pub fn view(raw: &[u8]) -> Result<View> {
         .is_some_and(|p| p.is_text_html());
     let body = m.body_text(0).map(|c| c.into_owned()).unwrap_or_default();
     let (text, truncated) = clean_body(&body);
-    let attachments = m
+    let mut attachments: Vec<AttachmentInfo> = m
         .attachments()
         .enumerate()
         .map(|(index, p)| AttachmentInfo {
             index,
             name: clean_filename(p.attachment_name().unwrap_or("")),
-            mime: p
-                .content_type()
-                .map(|ct| match ct.subtype() {
-                    Some(sub) => format!("{}/{}", ct.ctype(), sub),
-                    None => ct.ctype().to_owned(),
-                })
-                .map(|s| clean_header(&s).to_ascii_lowercase())
-                .unwrap_or_else(|| "application/octet-stream".into()),
+            mime: mime_of(p),
             size: p.contents().len(),
         })
         .collect();
+    // HTML wird nicht angezeigt (Konzept: reiner Text). Die HTML-Fassung
+    // steht als zusätzlicher Anhang bereit, nach den echten Anhängen.
+    if let Some(p) = html_part(&m) {
+        attachments.push(AttachmentInfo {
+            index: attachments.len(),
+            name: HTML_ATTACHMENT_NAME.into(),
+            mime: "text/html".into(),
+            size: p.contents().len(),
+        });
+    }
     Ok(View {
         subject: clean_header(m.subject().unwrap_or("")),
         from: addresses(m.from()),
@@ -133,20 +199,45 @@ pub struct Attachment {
     pub data: zeroize::Zeroizing<Vec<u8>>,
 }
 
-/// Holt Anhang Nummer `index` (wie in [`View::attachments`]).
+/// Name der HTML-Fassung in der Anhangliste.
+pub const HTML_ATTACHMENT_NAME: &str = "Nachricht.html";
+
+fn mime_of(p: &mail_parser::MessagePart<'_>) -> String {
+    p.content_type()
+        .map(|ct| match ct.subtype() {
+            Some(sub) => format!("{}/{}", ct.ctype(), sub),
+            None => ct.ctype().to_owned(),
+        })
+        .map(|s| clean_header(&s).to_ascii_lowercase())
+        .unwrap_or_else(|| "application/octet-stream".into())
+}
+
+/// Der HTML-Textteil der Nachricht (kein HTML-Anhang), falls vorhanden.
+fn html_part<'a>(m: &'a Message<'a>) -> Option<&'a mail_parser::MessagePart<'a>> {
+    m.html_body
+        .iter()
+        .filter_map(|&i| m.parts.get(i as usize))
+        .find(|p| p.is_text_html())
+}
+
+/// Holt Anhang Nummer `index` (wie in [`View::attachments`]); der Index nach
+/// den echten Anhängen ist die HTML-Fassung.
 pub fn attachment(raw: &[u8], index: usize) -> Result<Attachment> {
     let m = parse(raw)?;
+    let real = m.attachment_count();
+    if index == real
+        && let Some(p) = html_part(&m)
+    {
+        return Ok(Attachment {
+            name: HTML_ATTACHMENT_NAME.into(),
+            mime: "text/html".into(),
+            data: zeroize::Zeroizing::new(p.contents().to_vec()),
+        });
+    }
     let p = m.attachments().nth(index).ok_or(Error::NotFound)?;
     Ok(Attachment {
         name: clean_filename(p.attachment_name().unwrap_or("")),
-        mime: p
-            .content_type()
-            .map(|ct| match ct.subtype() {
-                Some(sub) => format!("{}/{}", ct.ctype(), sub),
-                None => ct.ctype().to_owned(),
-            })
-            .map(|s| clean_header(&s).to_ascii_lowercase())
-            .unwrap_or_else(|| "application/octet-stream".into()),
+        mime: mime_of(p),
         data: zeroize::Zeroizing::new(p.contents().to_vec()),
     })
 }
@@ -408,6 +499,44 @@ mod tests {
         let r2 = reply_info(b"From: a@example.org\r\nSubject: Re: x\r\n\r\ny").unwrap();
         assert_eq!(r2.subject, "Re: x");
         assert_eq!(r2.reply_to, vec!["a@example.org"]);
+    }
+
+    #[test]
+    fn vorschau_einzeilig_ohne_zitat() {
+        let raw = b"From: a@example.org\r\nSubject: V\r\n\r\nHallo Alice,\r\n\r\n> altes Zitat\r\nzweite\tZeile\xe2\x80\xae hier\r\n";
+        let s = summarize(raw).unwrap();
+        assert_eq!(s.preview, "Hallo Alice, zweite Zeile hier");
+        assert!(!s.encrypted);
+        let lang = format!("Subject: x\r\n\r\n{}", "wort ".repeat(200));
+        let s = summarize(lang.as_bytes()).unwrap();
+        assert!(s.preview.chars().count() <= MAX_PREVIEW + 1);
+        assert!(s.preview.ends_with('…'));
+    }
+
+    #[test]
+    fn verschluesselt_ohne_vorschau() {
+        let raw = b"From: a@example.org\r\nSubject: [...]\r\nMIME-Version: 1.0\r\nContent-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n--b\r\nContent-Type: application/octet-stream\r\n\r\n-----BEGIN PGP MESSAGE-----\r\nGEHEIM\r\n-----END PGP MESSAGE-----\r\n--b--\r\n";
+        let s = summarize(raw).unwrap();
+        assert!(s.encrypted);
+        assert_eq!(s.preview, "");
+    }
+
+    #[test]
+    fn html_fassung_als_anhang() {
+        let raw = b"From: a@example.org\r\nSubject: H\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\nContent-Type: multipart/alternative; boundary=\"a\"\r\n\r\n--a\r\nContent-Type: text/plain\r\n\r\nText\r\n--a\r\nContent-Type: text/html\r\n\r\n<p>Text</p><img src=\"https://tracker.example.org/p.gif\">\r\n--a--\r\n--m\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"r.pdf\"\r\n\r\nPDF\r\n--m--\r\n";
+        let v = view(raw).unwrap();
+        assert_eq!(v.text.trim(), "Text");
+        assert_eq!(v.attachments.len(), 2);
+        assert_eq!(v.attachments[0].name, "r.pdf");
+        assert_eq!(v.attachments[1].name, HTML_ATTACHMENT_NAME);
+        assert_eq!(v.attachments[1].mime, "text/html");
+        let h = attachment(raw, 1).unwrap();
+        assert!(h.data.starts_with(b"<p>Text</p>"));
+        assert_eq!(&attachment(raw, 0).unwrap().data[..], b"PDF");
+        assert!(matches!(attachment(raw, 2), Err(Error::NotFound)));
+        // Ohne HTML-Teil kein zusätzlicher Eintrag.
+        assert!(view(EINFACH).unwrap().attachments.is_empty());
+        assert!(matches!(attachment(EINFACH, 0), Err(Error::NotFound)));
     }
 
     #[test]

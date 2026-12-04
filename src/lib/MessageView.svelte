@@ -2,23 +2,25 @@
   // Leseansicht. Sicherheitsregeln (Konzept Kap. 3):
   // - Inhalt nur als reiner Text (Svelte-Textknoten, kein {@html}).
   // - Links werden nicht anklickbar gemacht, externe Inhalte nie geladen.
-  // - Statushinweise stehen außerhalb des Nachrichteninhalts in der App-Leiste.
+  // - Die HTML-Fassung wird nicht angezeigt, nur als Anhang angeboten.
+  // - Statushinweise (PGP, Signatur) stehen außerhalb des Nachrichteninhalts.
   import type { ExportResult, ReadResult } from "./api";
-  import { fingerprint, fullDate, size } from "./format";
+  import { emailOf, fileBadge, fingerprint, fullDate, initials, senderName, size, splitRecipients } from "./format";
+  import Icon from "./Icon.svelte";
 
   let {
     result,
-    onReply,
-    onReplyAll,
     onExport,
   }: {
     result: ReadResult;
-    onReply?: () => void;
-    onReplyAll?: () => void;
     onExport?: (index: number) => Promise<ExportResult>;
   } = $props();
   const v = $derived(result.view);
   const c = $derived(result.crypto ?? null);
+
+  // Empfänger aufklappbar: zuerst höchstens zwei Namen.
+  let showAll = $state(false);
+  const recipients = $derived(v ? [...splitRecipients(v.to), ...splitRecipients(v.cc)] : []);
 
   // Speichern in zwei Schritten: erst Hinweis, dann ausdrückliche Bestätigung.
   let confirmIndex = $state<number | null>(null);
@@ -41,80 +43,87 @@
 </script>
 
 {#if result.state === "too_large"}
-  <p class="status" role="status">
-    Diese Nachricht ist größer als 25 MB. Es wurden nur die Kopfzeilen geladen.
-  </p>
+  <p class="notice" role="status">Diese Nachricht ist größer als 25 MB. Es wurden nur die Kopfzeilen geladen.</p>
 {:else if result.state === "unparsable" || !v}
-  <p class="status warn" role="status">Diese Nachricht kann nicht sicher gelesen werden.</p>
+  <p class="notice warn" role="status">Diese Nachricht kann nicht sicher gelesen werden.</p>
 {:else}
   <article class="message">
-    <header>
-      {#if onReply || onReplyAll}
-        <div class="tools">
-          {#if onReply}<button type="button" class="secondary small" onclick={onReply}>Antworten</button>{/if}
-          {#if onReplyAll}<button type="button" class="secondary small" onclick={onReplyAll}>Allen antworten</button>{/if}
-        </div>
-      {/if}
-      <h2 class="subject">{v.subject || "(kein Betreff)"}</h2>
-      <dl>
-        <dt>Von</dt>
-        <dd>{v.from || "(unbekannt)"}</dd>
-        <dt>An</dt>
-        <dd>{v.to}</dd>
-        {#if v.cc}
-          <dt>Cc</dt>
-          <dd>{v.cc}</dd>
-        {/if}
-        <dt>Datum</dt>
-        <dd>{fullDate(v.date)}</dd>
-      </dl>
-    </header>
-
     <!-- Statuszeile der App, nicht Teil des Nachrichteninhalts -->
     <div class="status" data-testid="status">
       {#if c?.encrypted && !c.decryptError}
-        <div class="crypto ok" data-testid="crypto-encrypted">
-          Verschlüsselt (OpenPGP).{#if c.protectedSubject} Betreff geschützt.{/if}
-        </div>
+        <span class="pill ok" data-testid="crypto-encrypted">
+          <Icon name="lock" size="s" />Verschlüsselt (OpenPGP).{#if c.protectedSubject}{" "}Betreff geschützt.{/if}
+        </span>
       {/if}
       {#if c?.decryptError}
-        <div class="crypto bad" data-testid="crypto-error">{c.decryptError}</div>
+        <span class="pill bad" data-testid="crypto-error"><Icon name="warning" size="s" />{c.decryptError}</span>
       {/if}
       {#each c?.signatures ?? [] as s, i (i)}
         {#if s.kind === "good" && s.senderMatches}
-          <div class="crypto ok" data-testid="sig-good">
-            Gültig signiert von {s.signer}<br /><code>{fingerprint(s.fingerprint)}</code>
-          </div>
+          <span class="pill ok" data-testid="sig-good" title={fingerprint(s.fingerprint)}>
+            <Icon name="check" size="s" />Gültig signiert von {s.signer}
+          </span>
         {:else if s.kind === "good"}
-          <div class="crypto warn" data-testid="sig-mismatch">
-            Signatur gültig, aber der Schlüssel ({s.signer}) gehört nicht zur Absenderadresse.
-            <br /><code>{fingerprint(s.fingerprint)}</code>
-          </div>
+          <span class="pill warn" data-testid="sig-mismatch" title={fingerprint(s.fingerprint)}>
+            <Icon name="warning" size="s" />Signatur gültig, aber der Schlüssel ({s.signer}) gehört nicht zur Absenderadresse.
+          </span>
         {:else if s.kind === "unknownKey"}
-          <div class="crypto warn" data-testid="sig-unknown">
-            Signiert mit einem unbekannten Schlüssel ({s.issuer}). Echtheit nicht prüfbar.
-          </div>
+          <span class="pill warn" data-testid="sig-unknown">
+            <Icon name="warning" size="s" />Signiert mit einem unbekannten Schlüssel ({s.issuer}). Echtheit nicht prüfbar.
+          </span>
         {:else}
-          <div class="crypto bad" data-testid="sig-bad">Signatur ungültig: {s.reason}</div>
+          <span class="pill bad" data-testid="sig-bad"><Icon name="warning" size="s" />Signatur ungültig: {s.reason}</span>
         {/if}
       {/each}
       {#if c?.inlinePgp}
-        <div class="crypto warn">Enthält Inline-PGP. Das wird noch nicht unterstützt; angezeigt wird der Rohtext.</div>
+        <span class="pill warn">Enthält Inline-PGP. Das wird noch nicht unterstützt; angezeigt wird der Rohtext.</span>
       {/if}
       {#if !c?.decryptError}
-        Angezeigt als reiner Text.
-        {#if v.fromHtml}Die Nachricht war HTML; Formatierung, Bilder und Skripte wurden entfernt.{/if}
-        {#if v.truncated}Der Text wurde gekürzt.{/if}
+        <span class="plain">
+          Angezeigt als reiner Text.
+          {#if v.fromHtml}Die Nachricht war HTML; Formatierung, Bilder und Skripte wurden entfernt.{/if}
+          {#if v.truncated}Der Text wurde gekürzt.{/if}
+        </span>
       {/if}
     </div>
 
+    <header class="head">
+      <div class="avatar" aria-hidden="true">{initials(v.from)}</div>
+      <div class="who">
+        <div><strong>{senderName(v.from)}</strong> <span class="addr">{emailOf(v.from)}</span></div>
+        {#if recipients.length > 0}
+          <div class="rcpt">
+            An: {(showAll ? recipients : recipients.slice(0, 2)).join(", ")}
+            {#if recipients.length > 2}
+              <button type="button" class="link" aria-expanded={showAll} onclick={() => (showAll = !showAll)}>
+                {showAll ? "weniger" : `und ${recipients.length - 2} weitere`}
+              </button>
+            {/if}
+          </div>
+        {/if}
+      </div>
+      <time class="when">{fullDate(v.date)}</time>
+    </header>
+
+    <h1 class="subject">{v.subject || "(kein Betreff)"}</h1>
+
+    {#if !c?.decryptError}
+      <pre class="body" data-testid="body">{v.text}</pre>
+    {/if}
+
     {#if v.attachments.length > 0}
       <section class="attachments" aria-label="Anhänge">
-        <h3>Anhänge ({v.attachments.length})</h3>
+        <h2 class="sr-only">Anhänge ({v.attachments.length})</h2>
         <ul>
           {#each v.attachments as a (a.index)}
-            <li>
-              <span class="name">{a.name}</span> <span class="meta">{a.mime} · {size(a.size)}</span>
+            <li class="card">
+              <span class="type t-{fileBadge(a.name, a.mime).toLowerCase()}" aria-hidden="true">{fileBadge(a.name, a.mime)}</span>
+              <span class="meta">
+                <span class="name">{a.name}</span>
+                <span class="sub">
+                  {a.mime === "text/html" && a.name === "Nachricht.html" ? "HTML-Fassung · wird nicht angezeigt" : size(a.size)}
+                </span>
+              </span>
               {#if onExport}
                 {#if confirmIndex === a.index}
                   <div class="confirm" role="alertdialog" aria-label="Anhang speichern">
@@ -122,8 +131,10 @@
                       Dieser Anhang wurde nicht auf Schadsoftware geprüft. Beim Speichern entsteht eine
                       unverschlüsselte Kopie außerhalb des Tresors. Öffne ihn nur, wenn du dem Absender vertraust.
                     </p>
-                    <button type="button" class="small" onclick={() => doExport(a.index)}>Ungeprüft speichern …</button>
-                    <button type="button" class="small secondary" onclick={() => (confirmIndex = null)}>Abbrechen</button>
+                    <div class="actions">
+                      <button type="button" class="small" onclick={() => doExport(a.index)}>Ungeprüft speichern …</button>
+                      <button type="button" class="small secondary" onclick={() => (confirmIndex = null)}>Abbrechen</button>
+                    </div>
                   </div>
                 {:else}
                   <button type="button" class="small secondary" onclick={() => (confirmIndex = a.index)}>Speichern …</button>
@@ -136,110 +147,173 @@
         {#if exportErr}<p class="error" role="alert">{exportErr}</p>{/if}
       </section>
     {/if}
-
-    {#if !c?.decryptError}
-      <pre class="body" data-testid="body">{v.text}</pre>
-    {/if}
   </article>
 {/if}
 
 <style>
   .message {
     display: grid;
-    gap: 0.75rem;
+    gap: var(--sp-4);
+    max-width: 820px;
   }
-  .tools {
-    display: flex;
-    gap: 0.4rem;
-    margin-bottom: 0.5rem;
+  .notice {
+    color: var(--text-2);
+    padding: var(--sp-3);
+    border-radius: var(--radius-m);
+    background: var(--bg-subtle);
   }
-  .small {
-    padding: 0.25rem 0.6rem;
-    font-size: 0.85rem;
-  }
-  .subject {
-    margin: 0 0 0.5rem;
-    font-size: 1.15rem;
-    overflow-wrap: anywhere;
-  }
-  dl {
-    display: grid;
-    grid-template-columns: max-content 1fr;
-    gap: 0.15rem 0.75rem;
-    margin: 0;
-    font-size: 0.9rem;
-  }
-  dt {
-    color: #6b737c;
-  }
-  dd {
-    margin: 0;
-    overflow-wrap: anywhere;
+  .notice.warn {
+    color: var(--danger);
+    background: var(--danger-bg);
   }
   .status {
-    font-size: 0.85rem;
-    color: #3a4a5c;
-    background: #eef3f9;
-    border-left: 3px solid #1f5fbf;
-    padding: 0.4rem 0.6rem;
-    border-radius: 4px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    align-items: center;
+    font-size: var(--fs-s);
+    color: var(--text-2);
   }
-  .crypto {
-    margin-bottom: 0.3rem;
-    font-weight: 600;
-  }
-  .crypto code {
-    font-weight: 400;
-    font-size: 0.8rem;
-  }
-  .crypto.ok {
-    color: #1e7a3c;
-  }
-  .crypto.warn {
-    color: #8a5a00;
-  }
-  .crypto.bad {
-    color: #b3261e;
-  }
-  .status.warn {
-    background: #fbeeee;
-    border-left-color: #b3261e;
-    color: #7a1f1a;
-  }
-  .attachments h3 {
-    font-size: 0.95rem;
-    margin: 0 0 0.25rem;
-  }
-  .attachments ul {
-    margin: 0;
-    padding-left: 1.1rem;
-  }
-  .attachments .meta {
-    color: #6b737c;
-    font-size: 0.85rem;
-  }
-  .attachments li {
-    margin-bottom: 0.3rem;
-  }
-  .confirm {
-    margin: 0.3rem 0;
-    padding: 0.5rem 0.6rem;
-    border-left: 3px solid #c78a00;
-    background: #fdf7e8;
-    border-radius: 4px;
-    font-size: 0.9rem;
-  }
-  .confirm p {
-    margin: 0 0 0.4rem;
-  }
-  .attachments .name {
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    padding: 2px 10px;
+    border-radius: var(--radius-pill);
+    font-weight: 500;
     overflow-wrap: anywhere;
+  }
+  .pill.ok {
+    color: var(--ok);
+    background: var(--ok-bg);
+  }
+  .pill.warn {
+    color: var(--warn);
+    background: var(--warn-bg);
+  }
+  .pill.bad {
+    color: var(--danger);
+    background: var(--danger-bg);
+  }
+  .head {
+    display: grid;
+    grid-template-columns: 40px 1fr auto;
+    gap: var(--sp-3);
+    align-items: start;
+    padding-bottom: var(--sp-4);
+    border-bottom: 1px solid var(--line);
+  }
+  .avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--on-accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 600;
+    font-size: var(--fs-m);
+  }
+  .who {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .who strong {
+    font-size: var(--fs-m);
+  }
+  .addr,
+  .rcpt,
+  .when {
+    color: var(--text-2);
+    font-size: var(--fs-s);
+  }
+  .rcpt {
+    margin-top: 2px;
+  }
+  .subject {
+    font-size: var(--fs-title);
+    margin: 0;
+    overflow-wrap: anywhere;
+    letter-spacing: -0.01em;
   }
   .body {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     font-family: inherit;
-    margin: 0;
+    font-size: var(--fs-m);
     line-height: 1.55;
+    margin: 0;
+  }
+  .attachments ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  .card {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-l);
+    min-width: 240px;
+    max-width: 100%;
+  }
+  .type {
+    width: 30px;
+    height: 36px;
+    border-radius: 4px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding-bottom: 4px;
+    font-size: 8px;
+    font-weight: 700;
+    color: #fff; /* Dateityp-Kennungen: feste Farben, Weiß darauf ≥ 4,5:1 */
+    background: #6e6e73;
+  }
+  .t-pdf {
+    background: #c4372f;
+  }
+  .t-ics,
+  .t-vcf {
+    background: #3d6fb6;
+  }
+  .t-bild {
+    background: #2f7d54;
+  }
+  .t-zip {
+    background: #8a5300;
+  }
+  .meta {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+  }
+  .name {
+    font-size: var(--fs-s);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .sub {
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+  }
+  .confirm {
+    flex-basis: 100%;
+    padding: var(--sp-2) var(--sp-3);
+    border-left: 3px solid var(--warn);
+    background: var(--warn-bg);
+    border-radius: 0 var(--radius-s) var(--radius-s) 0;
+    font-size: var(--fs-s);
+  }
+  .confirm p {
+    margin: 0 0 var(--sp-2);
   }
 </style>

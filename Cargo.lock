@@ -4074,10 +4074,12 @@ version = "0.1.0"
 dependencies = [
  "mailkern",
  "serde",
+ "serde_json",
  "systemsperre",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tempfile",
  "tokio",
  "tresor",
  "zeroize",

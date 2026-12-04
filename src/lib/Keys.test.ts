@@ -51,6 +51,8 @@ describe("Keys", () => {
   it("sucht nur auf Knopfdruck und übernimmt erst nach Klick", async () => {
     render(Keys);
     await screen.findByTestId("kontakt-schluessel");
+    // Design: Online-Suche als eigene Ansicht im Umschalter.
+    await fireEvent.click(screen.getByRole("radio", { name: "Online suchen" }));
     expect(api.lookupKeys).not.toHaveBeenCalled();
     await fireEvent.input(screen.getByLabelText("E-Mail-Adresse"), { target: { value: "gerd@example.org" } });
     await fireEvent.click(screen.getByText("Suchen"));

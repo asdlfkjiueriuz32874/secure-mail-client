@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ui-selection-set"
+description = "Enables the ui_selection_set command without any pre-configured scope."
+commands.allow = ["ui_selection_set"]
+
+[[permission]]
+identifier = "deny-ui-selection-set"
+description = "Denies the ui_selection_set command without any pre-configured scope."
+commands.deny = ["ui_selection_set"]

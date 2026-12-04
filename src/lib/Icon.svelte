@@ -1,0 +1,79 @@
+<script lang="ts" module>
+  // Eigene, dünne, einfarbige Icons (Inline-SVG, 20×20-Raster, Strichstärke 1,5).
+  // Keine Marken- oder Produktgrafiken; Farbe über currentColor.
+  const PATHS: Record<string, string> = {
+    inbox: "M3 11l2.2-6.2A1.5 1.5 0 0 1 6.6 4h6.8a1.5 1.5 0 0 1 1.4.8L17 11v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15.5zM3 11h4l1 2h4l1-2h4",
+    sent: "M17 3L8.5 11.5M17 3l-5 14-3.5-5.5L3 8z",
+    draft: "M12 3H6a1.5 1.5 0 0 0-1.5 1.5v11A1.5 1.5 0 0 0 6 17h8a1.5 1.5 0 0 0 1.5-1.5V7zM12 3v4h3.5M7.5 11h5M7.5 14h3",
+    trash: "M4 6h12M8 6V4.5h4V6M5.5 6l.8 10a1.5 1.5 0 0 0 1.5 1.4h4.4a1.5 1.5 0 0 0 1.5-1.4l.8-10M8.5 9v5.5M11.5 9v5.5",
+    archive: "M4 4h12a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM4.5 8v7.5A1.5 1.5 0 0 0 6 17h8a1.5 1.5 0 0 0 1.5-1.5V8M8 11h4",
+    junk: "M10 3.5l6.5 3v4c0 3.5-2.8 5.8-6.5 6.5-3.7-.7-6.5-3-6.5-6.5v-4zM7.5 8.5l5 5M12.5 8.5l-5 5",
+    folder: "M3 6.5A1.5 1.5 0 0 1 4.5 5h3.3l1.7 1.8h6A1.5 1.5 0 0 1 17 8.3v6.2a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z",
+    outbox: "M10 13V3.5M6.5 7L10 3.5 13.5 7M3.5 12v3.5A1.5 1.5 0 0 0 5 17h10a1.5 1.5 0 0 0 1.5-1.5V12",
+    flag: "M5 17V3.5M5 4h9l-2 3.5 2 3.5H5",
+    reply: "M8 5L3.5 9.5 8 14M4 9.5h7a5 5 0 0 1 5 5V16",
+    replyAll: "M7 5L2.5 9.5 7 14M11 5L6.5 9.5 11 14M7 9.5h5.5a5 5 0 0 1 5 5V16",
+    forward: "M12 5l4.5 4.5L12 14M16 9.5H9a5 5 0 0 0-5 5V16",
+    search: "M8.5 3.5a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM12.3 12.3L17 17",
+    compose: "M10 4H5.5A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16h9a1.5 1.5 0 0 0 1.5-1.5V10M14.5 3.5l2 2L10 12l-2.6.6.6-2.6z",
+    pane: "M5 4h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM11 4v12",
+    chevronRight: "M7.5 5l5 5-5 5",
+    chevronDown: "M5 7.5l5 5 5-5",
+    lock: "M6 9h8a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 14 17H6a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 6 9zM7 9V6.5a3 3 0 0 1 6 0V9",
+    check: "M4.5 10.5l3.5 3.5 7.5-8",
+    warning: "M10 3.5l7 12.5H3zM10 8.5v3.5M10 14.3v.2",
+    sync: "M16 9a6 6 0 0 0-11-2.5M4 11a6 6 0 0 0 11 2.5M5 3.5v3h3M15 16.5v-3h-3",
+    gear: "M10 7.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM10 2.8v2M10 15.2v2M2.8 10h2M15.2 10h2M4.9 4.9l1.4 1.4M13.7 13.7l1.4 1.4M4.9 15.1l1.4-1.4M13.7 6.3l1.4-1.4",
+    key: "M7 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM9.5 9.5L16 3M13.5 5.5l2 2",
+    user: "M10 3.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4zM3.8 17a6.2 6.2 0 0 1 12.4 0",
+    eye: "M2.5 10s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5zM10 7.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4z",
+    clip: "M14.5 9.5l-5 5a3 3 0 0 1-4.2-4.2l5.6-5.6a2 2 0 0 1 2.8 2.8l-5.4 5.4a1 1 0 0 1-1.4-1.4l4.8-4.8",
+    plus: "M10 4.5v11M4.5 10h11",
+    minus: "M4.5 10h11",
+    close: "M5.5 5.5l9 9M14.5 5.5l-9 9",
+    calendar: "M5 5h10a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 15 16.5H5A1.5 1.5 0 0 1 3.5 15V6.5A1.5 1.5 0 0 1 5 5zM3.5 8.5h13M7 3.5v3M13 3.5v3",
+    contacts: "M5 3.5h10a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V5A1.5 1.5 0 0 1 5 3.5zM10 6.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM6.8 14a3.3 3.3 0 0 1 6.4 0",
+    mail: "M4.5 5h11A1.5 1.5 0 0 1 17 6.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 13.5v-7A1.5 1.5 0 0 1 4.5 5zM3.5 6l6.5 5 6.5-5",
+  };
+  export type IconName = keyof typeof PATHS;
+</script>
+
+<script lang="ts">
+  let { name, size = "m", label }: { name: string; size?: "s" | "m" | "l"; label?: string } = $props();
+</script>
+
+<svg
+  class="icon {size}"
+  viewBox="0 0 20 20"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.5"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  role={label ? "img" : undefined}
+  aria-label={label}
+  aria-hidden={label ? undefined : "true"}
+  focusable="false"
+>
+  <path d={PATHS[name] ?? ""} />
+</svg>
+
+<style>
+  .icon {
+    flex: none;
+    display: inline-block;
+    vertical-align: middle;
+  }
+  .s {
+    width: var(--icon-s);
+    height: var(--icon-s);
+  }
+  .m {
+    width: var(--icon-m);
+    height: var(--icon-m);
+  }
+  .l {
+    width: var(--icon-l);
+    height: var(--icon-l);
+  }
+</style>

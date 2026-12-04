@@ -23,3 +23,7 @@ mailkern = { path = "../crates/mailkern" }
 tokio = { version = "1", features = ["sync", "macros", "time"] }
 systemsperre = { path = "../crates/systemsperre" }
 zeroize = "1.8"
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

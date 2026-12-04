@@ -1,8 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./api";
+  import Icon from "./Icon.svelte";
 
   let accounts = $state<api.Account[]>([]);
+  // Gewähltes Konto in der Liste (Master-Detail).
+  let selectedId = $state<string | null>(null);
+  const current = $derived(accounts.find((a) => a.id === selectedId) ?? accounts[0] ?? null);
   let busy = $state(false);
   let error = $state("");
   let info = $state("");
@@ -142,55 +146,76 @@
   onMount(load);
 </script>
 
-<section>
-  <div class="row">
-    <h2>Konten</h2>
-    {#if !showForm}
-      <button type="button" onclick={() => (showForm = true)} disabled={busy}>Konto hinzufügen</button>
+<div class="md">
+  <div class="md-list">
+    <h2 class="sr-only">Konten</h2>
+    <ul class="accounts" aria-label="Konten">
+      {#each accounts as a (a.id)}
+        <li>
+          <button
+            type="button"
+            class="acc"
+            class:sel={current?.id === a.id && !(showForm && !editing)}
+            aria-current={current?.id === a.id ? "true" : undefined}
+            onclick={() => { if (!showForm) { selectedId = a.id; confirmDelete = null; summary = null; } }}
+          >
+            <span class="av" aria-hidden="true">{a.name.slice(0, 1).toUpperCase()}</span>
+            <span class="txt"><b>{a.name}</b><small>{a.email}</small></span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+    {#if accounts.length === 0 && !showForm}
+      <p class="hint pad">Noch kein Konto eingerichtet.</p>
     {/if}
+    <div class="md-foot">
+      <button type="button" class="iconbtn" onclick={() => { closeForm(); showForm = true; }} disabled={busy || showForm} aria-label="Konto hinzufügen" title="Konto hinzufügen">
+        <Icon name="plus" />
+      </button>
+    </div>
   </div>
 
-  {#if accounts.length === 0 && !showForm}
-    <p class="hint">Noch kein Konto eingerichtet.</p>
-  {/if}
-
-  <ul class="accounts">
-    {#each accounts as a (a.id)}
-      <li>
-        <div>
-          <strong>{a.name}</strong><br />
-          <span class="hint">{a.email} · IMAP {a.imapHost}:{a.imapPort} · SMTP {a.smtpHost}:{a.smtpPort}</span>
-        </div>
-        <div class="actions">
-          <button type="button" class="secondary" onclick={() => test(a)} disabled={busy}>Testen</button>
-          <button type="button" class="secondary" onclick={() => startEdit(a)} disabled={busy || showForm}>Bearbeiten</button>
-          {#if confirmDelete === a.id}
-            <button type="button" class="danger" onclick={() => remove(a)} disabled={busy}>Konto und lokale Daten löschen</button>
-            <button type="button" class="secondary" onclick={() => { confirmDelete = null; summary = null; }}>Abbrechen</button>
-          {:else}
-            <button type="button" class="danger" onclick={() => askDelete(a)} disabled={busy}>Löschen …</button>
-          {/if}
-        </div>
-        {#if confirmDelete === a.id && summary}
-          <div class="summary" data-testid="loesch-umfang">
-            <p>Gelöscht werden auf diesem Gerät:</p>
-            <ul>
-              <li>{summary.messages} lokal gespeicherte Nachrichten (auf dem Server bleiben sie erhalten)</li>
-              <li>{summary.drafts} Entwürfe</li>
-              <li>{summary.outboxUnsent} nicht gesendete Nachrichten im Postausgang</li>
-              <li>das gespeicherte Passwort im Schlüsselbund</li>
-              {#if summary.secretKeys > 0}
-                <li class="warn" data-testid="loesch-schluessel">
-                  {summary.secretKeys} private OpenPGP-Schlüssel. Ohne eigene Sicherung lassen sich damit
-                  verschlüsselte Nachrichten danach nicht mehr lesen.
-                </li>
-              {/if}
-            </ul>
-          </div>
+  <div class="md-detail">
+  {#if !showForm && current}
+    {@const a = current}
+    <div class="detail">
+      <h3>{a.name}</h3>
+      <dl>
+        <dt>E-Mail-Adresse</dt><dd>{a.email}</dd>
+        <dt>Benutzername</dt><dd>{a.username}</dd>
+        <dt>Posteingang (IMAP)</dt><dd>{a.imapHost}:{a.imapPort} · {a.imapSecurity === "tls" ? "SSL/TLS" : "STARTTLS"}</dd>
+        <dt>Postausgang (SMTP)</dt><dd>{a.smtpHost}:{a.smtpPort} · {a.smtpSecurity === "tls" ? "SSL/TLS" : "STARTTLS"}</dd>
+        <dt>Passwort</dt><dd>im Schlüsselbund des Systems</dd>
+      </dl>
+      <div class="actions">
+        <button type="button" class="secondary" onclick={() => test(a)} disabled={busy}>Testen</button>
+        <button type="button" class="secondary" onclick={() => startEdit(a)} disabled={busy || showForm}>Bearbeiten</button>
+        {#if confirmDelete === a.id}
+          <button type="button" class="danger" onclick={() => remove(a)} disabled={busy}>Konto und lokale Daten löschen</button>
+          <button type="button" class="secondary" onclick={() => { confirmDelete = null; summary = null; }}>Abbrechen</button>
+        {:else}
+          <button type="button" class="danger" onclick={() => askDelete(a)} disabled={busy}>Löschen …</button>
         {/if}
-      </li>
-    {/each}
-  </ul>
+      </div>
+      {#if confirmDelete === a.id && summary}
+        <div class="summary" data-testid="loesch-umfang">
+          <p>Gelöscht werden auf diesem Gerät:</p>
+          <ul>
+            <li>{summary.messages} lokal gespeicherte Nachrichten (auf dem Server bleiben sie erhalten)</li>
+            <li>{summary.drafts} Entwürfe</li>
+            <li>{summary.outboxUnsent} nicht gesendete Nachrichten im Postausgang</li>
+            <li>das gespeicherte Passwort im Schlüsselbund</li>
+            {#if summary.secretKeys > 0}
+              <li class="warn" data-testid="loesch-schluessel">
+                {summary.secretKeys} private OpenPGP-Schlüssel. Ohne eigene Sicherung lassen sich damit
+                verschlüsselte Nachrichten danach nicht mehr lesen.
+              </li>
+            {/if}
+          </ul>
+        </div>
+      {/if}
+    </div>
+  {/if}
 
   {#if showForm}
     <form onsubmit={(e) => { e.preventDefault(); save(); }}>
@@ -259,24 +284,133 @@
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if info}<p class="info" role="status">{info}</p>{/if}
-</section>
+  </div>
+</div>
 
 <style>
+  .md {
+    display: grid;
+    grid-template-columns: 220px 1fr;
+    min-height: 460px;
+  }
+  .md-list {
+    border-right: 1px solid var(--line);
+    background: var(--bg-sidebar);
+    display: flex;
+    flex-direction: column;
+  }
+  ul.accounts {
+    list-style: none;
+    margin: 0;
+    padding: var(--sp-2);
+    flex: 1;
+    display: grid;
+    align-content: start;
+    gap: 2px;
+  }
+  .acc {
+    all: unset;
+    box-sizing: border-box;
+    width: 100%;
+    display: flex;
+    gap: var(--sp-2);
+    align-items: center;
+    padding: 6px var(--sp-2);
+    border-radius: var(--radius-s);
+    cursor: pointer;
+    color: var(--text);
+  }
+  .acc:hover {
+    background: var(--bg-hover);
+  }
+  .acc:focus-visible {
+    outline: 2px solid var(--focus);
+  }
+  .acc.sel {
+    background: var(--sel-bg);
+    color: var(--on-accent);
+  }
+  .acc.sel small {
+    color: inherit;
+    opacity: 0.85;
+  }
+  .av {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--accent);
+    color: var(--on-accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: var(--fs-xs);
+    font-weight: 600;
+  }
+  .acc.sel .av {
+    background: var(--on-accent);
+    color: var(--sel-bg);
+  }
+  .txt {
+    display: grid;
+    min-width: 0;
+  }
+  .txt b {
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .txt small {
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .md-foot {
+    border-top: 1px solid var(--line);
+    padding: 4px;
+  }
+  .pad {
+    padding: 0 var(--sp-3);
+  }
+  .md-detail {
+    padding: var(--sp-4) var(--sp-5) var(--sp-5);
+    display: grid;
+    gap: var(--sp-3);
+    align-content: start;
+    min-width: 0;
+  }
+  .detail {
+    display: grid;
+    gap: var(--sp-3);
+  }
+  dl {
+    display: grid;
+    grid-template-columns: 150px 1fr;
+    gap: var(--sp-2) var(--sp-3);
+    margin: 0;
+  }
+  dt {
+    color: var(--text-2);
+    font-size: var(--fs-s);
+    text-align: right;
+  }
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
   h3 {
     margin: 0;
-    font-size: 1rem;
-  }
-  .warning {
-    margin: 0;
-    padding: 0.4rem 0.6rem;
-    border-left: 3px solid #b26a00;
-    background: #fff6e5;
-    color: #5a3a00;
+    font-size: var(--fs-l);
   }
   .summary {
-    font-size: 0.9rem;
-    padding: 0.3rem 0.6rem;
-    border-left: 3px solid #b3261e;
+    font-size: var(--fs-s);
+    padding: var(--sp-2) var(--sp-3);
+    border-left: 3px solid var(--danger);
+    background: var(--danger-bg);
+    border-radius: 0 var(--radius-s) var(--radius-s) 0;
   }
   .summary p {
     margin: 0 0 0.2rem;
@@ -286,7 +420,7 @@
     padding-left: 1.1rem;
   }
   .summary li.warn {
-    color: #b3261e;
+    color: var(--danger);
     font-weight: 600;
   }
 </style>

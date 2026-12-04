@@ -73,10 +73,10 @@
   }
   li {
     display: flex;
-    gap: 0.5rem;
+    gap: var(--sp-2);
     align-items: center;
-    border-bottom: 1px solid #eceff2;
-    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--line);
+    padding: var(--sp-1) 0;
   }
   button.open {
     all: unset;
@@ -86,7 +86,7 @@
     min-width: 0;
   }
   button.open:focus-visible {
-    outline: 2px solid #1f5fbf;
+    outline: 2px solid var(--focus);
   }
   .subj,
   .meta {
@@ -95,11 +95,11 @@
     white-space: nowrap;
   }
   .meta {
-    font-size: 0.85rem;
-    color: #4a5560;
+    font-size: var(--fs-s);
+    color: var(--text-2);
   }
   button.small {
-    padding: 0.2rem 0.5rem;
-    font-size: 0.8rem;
+    padding: var(--sp-1) var(--sp-2);
+    font-size: var(--fs-xs);
   }
 </style>

@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -393,6 +393,11 @@ const MIGRATIONS: &[&str] = &[
          updated     INTEGER NOT NULL DEFAULT (unixepoch())
      );
      CREATE INDEX drafts_account ON drafts(account_id, updated DESC);",
+    // 7: Vorschauzeile für die Nachrichtenliste. NULL = noch nicht berechnet
+    // (ältere Nachrichten; wird beim Anzeigen nachgeholt). Verschlüsselte
+    // Nachrichten haben nie eine Vorschau.
+    "ALTER TABLE messages ADD COLUMN preview TEXT;
+     ALTER TABLE messages ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0 CHECK (encrypted IN (0, 1));",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

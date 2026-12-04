@@ -8,15 +8,47 @@ const dateTime = new Intl.DateTimeFormat("de-DE", {
   minute: "2-digit",
 });
 const timeOnly = new Intl.DateTimeFormat("de-DE", { hour: "2-digit", minute: "2-digit" });
-const dateOnly = new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+const MONTHS = ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."];
 
-/** Datum für die Liste: heute nur Uhrzeit, sonst Datum. */
+/** Datum für die Liste: heute „14:32“, sonst „3. Dez.“, aus anderen Jahren „3. Dez. 2025“. */
 export function listDate(ts: number | null, now: Date = new Date()): string {
   if (ts === null || !Number.isFinite(ts)) return "";
   const d = new Date(ts * 1000);
   const sameDay =
     d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-  return sameDay ? timeOnly.format(d) : dateOnly.format(d);
+  if (sameDay) return timeOnly.format(d);
+  const base = `${d.getDate()}. ${MONTHS[d.getMonth()]}`;
+  return d.getFullYear() === now.getFullYear() ? base : `${base} ${d.getFullYear()}`;
+}
+
+/** Nur die Adresse aus „Name <adresse>“ (für die Anzeige in spitzen Klammern). */
+export function emailOf(from: string): string {
+  const m = /<([^>]*)>\s*$/.exec(from);
+  return m ? `<${m[1]}>` : from;
+}
+
+/** Initialen für den Avatar („Bob Beispiel <…>“ → „BB“). */
+export function initials(from: string): string {
+  if (!from.trim()) return "?";
+  const name = senderName(from).replace(/[<>"]/g, "").trim();
+  const parts = name.split(/[\s@._-]+/).filter((p) => /\p{L}/u.test(p));
+  const letters = parts.slice(0, 2).map((p) => [...p].find((ch) => /\p{L}/u.test(ch)) ?? "");
+  return letters.join("").toUpperCase() || "?";
+}
+
+/** Kurzkennung für die Anhangkarte (nur Anzeige, aus Name und Typ). */
+export function fileBadge(name: string, mime: string): string {
+  const ext = /\.([a-z0-9]{1,5})$/i.exec(name)?.[1]?.toLowerCase() ?? "";
+  if (mime === "text/html" || ext === "html" || ext === "htm") return "HTML";
+  if (ext === "pdf" || mime === "application/pdf") return "PDF";
+  if (ext === "ics" || mime === "text/calendar") return "ICS";
+  if (ext === "vcf" || mime === "text/vcard") return "VCF";
+  if (mime.startsWith("image/")) return "BILD";
+  if (["zip", "gz", "7z", "rar", "tar"].includes(ext)) return "ZIP";
+  if (["doc", "docx", "odt", "rtf"].includes(ext)) return "DOC";
+  if (["xls", "xlsx", "ods", "csv"].includes(ext)) return "TAB";
+  if (mime.startsWith("text/")) return "TXT";
+  return "DATEI";
 }
 
 /** Datum und Uhrzeit für die Leseansicht. */
