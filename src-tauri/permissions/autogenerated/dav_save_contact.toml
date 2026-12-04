@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dav-save-contact"
+description = "Enables the dav_save_contact command without any pre-configured scope."
+commands.allow = ["dav_save_contact"]
+
+[[permission]]
+identifier = "deny-dav-save-contact"
+description = "Denies the dav_save_contact command without any pre-configured scope."
+commands.deny = ["dav_save_contact"]

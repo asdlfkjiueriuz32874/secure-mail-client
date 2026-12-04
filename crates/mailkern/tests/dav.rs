@@ -1,0 +1,524 @@
+//! CalDAV/CardDAV gegen einen nachgestellten HTTPS-Server mit Test-CA:
+//! Suche, Abgleich, Schreiben mit If-Match, Konflikte, Weiterleitungen,
+//! Sperre. Nur synthetische Konten und Daten.
+
+use std::sync::Arc;
+
+use mailkern::Error;
+use mailkern::dav::client::{CollectionKind, DavClient, parse_base};
+use mailkern::dav::{self, ItemView, store};
+use mailkern::store::{Db, VaultDb};
+use mailkern::tls::Trust;
+use testserver::http::{HttpServer, Reply};
+use testserver::{HOST, TestCa};
+use tresor::{KdfParams, Vault};
+use zeroize::Zeroizing;
+
+const TERMIN: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a@example.org\r\nDTSTART:20261204T090000Z\r\nDTEND:20261204T100000Z\r\nSUMMARY:Abstimmung\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+const KARTE: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:k1\r\nFN:Bob Beispiel\r\nN:Beispiel;Bob;;;\r\nEMAIL;TYPE=INTERNET:bob@example.org\r\nEND:VCARD\r\n";
+
+fn principal() -> String {
+    r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:current-user-principal><d:href>/dav/principals/alice/</d:href></d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.into()
+}
+
+fn homes() -> String {
+    r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/dav/principals/alice/</d:href><d:propstat><d:prop><c:calendar-home-set><d:href>/dav/cal/alice/</d:href></c:calendar-home-set><a:addressbook-home-set><d:href>/dav/card/alice/</d:href></a:addressbook-home-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.into()
+}
+
+fn cal_home() -> String {
+    r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:i="http://apple.com/ns/ical/">
+<d:response><d:href>/dav/cal/alice/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/cal/alice/work/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Arbeit</d:displayname><i:calendar-color>#0A64D8FF</i:calendar-color><c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/cal/alice/tasks/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Aufgaben</d:displayname><c:supported-calendar-component-set><c:comp name="VTODO"/></c:supported-calendar-component-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#.into()
+}
+
+fn card_home() -> String {
+    r#"<d:multistatus xmlns:d="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/dav/card/alice/kontakte/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><a:addressbook/></d:resourcetype><d:displayname>Kontakte</d:displayname></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.into()
+}
+
+/// Sammlung mit ctag und Einträgen (Pfad, ETag).
+fn listing(coll: &str, ctag: &str, items: &[(&str, &str)]) -> String {
+    let mut s = format!(
+        r#"<d:multistatus xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:response><d:href>{coll}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><cs:getctag>{ctag}</cs:getctag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#
+    );
+    for (h, e) in items {
+        s.push_str(&format!(
+            r#"<d:response><d:href>{h}</d:href><d:propstat><d:prop><d:getetag>{e}</d:getetag><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#
+        ));
+    }
+    s.push_str("</d:multistatus>");
+    s
+}
+
+fn multiget(ns: &str, prop: &str, items: &[(&str, &str, &str)]) -> String {
+    let mut s = format!(r#"<d:multistatus xmlns:d="DAV:" xmlns:x="{ns}">"#);
+    for (h, e, data) in items {
+        s.push_str(&format!(
+            r#"<d:response><d:href>{h}</d:href><d:propstat><d:prop><d:getetag>{e}</d:getetag><x:{prop}><![CDATA[{data}]]></x:{prop}></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#
+        ));
+    }
+    s.push_str("</d:multistatus>");
+    s
+}
+
+const CAL: &str = "/dav/cal/alice/work/";
+const BOOK: &str = "/dav/card/alice/kontakte/";
+const A: &str = "/dav/cal/alice/work/a.ics";
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    vault: Arc<Vault>,
+    db: VaultDb,
+    ca: TestCa,
+    server: HttpServer,
+    password: String,
+}
+
+async fn env() -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = Arc::new(
+        Vault::create(
+            &tmp.path().join("t"),
+            &testserver::random_secret(),
+            KdfParams::RECOMMENDED,
+        )
+        .unwrap(),
+    );
+    let ca = TestCa::new("Test-CA DAV");
+    let server = HttpServer::start(ca.server_config(&[HOST])).await;
+    server.route("PROPFIND", "/dav/", Reply::multistatus(&principal()));
+    server.route(
+        "PROPFIND",
+        "/dav/principals/alice/",
+        Reply::multistatus(&homes()),
+    );
+    server.route(
+        "PROPFIND",
+        "/dav/cal/alice/",
+        Reply::multistatus(&cal_home()),
+    );
+    server.route(
+        "PROPFIND",
+        "/dav/card/alice/",
+        Reply::multistatus(&card_home()),
+    );
+    server.route(
+        "PROPFIND",
+        CAL,
+        Reply::multistatus(&listing(CAL, "c1", &[(A, "\"e1\"")])),
+    );
+    server.route(
+        "REPORT",
+        CAL,
+        Reply::multistatus(&multiget(
+            "urn:ietf:params:xml:ns:caldav",
+            "calendar-data",
+            &[(A, "\"e1\"", TERMIN)],
+        )),
+    );
+    let k = "/dav/card/alice/kontakte/k1.vcf";
+    server.route(
+        "PROPFIND",
+        BOOK,
+        Reply::multistatus(&listing(BOOK, "b1", &[(k, "\"k1\"")])),
+    );
+    server.route(
+        "REPORT",
+        BOOK,
+        Reply::multistatus(&multiget(
+            "urn:ietf:params:xml:ns:carddav",
+            "address-data",
+            &[(k, "\"k1\"", KARTE)],
+        )),
+    );
+    Env {
+        db: VaultDb::new(vault.clone()).unwrap(),
+        vault,
+        ca,
+        server,
+        password: testserver::random_secret(),
+        _tmp: tmp,
+    }
+}
+
+impl Env {
+    fn client_for(&self, base: &str) -> DavClient {
+        DavClient::new(
+            &Trust::Roots(vec![self.ca.root()]),
+            parse_base(base).unwrap(),
+            "alice@example.org",
+            Zeroizing::new(self.password.clone()),
+        )
+        .unwrap()
+    }
+    fn client(&self) -> DavClient {
+        self.client_for(&format!("{}/dav/", self.server.base()))
+    }
+    fn account(&self) -> String {
+        let url = format!("{}/dav/", self.server.base());
+        self.db
+            .run(|c| store::create_account(c, "Kalender", &url, "alice@example.org"))
+            .unwrap()
+            .id
+    }
+    async fn synced(&self) -> String {
+        let id = self.account();
+        dav::sync_account(&self.client(), &self.db, &id)
+            .await
+            .unwrap();
+        id
+    }
+    fn item_id(&self, href: &str) -> i64 {
+        self.db
+            .run(|c| {
+                Ok(
+                    c.query_row("SELECT id FROM dav_items WHERE href = ?1", [href], |r| {
+                        r.get(0)
+                    })?,
+                )
+            })
+            .unwrap()
+    }
+    fn item(&self, href: &str) -> store::Item {
+        let id = self.item_id(href);
+        self.db.run(|c| store::item(c, id)).unwrap()
+    }
+    fn count(&self, method: &str) -> usize {
+        self.server
+            .requests()
+            .iter()
+            .filter(|r| r.method == method)
+            .count()
+    }
+}
+
+#[tokio::test]
+async fn suche_und_abgleich() {
+    let e = env().await;
+    let id = e.synced().await;
+    let colls = e.db.run(|c| store::list_collections(c)).unwrap();
+    // Reine Aufgabenliste wird nicht übernommen.
+    assert_eq!(colls.len(), 2);
+    let cal = colls.iter().find(|c| c.kind == "calendar").unwrap();
+    assert_eq!(cal.name, "Arbeit");
+    assert_eq!(cal.color.as_deref(), Some("#0a64d8"));
+    assert_eq!(cal.count, 1);
+    // Termin im Zeitraum.
+    let ev = e
+        .db
+        .run(|c| store::events_between(c, 1_796_300_000, 1_796_500_000, &jiff::tz::TimeZone::UTC))
+        .unwrap();
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].title, "Abstimmung");
+    // Kontakte.
+    let k = e.db.run(|c| store::contacts(c)).unwrap();
+    assert_eq!(k[0].name, "Bob Beispiel");
+    assert_eq!(k[0].subtitle, "bob@example.org");
+    // Jede Anfrage mit Basic-Auth, nur an die eigene Origin.
+    assert!(e.server.requests().iter().all(|r| {
+        r.header("authorization")
+            .is_some_and(|a| a.starts_with("Basic "))
+    }));
+    // Unveränderter ctag: kein weiteres Laden.
+    let reports = e.count("REPORT");
+    dav::sync_account(&e.client(), &e.db, &id).await.unwrap();
+    assert_eq!(e.count("REPORT"), reports);
+    assert!(
+        e.db.run(|c| store::get_account(c, &id))
+            .unwrap()
+            .last_sync
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn entfernte_eintraege_verschwinden() {
+    let e = env().await;
+    let id = e.synced().await;
+    e.server.route(
+        "PROPFIND",
+        CAL,
+        Reply::multistatus(&listing(CAL, "c2", &[])),
+    );
+    let r = dav::sync_account(&e.client(), &e.db, &id).await.unwrap();
+    assert_eq!(r.removed, 1);
+    assert!(
+        e.db.run(|c| store::events_between(c, 0, 400 * 86400 - 1, &jiff::tz::TimeZone::UTC))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn anlegen_mit_if_none_match() {
+    let e = env().await;
+    e.synced().await;
+    let coll = e.item(A).collection;
+    e.server.route(
+        "PUT",
+        "/dav/cal/alice/work/neu1.ics",
+        Reply::status(201).header("ETag", "\"n1\""),
+    );
+    let input = mailkern::dav::ical::EventInput {
+        summary: "Neu".into(),
+        location: String::new(),
+        description: String::new(),
+        timing: mailkern::dav::ical::Timing::Timed {
+            start: 1_800_000_000,
+            end: 1_800_003_600,
+        },
+    };
+    let data = mailkern::dav::ical::new_event("neu1", &input, 0).unwrap();
+    let id = dav::create(&e.client(), &e.db, &coll, "neu1", &data)
+        .await
+        .unwrap();
+    let put = e
+        .server
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "PUT")
+        .unwrap();
+    assert_eq!(put.header("if-none-match"), Some("*"));
+    assert!(
+        put.header("content-type")
+            .unwrap()
+            .starts_with("text/calendar")
+    );
+    let it = e.db.run(|c| store::item(c, id)).unwrap();
+    assert_eq!(it.etag.as_deref(), Some("\"n1\""));
+    // Bereits vorhanden (412): nichts lokal angelegt.
+    e.server
+        .route("PUT", "/dav/cal/alice/work/neu2.ics", Reply::status(412));
+    assert!(matches!(
+        dav::create(&e.client(), &e.db, &coll, "neu2", &data).await,
+        Err(Error::DavConflict)
+    ));
+    assert!(
+        e.db.run(|c| Ok(c.query_row(
+            "SELECT count(*) FROM dav_items WHERE href LIKE '%neu2%'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?))
+        .unwrap()
+            == 0
+    );
+}
+
+#[tokio::test]
+async fn aendern_mit_if_match_und_konflikt() {
+    let e = env().await;
+    e.synced().await;
+    let mine = TERMIN.replace("Abstimmung", "Meine Fassung");
+    // Erfolgreich: If-Match mit bekanntem ETag.
+    e.server
+        .route("PUT", A, Reply::status(204).header("ETag", "\"e2\""));
+    dav::update(&e.client(), &e.db, &e.item(A), &mine)
+        .await
+        .unwrap();
+    let put = e
+        .server
+        .requests()
+        .into_iter()
+        .rfind(|r| r.method == "PUT")
+        .unwrap();
+    assert_eq!(put.header("if-match"), Some("\"e1\""));
+    assert_eq!(e.item(A).etag.as_deref(), Some("\"e2\""));
+
+    // Konflikt: Server hat inzwischen geändert.
+    let server = TERMIN.replace("Abstimmung", "Serverfassung");
+    e.server.route("PUT", A, Reply::status(412));
+    e.server.route(
+        "GET",
+        A,
+        Reply::ok("text/calendar", server.clone()).header("ETag", "\"e9\""),
+    );
+    let mine2 = TERMIN.replace("Abstimmung", "Zweite eigene");
+    let r = dav::update(&e.client(), &e.db, &e.item(A), &mine2).await;
+    assert!(matches!(r, Err(Error::DavConflict)));
+    let it = e.item(A);
+    assert_eq!(it.etag.as_deref(), Some("\"e9\""));
+    assert!(it.raw.contains("Serverfassung"));
+    assert!(
+        it.conflict_raw
+            .as_deref()
+            .unwrap()
+            .contains("Zweite eigene")
+    );
+    // Beide Fassungen sichtbar.
+    match dav::view(&it, &jiff::tz::TimeZone::UTC) {
+        ItemView::Event { server, mine, .. } => {
+            assert_eq!(server.unwrap().summary, "Serverfassung");
+            assert_eq!(mine.unwrap().summary, "Zweite eigene");
+        }
+        _ => panic!(),
+    }
+    // Ein Abgleich überschreibt die eigene Fassung nicht.
+    let ev = e
+        .db
+        .run(|c| store::events_between(c, 1_796_300_000, 1_796_500_000, &jiff::tz::TimeZone::UTC))
+        .unwrap();
+    assert!(ev[0].conflict);
+
+    // Eigene Fassung übernehmen: gegen den neuen Serverstand.
+    e.server
+        .route("PUT", A, Reply::status(204).header("ETag", "\"e10\""));
+    dav::resolve(&e.client(), &e.db, &e.item(A), true)
+        .await
+        .unwrap();
+    let put = e
+        .server
+        .requests()
+        .into_iter()
+        .rfind(|r| r.method == "PUT")
+        .unwrap();
+    assert_eq!(put.header("if-match"), Some("\"e9\""));
+    let it = e.item(A);
+    assert!(it.conflict_raw.is_none());
+    assert!(it.raw.contains("Zweite eigene"));
+}
+
+#[tokio::test]
+async fn konflikt_verwerfen_und_loeschen() {
+    let e = env().await;
+    e.synced().await;
+    e.server.route("PUT", A, Reply::status(412));
+    e.server.route(
+        "GET",
+        A,
+        Reply::ok("text/calendar", TERMIN).header("ETag", "\"e1\""),
+    );
+    let _ = dav::update(
+        &e.client(),
+        &e.db,
+        &e.item(A),
+        &TERMIN.replace("Abstimmung", "X"),
+    )
+    .await;
+    dav::resolve(&e.client(), &e.db, &e.item(A), false)
+        .await
+        .unwrap();
+    assert!(e.item(A).conflict_raw.is_none());
+
+    // Löschen mit 412: nichts gelöscht.
+    e.server.route("DELETE", A, Reply::status(412));
+    assert!(matches!(
+        dav::delete(&e.client(), &e.db, &e.item(A)).await,
+        Err(Error::DavConflict)
+    ));
+    assert!(e.item(A).raw.contains("Abstimmung"));
+    // Löschen mit If-Match.
+    e.server.route("DELETE", A, Reply::status(204));
+    dav::delete(&e.client(), &e.db, &e.item(A)).await.unwrap();
+    let del = e
+        .server
+        .requests()
+        .into_iter()
+        .rfind(|r| r.method == "DELETE")
+        .unwrap();
+    assert_eq!(del.header("if-match"), Some("\"e1\""));
+    assert!(e.db.run(|c| store::contacts(c)).unwrap().len() == 1);
+    assert!(
+        e.db.run(|c| Ok(c.query_row(
+            "SELECT count(*) FROM dav_items WHERE href = ?1",
+            [A],
+            |r| r.get::<_, i64>(0)
+        )?))
+        .unwrap()
+            == 0
+    );
+}
+
+#[tokio::test]
+async fn weiterleitung_nur_innerhalb_der_origin() {
+    let e = env().await;
+    // Gleiche Origin: /.well-known/caldav → /dav/.
+    e.server.route("PROPFIND", "/", Reply::status(404));
+    e.server.route(
+        "PROPFIND",
+        "/.well-known/caldav",
+        Reply::status(301).header("Location", "/dav/"),
+    );
+    let base = format!("{}/", e.server.base());
+    let found = e.client_for(&base).discover().await.unwrap();
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().any(|f| f.kind == CollectionKind::Addressbook));
+
+    // Fremde Origin: Abbruch, ohne dass dort eine Anfrage ankommt.
+    let fremd = HttpServer::start(e.ca.server_config(&[HOST])).await;
+    fremd.route("PROPFIND", "/dav/", Reply::multistatus(&principal()));
+    e.server.route(
+        "PROPFIND",
+        "/.well-known/caldav",
+        Reply::status(307).header("Location", &format!("{}/dav/", fremd.base())),
+    );
+    let r = e.client_for(&base).discover().await;
+    assert!(matches!(r, Err(Error::DavRedirect)), "{r:?}");
+    assert!(fremd.requests().is_empty());
+
+    // Fremde Pfade in Serverantworten werden ebenso abgewiesen.
+    let evil = principal().replace(
+        "/dav/principals/alice/",
+        &format!("{}/dav/principals/alice/", fremd.base()),
+    );
+    e.server
+        .route("PROPFIND", "/dav/", Reply::multistatus(&evil));
+    assert!(matches!(
+        e.client().discover().await,
+        Err(Error::DavRedirect)
+    ));
+    assert!(fremd.requests().is_empty());
+}
+
+#[tokio::test]
+async fn anmeldung_abgelehnt_und_nichts_gefunden() {
+    let e = env().await;
+    e.server.route("PROPFIND", "/dav/", Reply::status(401));
+    assert!(matches!(
+        e.client().discover().await,
+        Err(Error::LoginRejected)
+    ));
+    let leer = HttpServer::start(e.ca.server_config(&[HOST])).await;
+    let c = DavClient::new(
+        &Trust::Roots(vec![e.ca.root()]),
+        parse_base(&format!("{}/x/", leer.base())).unwrap(),
+        "alice@example.org",
+        Zeroizing::new(e.password.clone()),
+    )
+    .unwrap();
+    assert!(matches!(c.discover().await, Err(Error::DavNothingFound)));
+    // Fremde CA: Zertifikat abgelehnt.
+    let andere = TestCa::new("Andere CA");
+    let c = DavClient::new(
+        &Trust::Roots(vec![andere.root()]),
+        parse_base(&format!("{}/dav/", e.server.base())).unwrap(),
+        "alice@example.org",
+        Zeroizing::new(e.password.clone()),
+    )
+    .unwrap();
+    let r = c.discover().await;
+    assert!(matches!(r, Err(Error::Certificate)), "{r:?}");
+}
+
+#[tokio::test]
+async fn gesperrt_bricht_ab() {
+    let e = env().await;
+    let id = e.account();
+    e.vault.lock();
+    assert!(matches!(
+        dav::sync_account(&e.client(), &e.db, &id).await,
+        Err(Error::Cancelled)
+    ));
+}
+
+#[tokio::test]
+async fn konto_loeschen_entfernt_alles() {
+    let e = env().await;
+    let id = e.synced().await;
+    e.db.run(|c| store::delete_account(c, &id)).unwrap();
+    let n: i64 =
+        e.db.run(|c| Ok(c.query_row("SELECT count(*) FROM dav_items", [], |r| r.get(0))?))
+            .unwrap();
+    assert_eq!(n, 0);
+    assert!(e.db.run(|c| store::list_collections(c)).unwrap().is_empty());
+}

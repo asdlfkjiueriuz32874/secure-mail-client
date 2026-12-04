@@ -86,11 +86,11 @@ impl NewAccount {
     }
 }
 
-fn has_control(s: &str) -> bool {
+pub(crate) fn has_control(s: &str) -> bool {
     s.chars().any(char::is_control)
 }
 
-fn validate_email(email: &str) -> Result<()> {
+pub(crate) fn validate_email(email: &str) -> Result<()> {
     let bad = || Error::InvalidInput("E-Mail-Adresse ist ungültig");
     if email.len() > MAX_FIELD || has_control(email) || email.contains(char::is_whitespace) {
         return Err(bad());
@@ -132,7 +132,7 @@ fn validate_server(mut s: Server) -> Result<Server> {
     Ok(s)
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).expect("Zufallsquelle nicht verfügbar");
     b.iter().map(|x| format!("{x:02x}")).collect()

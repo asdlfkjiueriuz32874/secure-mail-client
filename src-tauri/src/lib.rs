@@ -2,6 +2,7 @@
 
 mod accounts;
 mod attachments;
+mod dav;
 mod drafts;
 mod keys;
 mod mail;
@@ -170,7 +171,10 @@ async fn unlock(
     // (Konzept Kap. 2).
     outbox::recover(&state);
     let st = Arc::clone(&state);
-    tauri::async_runtime::spawn(async move { mail::sync_all(&app, &st).await });
+    tauri::async_runtime::spawn(async move {
+        mail::sync_all(&app, &st).await;
+        dav::sync_all(&app, &st).await;
+    });
     Ok(())
 }
 
@@ -302,6 +306,7 @@ fn spawn_sync_timer(app: AppHandle, state: Arc<AppState>) {
             tick.tick().await;
             if state.vault().is_some_and(|v| v.is_unlocked()) {
                 mail::sync_all(&app, &state).await;
+                dav::sync_all(&app, &state).await;
             }
         }
     });
@@ -388,6 +393,19 @@ pub fn run() {
             keys::set_key_drop,
             mail::delete_messages,
             mail::search_messages,
+            dav::dav_list_accounts,
+            dav::dav_add_account,
+            dav::dav_delete_account,
+            dav::dav_sync,
+            dav::dav_list_collections,
+            dav::dav_set_collection_enabled,
+            dav::dav_events,
+            dav::dav_contacts,
+            dav::dav_item,
+            dav::dav_save_event,
+            dav::dav_save_contact,
+            dav::dav_delete_item,
+            dav::dav_resolve_conflict,
             drafts::list_drafts,
             drafts::open_draft,
             drafts::save_draft,

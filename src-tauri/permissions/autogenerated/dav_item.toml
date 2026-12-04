@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dav-item"
+description = "Enables the dav_item command without any pre-configured scope."
+commands.allow = ["dav_item"]
+
+[[permission]]
+identifier = "deny-dav-item"
+description = "Denies the dav_item command without any pre-configured scope."
+commands.deny = ["dav_item"]

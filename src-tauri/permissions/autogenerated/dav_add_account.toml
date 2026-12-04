@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dav-add-account"
+description = "Enables the dav_add_account command without any pre-configured scope."
+commands.allow = ["dav_add_account"]
+
+[[permission]]
+identifier = "deny-dav-add-account"
+description = "Denies the dav_add_account command without any pre-configured scope."
+commands.deny = ["dav_add_account"]

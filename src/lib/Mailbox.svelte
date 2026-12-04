@@ -21,9 +21,21 @@
   import Outbox from "./Outbox.svelte";
   import Drafts from "./Drafts.svelte";
   import Icon from "./Icon.svelte";
+  import type { Mode } from "./ModeSwitch.svelte";
   import { emptyDraft, fromStoredDraft, replyDraft, type ComposeDraft } from "./format";
 
-  let { onsettings = () => {}, onlock = () => {} }: { onsettings?: () => void; onlock?: () => void } = $props();
+  let {
+    onsettings = () => {},
+    onlock = () => {},
+    onmode = () => {},
+    composeTo = null,
+  }: {
+    onsettings?: () => void;
+    onlock?: () => void;
+    onmode?: (m: Mode) => void;
+    /** Neue Nachricht an diese Adresse öffnen (aus den Kontakten). */
+    composeTo?: { address: string } | null;
+  } = $props();
 
   type Place =
     | { kind: "folder"; accountId: string; folderId: number }
@@ -299,7 +311,12 @@
   }
 
   onMount(() => {
-    void guard(loadAccounts);
+    void guard(async () => {
+      await loadAccounts();
+      const to = composeTo?.address;
+      const first = selected?.accountId ?? accounts[0]?.id;
+      if (to && first) showPane({ kind: "compose", accountId: first, draft: { ...emptyDraft(), to } });
+    });
     const unlisten = api.onSync((e) => {
       const next = new Set(syncing);
       if (e.state === "running") next.add(e.accountId);
@@ -335,6 +352,8 @@
     oncompose={compose}
     {onsettings}
     {onlock}
+    mode="mail"
+    {onmode}
   />
 
   <MessageList

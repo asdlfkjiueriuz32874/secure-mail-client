@@ -40,6 +40,14 @@ impl CredentialKey {
         ))
     }
 
+    /// Zugangsdaten eines DAV-Kontos, gebunden an Origin und Benutzer.
+    pub fn dav(account_id: &str, base: &url::Url, username: &str) -> CredentialKey {
+        CredentialKey(format!(
+            "{account_id}/dav/{}/{username}",
+            crate::dav::client::origin(base)
+        ))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
