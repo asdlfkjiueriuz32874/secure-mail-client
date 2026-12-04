@@ -42,6 +42,7 @@ const COMMANDS: &[&str] = &[
     "set_key_drop",
     "delete_messages",
     "search_messages",
+    "server_search",
     "dav_list_accounts",
     "dav_add_account",
     "dav_delete_account",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-server-search"
+description = "Enables the server_search command without any pre-configured scope."
+commands.allow = ["server_search"]
+
+[[permission]]
+identifier = "deny-server-search"
+description = "Denies the server_search command without any pre-configured scope."
+commands.deny = ["server_search"]

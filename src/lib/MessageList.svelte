@@ -25,6 +25,9 @@
     searching = false,
     pending = 0,
     searchError = "",
+    serverTarget = null,
+    serverInfo = null,
+    onserversearch,
   }: {
     title: string;
     subtitle: string;
@@ -38,6 +41,11 @@
     searching?: boolean;
     pending?: number;
     searchError?: string;
+    /** Konto · Ordner, in dem die Server-Suche suchen würde. */
+    serverTarget?: string | null;
+    /** Gesetzt, wenn die Treffer von der Server-Suche stammen. */
+    serverInfo?: string | null;
+    onserversearch?: () => void;
   } = $props();
 
   const inSearch = $derived(query.trim() !== "");
@@ -136,6 +144,7 @@
         bind:value={query}
         bind:this={searchEl}
         onkeydown={searchKey}
+        aria-describedby={inSearch ? "suchfilter-hilfe" : undefined}
         data-testid="suche"
       />
     </div>
@@ -174,10 +183,25 @@
         {:else if !searching}
           {messages.length === 1 ? "1 Treffer" : `${messages.length} Treffer`}{#if messages.length >= 200}&nbsp;(die neuesten 200){/if}
         {/if}
+        {#if serverInfo && !searchError && !searching}
+          <span class="pend" data-testid="server-ergebnis">· vom Server, in {serverInfo}</span>
+        {/if}
         {#if pending > 0}
           <span class="pend">· Suchindex wird aufgebaut, noch {pending} Nachrichten – Treffer können fehlen.</span>
         {/if}
       </p>
+      <p class="filters" id="suchfilter-hilfe">
+        Filter: <code>from:</code> <code>to:</code> <code>subject:</code> <code>has:attachment</code>
+        <code>is:unread</code> <code>is:flagged</code> <code>after:JJJJ-MM-TT</code> <code>before:JJJJ-MM-TT</code>
+      </p>
+      {#if serverTarget && onserversearch && !serverInfo}
+        <div class="server">
+          <button type="button" class="small secondary" disabled={searching} onclick={onserversearch} data-testid="server-suche">
+            Auf dem Server suchen in {serverTarget}
+          </button>
+          <span class="hint">Die Suchbegriffe gehen an den Server dieses Kontos.</span>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -289,6 +313,26 @@
     color: var(--text);
   }
   .search input::placeholder {
+    color: var(--text-2);
+  }
+  .filters {
+    margin: 0;
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+    line-height: 1.6;
+  }
+  .filters code {
+    font-family: var(--font-mono);
+    font-size: inherit;
+  }
+  .server {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .server .hint {
+    font-size: var(--fs-s);
     color: var(--text-2);
   }
   .searchbar {

@@ -409,6 +409,9 @@ export interface SearchResult {
 /** Lokale Volltextsuche. Ohne Konto: alle Konten; mit Ordner nur dieser Ordner. */
 export const searchMessages = (query: string, accountId: string | null, folderId: number | null) =>
   invoke<SearchResult>("search_messages", { query, accountId, folderId });
+/** Server-Suche (IMAP) in genau einem Ordner; Ziel vorher anzeigen. */
+export const serverSearch = (query: string, accountId: string, folderId: number) =>
+  invoke<SearchResult>("server_search", { query, accountId, folderId });
 
 export const deleteMessages = (accountId: string, folderId: number, messageIds: number[], permanent: boolean) =>
   invoke<DeleteOutcome>("delete_messages", { accountId, folderId, messageIds, permanent });

@@ -94,6 +94,8 @@ pub struct Mailstore {
     /// ab und meldet `* n EXISTS` vor dem `OK` auf DONE (wie echte Server
     /// mit ausstehenden Änderungen am Ende eines Befehls).
     pub arrive_on_done: Vec<Vec<u8>>,
+    /// Empfangene Suchkriterien (`UID SEARCH …`, ohne „ALL“).
+    pub searches: Vec<String>,
 }
 
 impl Default for Mailstore {
@@ -113,6 +115,7 @@ impl Default for Mailstore {
             changedsince_fetches: 0,
             full_flag_fetches: 0,
             arrive_on_done: Vec::new(),
+            searches: Vec::new(),
         };
         s.create("INBOX", &[]);
         s
@@ -530,6 +533,77 @@ async fn append<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(())
 }
 
+/// Einfache Auswertung von SEARCH-Kriterien (nur für Tests): ALL, CHARSET,
+/// TEXT/FROM/TO/SUBJECT mit Zeichenkette, UNSEEN, FLAGGED. SINCE/BEFORE
+/// werden überlesen (Datumsfilter prüft der Kern lokal).
+fn search_terms(criteria: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut chars = criteria.chars().peekable();
+    let mut tokens = Vec::new();
+    while let Some(&c) = chars.peek() {
+        if c == ' ' {
+            chars.next();
+        } else if c == '"' {
+            chars.next();
+            let mut v = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => {
+                        if let Some(n) = chars.next() {
+                            v.push(n);
+                        }
+                    }
+                    '"' => break,
+                    _ => v.push(c),
+                }
+            }
+            tokens.push(v);
+        } else {
+            let mut v = String::new();
+            while let Some(&c) = chars.peek() {
+                if c == ' ' {
+                    break;
+                }
+                v.push(c);
+                chars.next();
+            }
+            tokens.push(v);
+        }
+    }
+    let mut it = tokens.into_iter();
+    while let Some(t) = it.next() {
+        let key = t.to_ascii_uppercase();
+        match key.as_str() {
+            "TEXT" | "FROM" | "TO" | "SUBJECT" | "CHARSET" | "SINCE" | "BEFORE" => {
+                let v = it.next().unwrap_or_default();
+                out.push((key, v));
+            }
+            _ => out.push((key, String::new())),
+        }
+    }
+    out
+}
+
+fn search_match(m: &Msg, (key, value): &(String, String)) -> bool {
+    let raw = String::from_utf8_lossy(&m.raw).to_lowercase();
+    let v = value.to_lowercase();
+    let header = |name: &str| {
+        raw.lines()
+            .take_while(|l| !l.trim().is_empty())
+            .filter(|l| l.starts_with(&format!("{name}:")))
+            .any(|l| l.contains(&v))
+    };
+    match key.as_str() {
+        "TEXT" => raw.contains(&v),
+        "FROM" => header("from"),
+        "TO" => header("to"),
+        "SUBJECT" => header("subject"),
+        "UNSEEN" => !m.flags.iter().any(|f| f == "\\Seen"),
+        "FLAGGED" => m.flags.iter().any(|f| f == "\\Flagged"),
+        _ => true,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn uid_command<S: AsyncWrite + Unpin>(
     s: &mut S,
@@ -544,11 +618,17 @@ async fn uid_command<S: AsyncWrite + Unpin>(
     let sub = it.next().unwrap_or("").to_ascii_uppercase();
     match sub.as_str() {
         "SEARCH" => {
+            let criteria = rest[sub.len()..].trim().to_owned();
             let uids: Vec<String> = {
                 let mut st = cfg.store.lock().unwrap();
+                if !criteria.eq_ignore_ascii_case("ALL") {
+                    st.searches.push(criteria.clone());
+                }
+                let terms = search_terms(&criteria);
                 st.mailbox(selected)
                     .messages
                     .iter()
+                    .filter(|m| terms.iter().all(|t| search_match(m, t)))
                     .map(|m| m.uid.to_string())
                     .collect()
             };
