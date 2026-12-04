@@ -3,11 +3,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Folder } from "./api";
 
-const ordner = [
-  { id: 1, name: "INBOX", displayName: "INBOX", specialUse: "inbox", selectable: true, total: 1, unread: 0 },
-  { id: 4, name: "Archiv", displayName: "Archiv", specialUse: "archive", selectable: true, total: 0, unread: 0 },
-  { id: 6, name: "Projekte", displayName: "Projekte", specialUse: null, selectable: true, total: 0, unread: 0 },
+const ordner: Folder[] = [
+  { id: 1, name: "INBOX", delimiter: "/", displayName: "INBOX", specialUse: "inbox", selectable: true, total: 1, unread: 0 },
+  { id: 4, name: "Archiv", delimiter: "/", displayName: "Archiv", specialUse: "archive", selectable: true, total: 0, unread: 0 },
+  { id: 6, name: "Projekte", delimiter: "/", displayName: "Projekte", specialUse: null, selectable: true, total: 0, unread: 0 },
 ];
 const zeile = { id: 10, subject: "Angebot", from: "bob@example.org", date: null, seen: true, flagged: false, answered: false, hasAttachments: false, size: 10, state: "ok", preview: "", encrypted: false };
 let liste = [zeile];
