@@ -401,3 +401,139 @@ export interface UiSelection {
 }
 export const uiSelectionGet = () => invoke<UiSelection | null>("ui_selection_get");
 export const uiSelectionSet = (selection: UiSelection) => invoke<void>("ui_selection_set", { selection });
+
+// ---------------------------------------------------------------------------
+// Kalender und Kontakte (CalDAV/CardDAV)
+
+export interface DavAccount {
+  id: string;
+  name: string;
+  url: string;
+  username: string;
+  lastSync: number | null;
+}
+
+export interface DavAddResult {
+  account: DavAccount;
+  collections: number;
+  credentialsPersistent: boolean;
+}
+
+export interface DavCollection {
+  id: number;
+  accountId: string;
+  kind: "calendar" | "addressbook";
+  name: string;
+  /** `#rrggbb` vom Server oder null. */
+  color: string | null;
+  enabled: boolean;
+  count: number;
+}
+
+export interface EventOccurrence {
+  itemId: number;
+  collectionId: number;
+  title: string;
+  location: string;
+  /** Sekunden seit 1970; ganztägig: Mitternacht Ortszeit. */
+  start: number;
+  end: number;
+  allDay: boolean;
+  recurring: boolean;
+  /** Wiederholung nur teilweise darstellbar. */
+  partial: boolean;
+  conflict: boolean;
+}
+
+export interface ContactRow {
+  id: number;
+  collectionId: number;
+  name: string;
+  subtitle: string;
+  conflict: boolean;
+}
+
+export interface EventView {
+  summary: string;
+  location: string;
+  description: string;
+  allDay: boolean;
+  start: number;
+  end: number;
+  /** Ganztägig `YYYY-MM-DD`, Ende exklusiv. */
+  startDate: string | null;
+  endDate: string | null;
+  recurring: boolean;
+}
+
+export type EntryKind = "home" | "work" | "cell" | "other";
+export interface ContactEntry {
+  kind: EntryKind;
+  value: string;
+}
+
+export interface ContactView {
+  fullName: string;
+  given: string;
+  family: string;
+  org: string;
+  emails: ContactEntry[];
+  phones: ContactEntry[];
+  note: string;
+}
+
+export type ItemView =
+  | { kind: "event"; id: number; collectionId: number; server: EventView | null; mine: EventView | null }
+  | { kind: "contact"; id: number; collectionId: number; server: ContactView | null; mine: ContactView | null };
+
+export interface EventInput {
+  summary: string;
+  location: string;
+  description: string;
+  allDay: boolean;
+  start: number;
+  end: number;
+  /** Ganztägig: `YYYY-MM-DD`, Ende inklusiv. */
+  startDate: string | null;
+  endDate: string | null;
+}
+
+export interface ContactInput {
+  given: string;
+  family: string;
+  org: string;
+  emails: ContactEntry[];
+  phones: ContactEntry[];
+  note: string;
+}
+
+export interface DavSyncEvent {
+  accountId: string;
+  state: "running" | "done" | "error";
+  message: string | null;
+}
+
+/** IANA-Zeitzone des Systems (für Ortszeit im Kern). */
+export const localZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+export const davListAccounts = () => invoke<DavAccount[]>("dav_list_accounts");
+export const davAddAccount = (name: string, url: string, username: string, password: string) =>
+  invoke<DavAddResult>("dav_add_account", { name, url, username, password });
+export const davDeleteAccount = (id: string) => invoke<void>("dav_delete_account", { id });
+export const davSync = (id: string) => invoke<{ collections: number; changed: number; removed: number }>("dav_sync", { id });
+export const davListCollections = () => invoke<DavCollection[]>("dav_list_collections");
+export const davSetCollectionEnabled = (id: number, enabled: boolean) =>
+  invoke<void>("dav_set_collection_enabled", { id, enabled });
+export const davEvents = (from: number, to: number) =>
+  invoke<EventOccurrence[]>("dav_events", { from, to, tz: localZone() });
+export const davContacts = () => invoke<ContactRow[]>("dav_contacts");
+export const davItem = (id: number) => invoke<ItemView>("dav_item", { id, tz: localZone() });
+export const davSaveEvent = (collectionId: number, id: number | null, event: EventInput) =>
+  invoke<number>("dav_save_event", { collectionId, id, event });
+export const davSaveContact = (collectionId: number, id: number | null, contact: ContactInput) =>
+  invoke<number>("dav_save_contact", { collectionId, id, contact });
+export const davDeleteItem = (id: number) => invoke<void>("dav_delete_item", { id });
+export const davResolveConflict = (id: number, keepMine: boolean) =>
+  invoke<void>("dav_resolve_conflict", { id, keepMine });
+export const onDavSync = (cb: (e: DavSyncEvent) => void): Promise<UnlistenFn> =>
+  listen<DavSyncEvent>("dav-abgleich", (e) => cb(e.payload));

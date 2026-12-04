@@ -111,6 +111,22 @@ pub enum Error {
     #[error("Verschlüsseln oder Signieren ist fehlgeschlagen.")]
     Encryption,
 
+    #[error(
+        "Der Eintrag wurde inzwischen auf dem Server geändert. Beide Fassungen werden angezeigt."
+    )]
+    DavConflict,
+
+    #[error(
+        "Der Server leitet auf eine andere Adresse um. Zugangsdaten werden nie an eine fremde Adresse gesendet; abgebrochen."
+    )]
+    DavRedirect,
+
+    #[error("Auf dem Server wurden keine Kalender oder Adressbücher gefunden.")]
+    DavNothingFound,
+
+    #[error("Der Server hat die Anfrage abgelehnt (Status {0}).")]
+    DavStatus(u16),
+
     #[error("Datenbankfehler: {0}")]
     Database(#[from] rusqlite::Error),
 }

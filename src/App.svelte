@@ -2,6 +2,9 @@
   import { onMount } from "svelte";
   import * as api from "./lib/api";
   import Mailbox from "./lib/Mailbox.svelte";
+  import Calendar from "./lib/Calendar.svelte";
+  import Contacts from "./lib/Contacts.svelte";
+  import type { Mode } from "./lib/ModeSwitch.svelte";
   import Settings from "./lib/Settings.svelte";
   import Icon from "./lib/Icon.svelte";
   import { prefs } from "./lib/prefs.svelte";
@@ -11,6 +14,24 @@
 
   let view = $state<View>("loading");
   let settingsOpen = $state(false);
+  // Bereich: Mail, Kalender oder Kontakte (nur für diese Sitzung).
+  let mode = $state<Mode>("mail");
+  let composeTo = $state<{ address: string } | null>(null);
+
+  function setMode(m: Mode) {
+    composeTo = null;
+    mode = m;
+  }
+
+  // Strg/⌘ + 1/2/3 wechselt den Bereich.
+  function modeKey(e: KeyboardEvent) {
+    if (view !== "unlocked" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+    const m = ({ "1": "mail", "2": "calendar", "3": "contacts" } as const)[e.key as "1" | "2" | "3"];
+    if (m) {
+      e.preventDefault();
+      setMode(m);
+    }
+  }
   let busy = $state(false);
   let error = $state("");
   let info = $state("");
@@ -75,6 +96,8 @@
       password = confirm = "";
       view = "locked";
       settingsOpen = false;
+      mode = "mail";
+      composeTo = null;
       error = "";
       info = api.lockReasonText[reason];
     });
@@ -86,11 +109,25 @@
   });
 </script>
 
-<svelte:window onkeydown={activity} onpointerdown={activity} onpointermove={activity} onwheel={activity} />
+<svelte:window onkeydown={(e) => { activity(); modeKey(e); }} onpointerdown={activity} onpointermove={activity} onwheel={activity} />
 
 {#if view === "unlocked"}
   <div class="app">
-    <Mailbox onsettings={() => (settingsOpen = true)} onlock={doLock} />
+    {#if mode === "mail"}
+      <Mailbox onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} {composeTo} />
+    {:else if mode === "calendar"}
+      <Calendar onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} />
+    {:else}
+      <Contacts
+        onsettings={() => (settingsOpen = true)}
+        onlock={doLock}
+        onmode={setMode}
+        oncompose={(address) => {
+          mode = "mail";
+          composeTo = { address };
+        }}
+      />
+    {/if}
     {#if settingsOpen}
       <Settings {autoLockMinutes} onclose={() => (settingsOpen = false)} />
     {/if}

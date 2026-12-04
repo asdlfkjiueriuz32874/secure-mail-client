@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dav-contacts"
+description = "Enables the dav_contacts command without any pre-configured scope."
+commands.allow = ["dav_contacts"]
+
+[[permission]]
+identifier = "deny-dav-contacts"
+description = "Denies the dav_contacts command without any pre-configured scope."
+commands.deny = ["dav_contacts"]

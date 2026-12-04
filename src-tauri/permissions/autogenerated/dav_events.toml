@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dav-events"
+description = "Enables the dav_events command without any pre-configured scope."
+commands.allow = ["dav_events"]
+
+[[permission]]
+identifier = "deny-dav-events"
+description = "Denies the dav_events command without any pre-configured scope."
+commands.deny = ["dav_events"]

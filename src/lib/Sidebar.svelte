@@ -4,6 +4,7 @@
   import type * as api from "./api";
   import { folderLabel } from "./format";
   import Icon from "./Icon.svelte";
+  import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
 
   type Place =
     | { kind: "folder"; accountId: string; folderId: number }
@@ -20,6 +21,8 @@
     oncompose,
     onsettings,
     onlock,
+    mode = "mail",
+    onmode = () => {},
   }: {
     accounts: api.Account[];
     folders: Record<string, api.Folder[]>;
@@ -30,6 +33,8 @@
     oncompose: (accountId: string) => void;
     onsettings: () => void;
     onlock: () => void;
+    mode?: Mode;
+    onmode?: (m: Mode) => void;
   } = $props();
 
   // Auf-/Zuklappen nur für diese Sitzung.
@@ -129,6 +134,8 @@
       </button>
     {/if}
   </div>
+
+  <ModeSwitch {mode} {onmode} />
 
   <nav class="scroll" aria-label="Ordner">
     {#if accounts.length === 0}

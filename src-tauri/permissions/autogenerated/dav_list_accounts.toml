@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dav-list-accounts"
+description = "Enables the dav_list_accounts command without any pre-configured scope."
+commands.allow = ["dav_list_accounts"]
+
+[[permission]]
+identifier = "deny-dav-list-accounts"
+description = "Denies the dav_list_accounts command without any pre-configured scope."
+commands.deny = ["dav_list_accounts"]

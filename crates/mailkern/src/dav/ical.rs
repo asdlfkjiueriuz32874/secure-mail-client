@@ -1,0 +1,1400 @@
+//! iCalendar (RFC 5545) und vCard (RFC 2426/6350): Inhaltszeilen lesen und
+//! schreiben, Termine und Kontakte auslesen und gezielt ändern.
+//!
+//! Vertrauensgrenze: Die Daten kommen vom DAV-Server. Größe und Zeilenzahl
+//! sind begrenzt; unbekannte Eigenschaften bleiben beim Bearbeiten erhalten,
+//! werden aber nie ausgewertet. Texte für die Oberfläche werden von
+//! Steuer- und Bidi-Zeichen bereinigt.
+
+use jiff::civil::{Date, DateTime, Time, Weekday};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span, Timestamp};
+
+use crate::error::{Error, Result};
+
+/// Höchstgröße eines Objekts (Termin oder Kontakt).
+pub const MAX_OBJECT: usize = 1024 * 1024;
+const MAX_LINES: usize = 20_000;
+/// Höchstzahl erzeugter Wiederholungen je Abfrage und Termin.
+const MAX_OCCURRENCES: usize = 1000;
+/// Höchstzahl geprüfter Wiederholungsschritte.
+const MAX_STEPS: usize = 50_000;
+
+// ---------------------------------------------------------------------------
+// Inhaltszeilen
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    /// Gruppe (vCard, z. B. `item1`), sonst leer.
+    pub group: String,
+    /// Name in Großbuchstaben.
+    pub name: String,
+    pub params: Vec<(String, String)>,
+    /// Wert wie übertragen (mit Escapes).
+    pub value: String,
+}
+
+impl Line {
+    pub fn new(name: &str, value: &str) -> Line {
+        Line {
+            group: String::new(),
+            name: name.to_owned(),
+            params: Vec::new(),
+            value: value.to_owned(),
+        }
+    }
+
+    pub fn param(&self, key: &str) -> Option<&str> {
+        self.params
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn with_param(mut self, key: &str, value: &str) -> Line {
+        self.params.push((key.to_owned(), value.to_owned()));
+        self
+    }
+}
+
+/// Zerlegt ein Objekt in Zeilen (entfaltet, ungültige Zeilen übersprungen).
+pub fn parse(text: &str) -> Result<Vec<Line>> {
+    if text.len() > MAX_OBJECT {
+        return Err(Error::MessageTooLarge);
+    }
+    let mut out: Vec<String> = Vec::new();
+    for raw in text.split('\n') {
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        if let Some(cont) = raw.strip_prefix([' ', '\t']) {
+            if let Some(last) = out.last_mut() {
+                last.push_str(cont);
+            }
+            continue;
+        }
+        if raw.is_empty() {
+            continue;
+        }
+        if out.len() >= MAX_LINES {
+            return Err(Error::Unparsable);
+        }
+        out.push(raw.to_owned());
+    }
+    Ok(out.iter().filter_map(|l| parse_line(l)).collect())
+}
+
+fn parse_line(s: &str) -> Option<Line> {
+    // Name bis ';' oder ':'.
+    let end = s.find([';', ':'])?;
+    let full = &s[..end];
+    let (group, name) = match full.rsplit_once('.') {
+        Some((g, n)) => (g.to_owned(), n),
+        None => (String::new(), full),
+    };
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    let mut params = Vec::new();
+    let mut rest = &s[end..];
+    while let Some(r) = rest.strip_prefix(';') {
+        // key=value, value ggf. in Anführungszeichen.
+        let eq = r.find('=')?;
+        let key = &r[..eq];
+        let mut v = &r[eq + 1..];
+        let value;
+        if let Some(q) = v.strip_prefix('"') {
+            let close = q.find('"')?;
+            value = q[..close].to_owned();
+            v = &q[close + 1..];
+            // Mehrere Werte: "a","b" → nur weiterlesen bis ; oder :
+            let stop = v.find([';', ':']).unwrap_or(v.len());
+            v = &v[stop..];
+        } else {
+            let stop = v.find([';', ':'])?;
+            value = v[..stop].to_owned();
+            v = &v[stop..];
+        }
+        params.push((key.to_ascii_uppercase(), value));
+        rest = v;
+    }
+    let value = rest.strip_prefix(':')?;
+    Some(Line {
+        group,
+        name: name.to_ascii_uppercase(),
+        params,
+        value: value.to_owned(),
+    })
+}
+
+/// Schreibt Zeilen mit CRLF und Faltung nach 75 Bytes.
+pub fn write(lines: &[Line]) -> String {
+    let mut out = String::new();
+    for l in lines {
+        let mut s = String::new();
+        if !l.group.is_empty() {
+            s.push_str(&l.group);
+            s.push('.');
+        }
+        s.push_str(&l.name);
+        for (k, v) in &l.params {
+            s.push(';');
+            s.push_str(k);
+            s.push('=');
+            if v.contains([';', ':', ',']) {
+                s.push('"');
+                s.push_str(&v.replace('"', ""));
+                s.push('"');
+            } else {
+                s.push_str(v);
+            }
+        }
+        s.push(':');
+        s.push_str(&l.value);
+        fold_into(&mut out, &s);
+    }
+    out
+}
+
+fn fold_into(out: &mut String, s: &str) {
+    let mut width = 0;
+    for ch in s.chars() {
+        let n = ch.len_utf8();
+        if width + n > 75 {
+            out.push_str("\r\n ");
+            width = 1;
+        }
+        out.push(ch);
+        width += n;
+    }
+    out.push_str("\r\n");
+}
+
+/// Wert einer TEXT-Eigenschaft entschlüsseln und bereinigen.
+pub fn unescape(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    let mut it = v.chars();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            match it.next() {
+                Some('n' | 'N') => out.push('\n'),
+                Some(o) => out.push(o),
+                None => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    clean_text(&out)
+}
+
+/// Text für die Anzeige: keine Steuer- und Bidi-Zeichen außer Zeilenumbruch.
+pub fn clean_text(s: &str) -> String {
+    s.chars()
+        .filter(|&c| c == '\n' || !(c.is_control() || crate::mime::is_bidi_control(c)))
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// Wert für eine TEXT-Eigenschaft schreiben.
+pub fn escape(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for c in v.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            ';' => out.push_str("\\;"),
+            ',' => out.push_str("\\,"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            c if c.is_control() || crate::mime::is_bidi_control(c) => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Strukturierter Wert (N, ORG, ADR): Teile an unmaskierten `;`.
+fn components(v: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut esc = false;
+    for c in v.chars() {
+        if esc {
+            parts.last_mut().unwrap().push('\\');
+            parts.last_mut().unwrap().push(c);
+            esc = false;
+        } else if c == '\\' {
+            esc = true;
+        } else if c == ';' {
+            parts.push(String::new());
+        } else {
+            parts.last_mut().unwrap().push(c);
+        }
+    }
+    parts.iter().map(|p| unescape(p)).collect()
+}
+
+/// Bereich `BEGIN:<comp>` … `END:<comp>` (Indizes der beiden Zeilen).
+fn component_ranges(lines: &[Line], comp: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = None;
+    for (i, l) in lines.iter().enumerate() {
+        if l.name == "BEGIN" && l.value.eq_ignore_ascii_case(comp) {
+            if depth == 0 {
+                start = Some(i);
+            }
+            depth += 1;
+        } else if l.name == "END" && l.value.eq_ignore_ascii_case(comp) && depth > 0 {
+            depth -= 1;
+            if depth == 0
+                && let Some(s) = start.take()
+            {
+                out.push((s, i));
+            }
+        }
+    }
+    out
+}
+
+/// Zeilen direkt im Bereich (ohne verschachtelte Komponenten wie VALARM).
+fn own_lines(lines: &[Line], (s, e): (usize, usize)) -> Vec<(usize, &Line)> {
+    let mut depth = 0;
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate().take(e).skip(s + 1) {
+        if l.name == "BEGIN" {
+            depth += 1;
+        } else if l.name == "END" {
+            depth -= 1;
+        } else if depth == 0 {
+            out.push((i, l));
+        }
+    }
+    out
+}
+
+fn get<'a>(own: &[(usize, &'a Line)], name: &str) -> Option<&'a Line> {
+    own.iter().find(|(_, l)| l.name == name).map(|(_, l)| *l)
+}
+
+// ---------------------------------------------------------------------------
+// Zeitangaben
+
+/// Zeitpunkt eines Termins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum When {
+    /// Ganztägig.
+    Date(Date),
+    /// UTC.
+    Utc(Timestamp),
+    /// Mit Zeitzone (IANA).
+    Zoned(DateTime, TimeZone),
+    /// Ohne Zeitzone: Ortszeit des Betrachters.
+    Floating(DateTime),
+}
+
+fn parse_date(v: &str) -> Option<Date> {
+    Date::strptime("%Y%m%d", v).ok()
+}
+
+fn parse_datetime(v: &str) -> Option<DateTime> {
+    DateTime::strptime("%Y%m%dT%H%M%S", v).ok()
+}
+
+fn add_days(d: Date, n: i64) -> Option<Date> {
+    d.checked_add(Span::new().try_days(n).ok()?).ok()
+}
+
+impl When {
+    fn parse(l: &Line) -> Option<When> {
+        let v = l.value.trim();
+        if l.param("VALUE")
+            .is_some_and(|x| x.eq_ignore_ascii_case("DATE"))
+            || v.len() == 8
+        {
+            return parse_date(v).map(When::Date);
+        }
+        if let Some(u) = v.strip_suffix('Z') {
+            let dt = parse_datetime(u)?;
+            return TimeZone::UTC.to_timestamp(dt).ok().map(When::Utc);
+        }
+        let dt = parse_datetime(v)?;
+        match l.param("TZID").map(tz_from_id) {
+            Some(Some(tz)) => Some(When::Zoned(dt, tz)),
+            // Unbekannte Zeitzone: wie Ortszeit behandeln.
+            _ => Some(When::Floating(dt)),
+        }
+    }
+
+    fn civil(&self) -> DateTime {
+        match self {
+            When::Date(d) => d.to_datetime(Time::midnight()),
+            When::Utc(u) => TimeZone::UTC.to_datetime(*u),
+            When::Zoned(n, _) | When::Floating(n) => *n,
+        }
+    }
+
+    fn with_civil(&self, n: DateTime) -> When {
+        match self {
+            When::Date(_) => When::Date(n.date()),
+            When::Utc(_) => TimeZone::UTC
+                .to_timestamp(n)
+                .map(When::Utc)
+                .unwrap_or_else(|_| self.clone()),
+            When::Zoned(_, tz) => When::Zoned(n, tz.clone()),
+            When::Floating(_) => When::Floating(n),
+        }
+    }
+
+    /// Sekunden seit 1970 (UTC); Datum und Ortszeit nach `local`. Lücken
+    /// und Doppelungen bei der Zeitumstellung wie RFC 5545 (`compatible`).
+    pub fn epoch(&self, local: &TimeZone) -> i64 {
+        let resolve = |tz: &TimeZone, n: DateTime| {
+            tz.to_ambiguous_timestamp(n)
+                .compatible()
+                .or_else(|_| TimeZone::UTC.to_timestamp(n))
+                .map(|t| t.as_second())
+                .unwrap_or(0)
+        };
+        match self {
+            When::Utc(u) => u.as_second(),
+            When::Zoned(n, tz) => resolve(tz, *n),
+            When::Date(_) | When::Floating(_) => resolve(local, self.civil()),
+        }
+    }
+}
+
+/// Ortszeitzone des Betrachters (IANA-Name aus der Oberfläche); UTC, wenn unbekannt.
+pub fn local_zone(id: &str) -> TimeZone {
+    let id = id.trim();
+    if id.is_empty() || id.len() > 100 {
+        return TimeZone::UTC;
+    }
+    TimeZone::get(id).unwrap_or(TimeZone::UTC)
+}
+
+/// Zeitzone aus einer TZID; auch Präfixe wie `/mozilla.org/…/Europe/Berlin`.
+pub fn tz_from_id(id: &str) -> Option<TimeZone> {
+    let id = id.trim().trim_matches('"');
+    if id.is_empty() || id.len() > 200 {
+        return None;
+    }
+    match id {
+        "UTC" | "GMT" | "Z" | "Etc/UTC" => return Some(TimeZone::UTC),
+        "W. Europe Standard Time" | "Romance Standard Time" | "Central Europe Standard Time" => {
+            return TimeZone::get("Europe/Berlin").ok();
+        }
+        _ => {}
+    }
+    if let Ok(tz) = TimeZone::get(id) {
+        return Some(tz);
+    }
+    // Letzte zwei Pfadteile (z. B. "Europe/Berlin").
+    let parts: Vec<&str> = id.rsplitn(3, '/').collect();
+    if parts.len() >= 2 {
+        return TimeZone::get(&format!("{}/{}", parts[1], parts[0])).ok();
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Termine
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub uid: String,
+    pub summary: String,
+    pub location: String,
+    pub description: String,
+    pub start: When,
+    /// Ende (exklusiv). Ohne Angabe: Ganztägig ein Tag, sonst gleich Start.
+    pub end: When,
+    pub rrule: Option<String>,
+    pub exdates: Vec<When>,
+    /// Einzelne geänderte Wiederholungen (RECURRENCE-ID).
+    pub overrides: bool,
+}
+
+impl Event {
+    pub fn all_day(&self) -> bool {
+        matches!(self.start, When::Date(_))
+    }
+
+    /// Wiederkehrende Termine sind in dieser Etappe schreibgeschützt.
+    pub fn recurring(&self) -> bool {
+        self.rrule.is_some() || self.overrides
+    }
+}
+
+/// Liest den ersten Termin (ohne RECURRENCE-ID) eines Kalenderobjekts.
+pub fn event(text: &str) -> Result<Event> {
+    let lines = parse(text)?;
+    let ranges = component_ranges(&lines, "VEVENT");
+    let mut overrides = false;
+    let mut master = None;
+    for r in &ranges {
+        let own = own_lines(&lines, *r);
+        if get(&own, "RECURRENCE-ID").is_some() {
+            overrides = true;
+        } else if master.is_none() {
+            master = Some(own);
+        }
+    }
+    let own = master.ok_or(Error::Unparsable)?;
+    let start = get(&own, "DTSTART")
+        .and_then(When::parse)
+        .ok_or(Error::Unparsable)?;
+    let end = match get(&own, "DTEND").and_then(When::parse) {
+        Some(e) => e,
+        None => match get(&own, "DURATION").and_then(|l| duration(&l.value)) {
+            Some(d) => start
+                .civil()
+                .checked_add(d)
+                .map(|n| start.with_civil(n))
+                .unwrap_or_else(|_| start.clone()),
+            None => match &start {
+                When::Date(d) => add_days(*d, 1)
+                    .map(When::Date)
+                    .unwrap_or_else(|| start.clone()),
+                other => other.clone(),
+            },
+        },
+    };
+    let text_of = |n: &str| get(&own, n).map(|l| unescape(&l.value)).unwrap_or_default();
+    let mut exdates = Vec::new();
+    for (_, l) in own.iter().filter(|(_, l)| l.name == "EXDATE") {
+        for v in l.value.split(',') {
+            let mut one = (*l).clone();
+            one.value = v.to_owned();
+            if let Some(w) = When::parse(&one) {
+                exdates.push(w);
+            }
+        }
+    }
+    Ok(Event {
+        uid: get(&own, "UID")
+            .map(|l| clean_text(&l.value))
+            .unwrap_or_default(),
+        summary: text_of("SUMMARY"),
+        location: text_of("LOCATION"),
+        description: text_of("DESCRIPTION"),
+        start,
+        end,
+        rrule: get(&own, "RRULE").map(|l| l.value.clone()),
+        exdates,
+        overrides,
+    })
+}
+
+/// ISO-8601-Dauer (`P1D`, `PT1H30M`, `P1W`), höchstens zehn Jahre.
+fn duration(v: &str) -> Option<SignedDuration> {
+    let v = v.trim();
+    let (neg, v) = match v.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, v.strip_prefix('+').unwrap_or(v)),
+    };
+    let v = v.strip_prefix('P')?;
+    let mut total: i64 = 0;
+    let mut num = String::new();
+    for c in v.chars() {
+        match c {
+            '0'..='9' => num.push(c),
+            'T' => {}
+            'W' | 'D' | 'H' | 'M' | 'S' => {
+                let n: i64 = num.parse().ok()?;
+                num.clear();
+                let unit: i64 = match c {
+                    'W' => 7 * 86400,
+                    'D' => 86400,
+                    'H' => 3600,
+                    'M' => 60,
+                    _ => 1,
+                };
+                total = total.checked_add(n.checked_mul(unit)?)?;
+            }
+            _ => return None,
+        }
+    }
+    if total > 3650 * 86400 {
+        return None;
+    }
+    Some(SignedDuration::from_secs(if neg { -total } else { total }))
+}
+
+/// Ein Vorkommen eines Termins (Sekunden seit 1970).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Occurrence {
+    pub start: i64,
+    pub end: i64,
+}
+
+#[derive(Debug, Default)]
+struct Rule {
+    freq: String,
+    interval: i64,
+    count: Option<usize>,
+    until: Option<When>,
+    byday: Vec<Weekday>,
+    /// Weitere BY-Teile: nur das erste Vorkommen ist sicher darstellbar.
+    unsupported: bool,
+}
+
+fn rule(v: &str) -> Rule {
+    let mut r = Rule {
+        interval: 1,
+        ..Default::default()
+    };
+    for part in v.split(';') {
+        let Some((k, val)) = part.split_once('=') else {
+            continue;
+        };
+        match k.to_ascii_uppercase().as_str() {
+            "FREQ" => r.freq = val.to_ascii_uppercase(),
+            "INTERVAL" => r.interval = val.parse().unwrap_or(1).clamp(1, 1000),
+            "COUNT" => r.count = val.parse().ok(),
+            "UNTIL" => r.until = When::parse(&Line::new("UNTIL", val)),
+            "BYDAY" => {
+                for d in val.split(',') {
+                    match weekday(d) {
+                        Some(w) => r.byday.push(w),
+                        None => r.unsupported = true,
+                    }
+                }
+            }
+            "WKST" => {}
+            _ => r.unsupported = true,
+        }
+    }
+    if !matches!(r.freq.as_str(), "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY") {
+        r.unsupported = true;
+    }
+    if !r.byday.is_empty() && r.freq != "WEEKLY" {
+        r.unsupported = true;
+    }
+    r
+}
+
+fn weekday(s: &str) -> Option<Weekday> {
+    Some(match s.trim().to_ascii_uppercase().as_str() {
+        "MO" => Weekday::Monday,
+        "TU" => Weekday::Tuesday,
+        "WE" => Weekday::Wednesday,
+        "TH" => Weekday::Thursday,
+        "FR" => Weekday::Friday,
+        "SA" => Weekday::Saturday,
+        "SU" => Weekday::Sunday,
+        _ => return None,
+    })
+}
+
+/// Gleicher Tag `months` Monate später; `None`, wenn es den Tag nicht gibt
+/// (RFC 5545: solche Vorkommen entfallen).
+fn add_months(d: Date, months: i64) -> Option<Date> {
+    let total = (d.year() as i64) * 12 + (d.month() as i64 - 1) + months;
+    let (y, m) = (total.div_euclid(12), total.rem_euclid(12) + 1);
+    Date::new(i16::try_from(y).ok()?, m as i8, d.day()).ok()
+}
+
+/// Vorkommen im Bereich `[from, to)`. Zweiter Wert: Wiederholung nur
+/// teilweise darstellbar (nicht unterstützte Regelteile).
+pub fn occurrences(e: &Event, from: i64, to: i64, local: &TimeZone) -> (Vec<Occurrence>, bool) {
+    let s0 = e.start.epoch(local);
+    let len = (e.end.epoch(local) - s0).max(0);
+    let hit = |s: i64| s < to && s + len.max(1) > from;
+    let Some(rr) = &e.rrule else {
+        return (
+            if hit(s0) {
+                vec![Occurrence {
+                    start: s0,
+                    end: s0 + len,
+                }]
+            } else {
+                vec![]
+            },
+            false,
+        );
+    };
+    let r = rule(rr);
+    if r.unsupported {
+        let first = if hit(s0) {
+            vec![Occurrence {
+                start: s0,
+                end: s0 + len,
+            }]
+        } else {
+            vec![]
+        };
+        return (first, true);
+    }
+    let base = e.start.civil();
+    let until = r.until.as_ref().map(|u| u.epoch(local));
+    let ex: Vec<i64> = e.exdates.iter().map(|x| x.epoch(local)).collect();
+    let mut out = Vec::new();
+    let mut produced = 0usize;
+    let mut step = 0i64;
+    let mut steps = 0usize;
+    'outer: loop {
+        steps += 1;
+        if steps > MAX_STEPS {
+            break;
+        }
+        // Kandidaten dieses Schritts (bei WEEKLY mit BYDAY mehrere).
+        let mut cands: Vec<DateTime> = Vec::new();
+        let on = |d: Date| d.to_datetime(base.time());
+        match r.freq.as_str() {
+            "DAILY" => {
+                let Some(d) = add_days(base.date(), step * r.interval) else {
+                    break;
+                };
+                cands.push(on(d));
+            }
+            "WEEKLY" => {
+                let Some(week) = add_days(base.date(), 7 * step * r.interval) else {
+                    break;
+                };
+                if r.byday.is_empty() {
+                    cands.push(on(week));
+                } else {
+                    let back = week.weekday().to_monday_zero_offset() as i64;
+                    let Some(monday) = add_days(week, -back) else {
+                        break;
+                    };
+                    let mut days = r.byday.clone();
+                    days.sort_by_key(|d| d.to_monday_zero_offset());
+                    days.dedup();
+                    for d in days {
+                        if let Some(date) = add_days(monday, d.to_monday_zero_offset() as i64) {
+                            let c = on(date);
+                            if c >= base {
+                                cands.push(c);
+                            }
+                        }
+                    }
+                }
+            }
+            "MONTHLY" => {
+                if let Some(d) = add_months(base.date(), step * r.interval) {
+                    cands.push(on(d));
+                }
+            }
+            _ => {
+                if let Some(d) = add_months(base.date(), 12 * step * r.interval) {
+                    cands.push(on(d));
+                }
+            }
+        }
+        step += 1;
+        for c in cands {
+            let s = e.start.with_civil(c).epoch(local);
+            if until.is_some_and(|u| s > u) || s >= to {
+                break 'outer;
+            }
+            produced += 1;
+            if r.count.is_some_and(|n| produced > n) {
+                break 'outer;
+            }
+            if !ex.contains(&s) && hit(s) {
+                out.push(Occurrence {
+                    start: s,
+                    end: s + len,
+                });
+                if out.len() >= MAX_OCCURRENCES {
+                    break 'outer;
+                }
+            }
+        }
+    }
+    (out, false)
+}
+
+/// Eingabe beim Anlegen oder Ändern eines Termins.
+#[derive(Clone, Debug)]
+pub struct EventInput {
+    pub summary: String,
+    pub location: String,
+    pub description: String,
+    pub timing: Timing,
+}
+
+#[derive(Clone, Debug)]
+pub enum Timing {
+    /// Ganztägig, Ende exklusiv.
+    AllDay { start: Date, end: Date },
+    /// Sekunden seit 1970 (UTC).
+    Timed { start: i64, end: i64 },
+}
+
+fn check_text(s: &str, max: usize, multiline: bool, what: &'static str) -> Result<()> {
+    if s.chars().count() > max
+        || s.chars().any(|c| {
+            (c.is_control() && !(multiline && (c == '\n' || c == '\r')))
+                || crate::mime::is_bidi_control(c)
+        })
+    {
+        return Err(Error::InvalidInput(what));
+    }
+    Ok(())
+}
+
+impl EventInput {
+    pub fn validate(&self) -> Result<()> {
+        if self.summary.trim().is_empty() {
+            return Err(Error::InvalidInput("Titel fehlt"));
+        }
+        check_text(&self.summary, 300, false, "Titel ist zu lang oder ungültig")?;
+        check_text(&self.location, 300, false, "Ort ist zu lang oder ungültig")?;
+        check_text(
+            &self.description,
+            10_000,
+            true,
+            "Notiz ist zu lang oder ungültig",
+        )?;
+        match self.timing {
+            Timing::AllDay { start, end } if end <= start => {
+                Err(Error::InvalidInput("Ende liegt vor dem Beginn"))
+            }
+            Timing::Timed { start, end } if end < start => {
+                Err(Error::InvalidInput("Ende liegt vor dem Beginn"))
+            }
+            Timing::Timed { start, end }
+                if Timestamp::from_second(start).is_err()
+                    || Timestamp::from_second(end).is_err() =>
+            {
+                Err(Error::InvalidInput("Zeitangabe ist ungültig"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn utc_stamp(t: i64) -> String {
+    Timestamp::from_second(t)
+        .unwrap_or(Timestamp::UNIX_EPOCH)
+        .strftime("%Y%m%dT%H%M%SZ")
+        .to_string()
+}
+
+/// Ganztägiger Zeitraum aus Formularwerten `YYYY-MM-DD` (Ende inklusiv).
+pub fn all_day(start: &str, last: &str) -> Result<Timing> {
+    let d = |s: &str| {
+        Date::strptime("%Y-%m-%d", s.trim()).map_err(|_| Error::InvalidInput("Datum ist ungültig"))
+    };
+    let start = d(start)?;
+    let end = add_days(d(last)?, 1).ok_or(Error::InvalidInput("Datum ist ungültig"))?;
+    Ok(Timing::AllDay { start, end })
+}
+
+/// `YYYY-MM-DD` eines ganztägigen Zeitpunkts.
+pub fn iso_date(w: &When) -> Option<String> {
+    match w {
+        When::Date(d) => Some(d.to_string()),
+        _ => None,
+    }
+}
+
+fn timing_lines(t: &Timing) -> Vec<Line> {
+    match t {
+        Timing::AllDay { start, end } => vec![
+            Line::new("DTSTART", &start.strftime("%Y%m%d").to_string()).with_param("VALUE", "DATE"),
+            Line::new("DTEND", &end.strftime("%Y%m%d").to_string()).with_param("VALUE", "DATE"),
+        ],
+        Timing::Timed { start, end } => vec![
+            Line::new("DTSTART", &utc_stamp(*start)),
+            Line::new("DTEND", &utc_stamp(*end)),
+        ],
+    }
+}
+
+/// Neues Kalenderobjekt.
+pub fn new_event(uid: &str, input: &EventInput, now: i64) -> Result<String> {
+    input.validate()?;
+    let mut l = vec![
+        Line::new("BEGIN", "VCALENDAR"),
+        Line::new("VERSION", "2.0"),
+        Line::new("PRODID", "-//Secure Mailclient//DE"),
+        Line::new("BEGIN", "VEVENT"),
+        Line::new("UID", uid),
+        Line::new("DTSTAMP", &utc_stamp(now)),
+        Line::new("SUMMARY", &escape(input.summary.trim())),
+    ];
+    l.extend(timing_lines(&input.timing));
+    if !input.location.trim().is_empty() {
+        l.push(Line::new("LOCATION", &escape(input.location.trim())));
+    }
+    if !input.description.trim().is_empty() {
+        l.push(Line::new("DESCRIPTION", &escape(input.description.trim())));
+    }
+    l.push(Line::new("END", "VEVENT"));
+    l.push(Line::new("END", "VCALENDAR"));
+    Ok(write(&l))
+}
+
+/// Ändert Titel, Zeit, Ort und Notiz eines bestehenden Termins. Alle anderen
+/// Angaben (Erinnerungen, Teilnehmer, eigene Felder) bleiben erhalten.
+pub fn update_event(raw: &str, input: &EventInput, now: i64) -> Result<String> {
+    input.validate()?;
+    let current = event(raw)?;
+    if current.recurring() {
+        return Err(Error::InvalidInput(
+            "Wiederkehrende Termine können noch nicht bearbeitet werden",
+        ));
+    }
+    let mut lines = parse(raw)?;
+    let (s, e) = component_ranges(&lines, "VEVENT")
+        .into_iter()
+        .next()
+        .ok_or(Error::Unparsable)?;
+    let drop = [
+        "SUMMARY",
+        "LOCATION",
+        "DESCRIPTION",
+        "DTSTART",
+        "DTEND",
+        "DURATION",
+        "DTSTAMP",
+        "LAST-MODIFIED",
+        "SEQUENCE",
+    ];
+    let seq = own_lines(&lines, (s, e))
+        .iter()
+        .find(|(_, l)| l.name == "SEQUENCE")
+        .and_then(|(_, l)| l.value.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    let remove: Vec<usize> = own_lines(&lines, (s, e))
+        .iter()
+        .filter(|(_, l)| drop.contains(&l.name.as_str()))
+        .map(|(i, _)| *i)
+        .collect();
+    let mut new = vec![
+        Line::new("DTSTAMP", &utc_stamp(now)),
+        Line::new("LAST-MODIFIED", &utc_stamp(now)),
+        Line::new("SEQUENCE", &(seq + 1).to_string()),
+        Line::new("SUMMARY", &escape(input.summary.trim())),
+    ];
+    new.extend(timing_lines(&input.timing));
+    if !input.location.trim().is_empty() {
+        new.push(Line::new("LOCATION", &escape(input.location.trim())));
+    }
+    if !input.description.trim().is_empty() {
+        new.push(Line::new("DESCRIPTION", &escape(input.description.trim())));
+    }
+    // Neue Zeilen direkt nach BEGIN:VEVENT, alte entfernen (von hinten).
+    for i in remove.into_iter().rev() {
+        lines.remove(i);
+    }
+    for (k, l) in new.into_iter().enumerate() {
+        lines.insert(s + 1 + k, l);
+    }
+    Ok(write(&lines))
+}
+
+// ---------------------------------------------------------------------------
+// Kontakte
+
+/// Art einer Adresse oder Nummer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Home,
+    Work,
+    Cell,
+    Other,
+}
+
+impl Kind {
+    fn from_types(types: &str) -> Kind {
+        let t = types.to_ascii_uppercase();
+        if t.contains("CELL") || t.contains("MOBILE") {
+            Kind::Cell
+        } else if t.contains("WORK") {
+            Kind::Work
+        } else if t.contains("HOME") {
+            Kind::Home
+        } else {
+            Kind::Other
+        }
+    }
+    fn type_param(self) -> Option<&'static str> {
+        match self {
+            Kind::Home => Some("HOME"),
+            Kind::Work => Some("WORK"),
+            Kind::Cell => Some("CELL"),
+            Kind::Other => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Entry {
+    pub kind: Kind,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Contact {
+    pub uid: String,
+    pub full_name: String,
+    pub given: String,
+    pub family: String,
+    pub org: String,
+    pub emails: Vec<Entry>,
+    pub phones: Vec<Entry>,
+    pub note: String,
+}
+
+fn types_of(l: &Line) -> String {
+    l.params
+        .iter()
+        .filter(|(k, _)| k == "TYPE")
+        .map(|(_, v)| v.as_str())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Liest den ersten Kontakt eines vCard-Objekts.
+pub fn contact(text: &str) -> Result<Contact> {
+    let lines = parse(text)?;
+    let r = *component_ranges(&lines, "VCARD")
+        .first()
+        .ok_or(Error::Unparsable)?;
+    let own = own_lines(&lines, r);
+    let mut c = Contact::default();
+    for (_, l) in own {
+        match l.name.as_str() {
+            "UID" => c.uid = clean_text(&l.value),
+            "FN" => c.full_name = unescape(&l.value),
+            "N" => {
+                let p = components(&l.value);
+                c.family = p.first().cloned().unwrap_or_default();
+                c.given = p.get(1).cloned().unwrap_or_default();
+            }
+            "ORG" => c.org = components(&l.value).first().cloned().unwrap_or_default(),
+            "NOTE" => c.note = unescape(&l.value),
+            "EMAIL" if c.emails.len() < 50 => c.emails.push(Entry {
+                kind: Kind::from_types(&types_of(l)),
+                value: unescape(&l.value),
+            }),
+            "TEL" if c.phones.len() < 50 => c.phones.push(Entry {
+                kind: Kind::from_types(&types_of(l)),
+                value: unescape(l.value.trim_start_matches("tel:")),
+            }),
+            _ => {}
+        }
+    }
+    if c.full_name.is_empty() {
+        c.full_name = [c.given.as_str(), c.family.as_str()]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    if c.full_name.is_empty() {
+        c.full_name = c.org.clone();
+    }
+    if c.full_name.is_empty()
+        && let Some(e) = c.emails.first()
+    {
+        c.full_name = e.value.clone();
+    }
+    Ok(c)
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactInput {
+    pub given: String,
+    pub family: String,
+    pub org: String,
+    pub emails: Vec<Entry>,
+    pub phones: Vec<Entry>,
+    pub note: String,
+}
+
+impl ContactInput {
+    pub fn validate(&self) -> Result<()> {
+        if self.given.trim().is_empty()
+            && self.family.trim().is_empty()
+            && self.org.trim().is_empty()
+        {
+            return Err(Error::InvalidInput("Name oder Organisation fehlt"));
+        }
+        check_text(&self.given, 200, false, "Vorname ist zu lang oder ungültig")?;
+        check_text(
+            &self.family,
+            200,
+            false,
+            "Nachname ist zu lang oder ungültig",
+        )?;
+        check_text(
+            &self.org,
+            200,
+            false,
+            "Organisation ist zu lang oder ungültig",
+        )?;
+        check_text(&self.note, 10_000, true, "Notiz ist zu lang oder ungültig")?;
+        if self.emails.len() > 20 || self.phones.len() > 20 {
+            return Err(Error::InvalidInput("Zu viele Einträge"));
+        }
+        for e in &self.emails {
+            check_text(&e.value, 254, false, "E-Mail-Adresse ist ungültig")?;
+            if !e.value.trim().is_empty() {
+                crate::account::validate_email(e.value.trim())?;
+            }
+        }
+        for p in &self.phones {
+            check_text(&p.value, 50, false, "Telefonnummer ist ungültig")?;
+            if !p
+                .value
+                .chars()
+                .all(|c| c.is_ascii_digit() || " +-/()".contains(c))
+            {
+                return Err(Error::InvalidInput("Telefonnummer ist ungültig"));
+            }
+        }
+        Ok(())
+    }
+
+    fn full_name(&self) -> String {
+        let n = [self.given.trim(), self.family.trim()]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if n.is_empty() {
+            self.org.trim().to_owned()
+        } else {
+            n
+        }
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        let mut l = vec![
+            Line::new("FN", &escape(&self.full_name())),
+            Line::new(
+                "N",
+                &format!(
+                    "{};{};;;",
+                    escape(self.family.trim()),
+                    escape(self.given.trim())
+                ),
+            ),
+        ];
+        if !self.org.trim().is_empty() {
+            l.push(Line::new("ORG", &escape(self.org.trim())));
+        }
+        for e in self.emails.iter().filter(|e| !e.value.trim().is_empty()) {
+            let mut line =
+                Line::new("EMAIL", &escape(e.value.trim())).with_param("TYPE", "INTERNET");
+            if let Some(t) = e.kind.type_param() {
+                line = line.with_param("TYPE", t);
+            }
+            l.push(line);
+        }
+        for p in self.phones.iter().filter(|p| !p.value.trim().is_empty()) {
+            let mut line = Line::new("TEL", &escape(p.value.trim()));
+            if let Some(t) = p.kind.type_param() {
+                line = line.with_param("TYPE", t);
+            }
+            l.push(line);
+        }
+        if !self.note.trim().is_empty() {
+            l.push(Line::new("NOTE", &escape(self.note.trim())));
+        }
+        l
+    }
+}
+
+/// Neuer Kontakt (vCard 3.0, von allen gängigen Servern unterstützt).
+pub fn new_contact(uid: &str, input: &ContactInput, now: i64) -> Result<String> {
+    input.validate()?;
+    let mut l = vec![
+        Line::new("BEGIN", "VCARD"),
+        Line::new("VERSION", "3.0"),
+        Line::new("PRODID", "-//Secure Mailclient//DE"),
+        Line::new("UID", uid),
+        Line::new("REV", &utc_stamp(now)),
+    ];
+    l.extend(input.lines());
+    l.push(Line::new("END", "VCARD"));
+    Ok(write(&l))
+}
+
+/// Ändert Name, Organisation, Adressen, Nummern und Notiz. Andere Angaben
+/// (Foto, Anschrift, Geburtstag …) bleiben erhalten.
+pub fn update_contact(raw: &str, input: &ContactInput, now: i64) -> Result<String> {
+    input.validate()?;
+    let mut lines = parse(raw)?;
+    let (s, e) = *component_ranges(&lines, "VCARD")
+        .first()
+        .ok_or(Error::Unparsable)?;
+    let drop = ["FN", "N", "ORG", "EMAIL", "TEL", "NOTE", "REV"];
+    let own = own_lines(&lines, (s, e));
+    // Gruppen entfernter Zeilen (z. B. item1.X-ABLabel) mit entfernen.
+    let groups: Vec<String> = own
+        .iter()
+        .filter(|(_, l)| drop.contains(&l.name.as_str()) && !l.group.is_empty())
+        .map(|(_, l)| l.group.to_ascii_lowercase())
+        .collect();
+    let remove: Vec<usize> = own
+        .iter()
+        .filter(|(_, l)| {
+            drop.contains(&l.name.as_str())
+                || (!l.group.is_empty() && groups.contains(&l.group.to_ascii_lowercase()))
+        })
+        .map(|(i, _)| *i)
+        .collect();
+    for i in remove.into_iter().rev() {
+        lines.remove(i);
+    }
+    // Einfügen vor END:VCARD.
+    let end = component_ranges(&lines, "VCARD")
+        .first()
+        .ok_or(Error::Unparsable)?
+        .1;
+    let mut new = vec![Line::new("REV", &utc_stamp(now))];
+    new.extend(input.lines());
+    for (k, l) in new.into_iter().enumerate() {
+        lines.insert(end + k, l);
+    }
+    Ok(write(&lines))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn berlin() -> TimeZone {
+        TimeZone::get("Europe/Berlin").unwrap()
+    }
+
+    fn utc(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> i64 {
+        TimeZone::UTC
+            .to_timestamp(DateTime::new(y, mo, d, h, mi, 0, 0).unwrap())
+            .unwrap()
+            .as_second()
+    }
+
+    const TERMIN: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:t1@example.org\r\nDTSTART;TZID=Europe/Berlin:20261204T100000\r\nDTEND;TZID=Europe/Berlin:20261204T113000\r\nSUMMARY:Abstimmung\\, Angebot\r\nLOCATION:Raum 2\r\nDESCRIPTION:Zeile eins\\nZeile zwei mit einer sehr langen Beschreibung\r\n  die gefaltet wurde\r\nX-EIGEN:bleibt\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:Erinnerung\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn termin_lesen() {
+        let e = event(TERMIN).unwrap();
+        assert_eq!(e.summary, "Abstimmung, Angebot");
+        assert_eq!(e.location, "Raum 2");
+        assert_eq!(
+            e.description,
+            "Zeile eins\nZeile zwei mit einer sehr langen Beschreibung die gefaltet wurde"
+        );
+        assert!(!e.all_day() && !e.recurring());
+        // 10:00 Berlin (Winterzeit) = 09:00 UTC.
+        let s = utc(2026, 12, 4, 9, 0);
+        assert_eq!(e.start.epoch(&TimeZone::UTC), s);
+        assert_eq!(e.end.epoch(&TimeZone::UTC) - s, 90 * 60);
+    }
+
+    #[test]
+    fn termin_aendern_erhaelt_unbekanntes() {
+        let input = EventInput {
+            summary: "Neu; mit Zeichen, und \\".into(),
+            location: String::new(),
+            description: "a\nb".into(),
+            timing: Timing::Timed {
+                start: 1_800_000_000,
+                end: 1_800_003_600,
+            },
+        };
+        let out = update_event(TERMIN, &input, 1_799_000_000).unwrap();
+        assert!(out.contains("X-EIGEN:bleibt"));
+        assert!(out.contains("BEGIN:VALARM") && out.contains("TRIGGER:-PT15M"));
+        assert!(out.contains("SEQUENCE:1"));
+        assert!(!out.contains("Raum 2"));
+        let e = event(&out).unwrap();
+        assert_eq!(e.summary, "Neu; mit Zeichen, und \\");
+        assert_eq!(e.description, "a\nb");
+        assert_eq!(e.start.epoch(&berlin()), 1_800_000_000);
+        // Erinnerungstext bleibt in VALARM, nicht als Termin-Notiz.
+        assert!(out.contains("DESCRIPTION:Erinnerung"));
+        // Zeilen höchstens 75 Bytes.
+        assert!(out.split("\r\n").all(|l| l.len() <= 75));
+    }
+
+    #[test]
+    fn neuer_ganztaegiger_termin() {
+        let input = EventInput {
+            summary: "Urlaub".into(),
+            location: String::new(),
+            description: String::new(),
+            timing: all_day("2026-12-24", "2026-12-26").unwrap(),
+        };
+        let out = new_event("u1@example.org", &input, 0).unwrap();
+        assert!(out.contains("DTSTART;VALUE=DATE:20261224"));
+        let e = event(&out).unwrap();
+        assert!(e.all_day());
+        let (occ, _) = occurrences(&e, 0, 4_000_000_000, &berlin());
+        assert_eq!(occ[0].end - occ[0].start, 3 * 86400);
+        assert_eq!(iso_date(&e.end).as_deref(), Some("2026-12-27"));
+        assert!(all_day("24.12.2026", "2026-12-26").is_err());
+    }
+
+    #[test]
+    fn eingaben_werden_geprueft() {
+        let base = EventInput {
+            summary: "x".into(),
+            location: String::new(),
+            description: String::new(),
+            timing: Timing::Timed { start: 10, end: 5 },
+        };
+        assert!(base.validate().is_err());
+        let mut b = base.clone();
+        b.timing = Timing::Timed { start: 5, end: 10 };
+        b.summary = "a\u{202e}b".into();
+        assert!(b.validate().is_err());
+        b.summary = "a\r\nBEGIN:VEVENT".into();
+        assert!(b.validate().is_err());
+        b.summary = "   ".into();
+        assert!(b.validate().is_err());
+        // Zeilenumbrüche in der Notiz werden maskiert, nicht als Zeile übernommen.
+        b.summary = "ok".into();
+        b.description = "x\r\nEND:VEVENT\r\nBEGIN:VEVENT".into();
+        let out = new_event("u", &b, 0).unwrap();
+        assert_eq!(
+            out.split("\r\n")
+                .filter(|l| l.starts_with("BEGIN:"))
+                .count(),
+            2
+        );
+        assert_eq!(
+            event(&out).unwrap().description,
+            "x\nEND:VEVENT\nBEGIN:VEVENT"
+        );
+    }
+
+    #[test]
+    fn wiederholungen() {
+        let raw = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:w\r\nDTSTART;TZID=Europe/Berlin:20261005T090000\r\nDTEND;TZID=Europe/Berlin:20261005T093000\r\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=6\r\nEXDATE;TZID=Europe/Berlin:20261007T090000\r\nSUMMARY:Stand-up\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let e = event(raw).unwrap();
+        assert!(e.recurring());
+        let (o, partial) = occurrences(&e, 0, 4_000_000_000, &berlin());
+        assert!(!partial);
+        // 6 Termine (5.10., 7.10., 12.10., 14.10., 19.10., 21.10.) minus EXDATE.
+        assert_eq!(o.len(), 5);
+        // Zeitumstellung am 25.10.: 9:00 Ortszeit bleibt 9:00.
+        let raw2 = raw.replace("COUNT=6", "COUNT=10");
+        let (o2, _) = occurrences(&event(&raw2).unwrap(), 0, 4_000_000_000, &berlin());
+        let last = Timestamp::from_second(o2.last().unwrap().start).unwrap();
+        assert_eq!(
+            berlin().to_datetime(last).strftime("%H:%M").to_string(),
+            "09:00"
+        );
+        // Bereichsgrenzen.
+        let from = utc(2026, 10, 12, 0, 0);
+        let to = utc(2026, 10, 13, 0, 0);
+        assert_eq!(occurrences(&e, from, to, &berlin()).0.len(), 1);
+        // Nicht unterstützte Regel: nur erstes Vorkommen, markiert.
+        let raw3 = raw.replace(
+            "FREQ=WEEKLY;BYDAY=MO,WE;COUNT=6",
+            "FREQ=MONTHLY;BYSETPOS=-1;BYDAY=FR",
+        );
+        let (o3, p3) = occurrences(&event(&raw3).unwrap(), 0, 4_000_000_000, &berlin());
+        assert!(p3);
+        assert_eq!(o3.len(), 1);
+        // Endlos täglich: begrenzt.
+        let raw4 = raw.replace("FREQ=WEEKLY;BYDAY=MO,WE;COUNT=6", "FREQ=DAILY");
+        let (o4, _) = occurrences(&event(&raw4).unwrap(), 0, 4_000_000_000, &berlin());
+        assert_eq!(o4.len(), MAX_OCCURRENCES);
+        // Bearbeiten ist gesperrt.
+        let input = EventInput {
+            summary: "x".into(),
+            location: String::new(),
+            description: String::new(),
+            timing: Timing::Timed { start: 0, end: 1 },
+        };
+        assert!(update_event(raw, &input, 0).is_err());
+    }
+
+    const KARTE: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:k1\r\nFN:Bob Beispiel\r\nN:Beispiel;Bob;;;\r\nORG:Beispiel GmbH;Vertrieb\r\nEMAIL;TYPE=INTERNET;TYPE=WORK:bob@example.org\r\nitem1.EMAIL;TYPE=INTERNET:bob.privat@example.org\r\nitem1.X-ABLabel:Privat\r\nTEL;TYPE=CELL:+49 170 0000000\r\nPHOTO;ENCODING=b;TYPE=JPEG:AAAA\r\nNOTE:Erste Zeile\\nZweite\r\nEND:VCARD\r\n";
+
+    #[test]
+    fn kontakt_lesen() {
+        let c = contact(KARTE).unwrap();
+        assert_eq!(c.full_name, "Bob Beispiel");
+        assert_eq!((c.given.as_str(), c.family.as_str()), ("Bob", "Beispiel"));
+        assert_eq!(c.org, "Beispiel GmbH");
+        assert_eq!(c.emails.len(), 2);
+        assert_eq!(c.emails[0].kind, Kind::Work);
+        assert_eq!(c.phones[0].kind, Kind::Cell);
+        assert_eq!(c.note, "Erste Zeile\nZweite");
+    }
+
+    #[test]
+    fn kontakt_aendern_erhaelt_foto_und_entfernt_gruppen() {
+        let input = ContactInput {
+            given: "Robert".into(),
+            family: "Beispiel".into(),
+            org: String::new(),
+            emails: vec![Entry {
+                kind: Kind::Home,
+                value: "robert@example.org".into(),
+            }],
+            phones: vec![],
+            note: String::new(),
+        };
+        let out = update_contact(KARTE, &input, 0).unwrap();
+        assert!(out.contains("PHOTO;ENCODING=b;TYPE=JPEG:AAAA"));
+        assert!(!out.contains("X-ABLabel"));
+        assert!(!out.contains("bob@example.org"));
+        let c = contact(&out).unwrap();
+        assert_eq!(c.full_name, "Robert Beispiel");
+        assert_eq!(c.emails.len(), 1);
+        assert_eq!(c.emails[0].kind, Kind::Home);
+        assert!(out.ends_with("END:VCARD\r\n"));
+    }
+
+    #[test]
+    fn kontakt_eingaben_werden_geprueft() {
+        let mut i = ContactInput {
+            given: String::new(),
+            family: String::new(),
+            org: String::new(),
+            emails: vec![],
+            phones: vec![],
+            note: String::new(),
+        };
+        assert!(i.validate().is_err());
+        i.given = "A".into();
+        i.emails = vec![Entry {
+            kind: Kind::Other,
+            value: "keine-adresse".into(),
+        }];
+        assert!(i.validate().is_err());
+        i.emails.clear();
+        i.phones = vec![Entry {
+            kind: Kind::Other,
+            value: "123\r\nEND:VCARD".into(),
+        }];
+        assert!(i.validate().is_err());
+    }
+
+    #[test]
+    fn grenzen_und_kaputte_eingaben() {
+        assert!(parse(&"x".repeat(MAX_OBJECT + 1)).is_err());
+        assert!(event("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n").is_err());
+        assert!(event("BEGIN:VEVENT\r\nDTSTART:kaputt\r\nEND:VEVENT\r\n").is_err());
+        assert!(contact("garbage").is_err());
+        // Bidi- und Steuerzeichen aus Serverdaten verschwinden.
+        let e =
+            event("BEGIN:VEVENT\r\nDTSTART:20261204\r\nSUMMARY:a\u{202e}b\u{7}c\r\nEND:VEVENT\r\n")
+                .unwrap();
+        assert_eq!(e.summary, "abc");
+        // Parameter mit Anführungszeichen.
+        let l = parse("DTSTART;TZID=\"Europe/Berlin\";X=\"a:b\":20261204T100000\r\n").unwrap();
+        assert_eq!(l[0].param("TZID"), Some("Europe/Berlin"));
+        assert_eq!(l[0].value, "20261204T100000");
+        assert_eq!(
+            tz_from_id("/mozilla.org/20050126_1/Europe/Berlin"),
+            Some(berlin())
+        );
+        assert_eq!(tz_from_id("Nirgendwo/Gibts"), None);
+        assert_eq!(local_zone("kaputt"), TimeZone::UTC);
+    }
+}

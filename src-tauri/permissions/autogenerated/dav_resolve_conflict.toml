@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dav-resolve-conflict"
+description = "Enables the dav_resolve_conflict command without any pre-configured scope."
+commands.allow = ["dav_resolve_conflict"]
+
+[[permission]]
+identifier = "deny-dav-resolve-conflict"
+description = "Denies the dav_resolve_conflict command without any pre-configured scope."
+commands.deny = ["dav_resolve_conflict"]

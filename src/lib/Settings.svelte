@@ -4,15 +4,17 @@
   import * as api from "./api";
   import Accounts from "./Accounts.svelte";
   import Keys from "./Keys.svelte";
+  import DavAccounts from "./DavAccounts.svelte";
   import Icon from "./Icon.svelte";
   import { prefs } from "./prefs.svelte";
   import { THEME_PREFS, type ThemePref } from "./theme";
 
   let props: { autoLockMinutes: number; onclose?: () => void; initialTab?: Tab } = $props();
 
-  type Tab = "konten" | "schluessel" | "sicherheit" | "darstellung";
+  type Tab = "konten" | "kalender" | "schluessel" | "sicherheit" | "darstellung";
   const TABS: { id: Tab; label: string; icon: string }[] = [
     { id: "konten", label: "Konten", icon: "user" },
+    { id: "kalender", label: "Kalender & Kontakte", icon: "calendar" },
     { id: "schluessel", label: "Schlüssel", icon: "key" },
     { id: "sicherheit", label: "Sicherheit", icon: "lock" },
     { id: "darstellung", label: "Darstellung", icon: "eye" },
@@ -99,6 +101,8 @@
     <div class="panel" role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
       {#if tab === "konten"}
         <Accounts />
+      {:else if tab === "kalender"}
+        <DavAccounts />
       {:else if tab === "schluessel"}
         <Keys />
       {:else if tab === "sicherheit"}
@@ -203,12 +207,14 @@
     flex-direction: column;
     align-items: center;
     gap: 3px;
-    width: 88px;
-    padding: 6px 0;
+    min-width: 88px;
+    padding: 6px 10px;
+    box-sizing: border-box;
     border-radius: var(--radius-s);
     color: var(--text-2);
     font-size: var(--fs-xs);
     cursor: pointer;
+    white-space: nowrap;
   }
   .tab:hover {
     background: var(--bg-hover);

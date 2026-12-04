@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -410,6 +410,43 @@ const MIGRATIONS: &[&str] = &[
      CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
          DELETE FROM messages_fts WHERE rowid = old.id;
      END;",
+    // 9: Kalender und Kontakte (CalDAV/CardDAV), eigene DAV-Konten.
+    // `raw` ist die Serverfassung; `conflict_raw` die eigene, vom Server
+    // abgelehnte Fassung (beide sichtbar, bis der Nutzer entscheidet).
+    "CREATE TABLE dav_accounts (
+         id        TEXT PRIMARY KEY,
+         name      TEXT NOT NULL,
+         url       TEXT NOT NULL,
+         username  TEXT NOT NULL,
+         last_sync INTEGER,
+         created   INTEGER NOT NULL DEFAULT (unixepoch())
+     );
+     CREATE TABLE dav_collections (
+         id         INTEGER PRIMARY KEY,
+         account_id TEXT NOT NULL REFERENCES dav_accounts(id) ON DELETE CASCADE,
+         kind       TEXT NOT NULL CHECK (kind IN ('calendar', 'addressbook')),
+         href       TEXT NOT NULL,
+         name       TEXT NOT NULL,
+         color      TEXT,
+         ctag       TEXT,
+         enabled    INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+         UNIQUE (account_id, href)
+     );
+     CREATE TABLE dav_items (
+         id            INTEGER PRIMARY KEY,
+         collection_id INTEGER NOT NULL REFERENCES dav_collections(id) ON DELETE CASCADE,
+         href          TEXT NOT NULL,
+         etag          TEXT,
+         raw           TEXT NOT NULL,
+         title         TEXT NOT NULL DEFAULT '',
+         subtitle      TEXT NOT NULL DEFAULT '',
+         start_at      INTEGER,
+         end_at        INTEGER,
+         recurring     INTEGER NOT NULL DEFAULT 0 CHECK (recurring IN (0, 1)),
+         conflict_raw  TEXT,
+         UNIQUE (collection_id, href)
+     );
+     CREATE INDEX dav_items_time ON dav_items(collection_id, start_at);",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

@@ -1,0 +1,405 @@
+//! Befehle für Kalender und Kontakte (CalDAV/CardDAV).
+//!
+//! Vertrauensgrenze: Eingaben aus der Oberfläche werden im Mail-Kern geprüft
+//! (Adresse nur `https://`, Texte ohne Steuerzeichen, Zeiträume begrenzt).
+//! Einträge werden nur über ihre ID angesprochen; Konto und Zugangsdaten
+//! bestimmt der Kern aus der Sammlung des Eintrags.
+//! Sicherer Fehlerzustand: Ein DAV-Konto wird erst gespeichert, wenn die
+//! Anmeldung gelungen ist und Sammlungen gefunden wurden. Schreibfehler
+//! ändern lokal nichts; bei Konflikten bleiben beide Fassungen erhalten.
+
+use std::sync::Arc;
+
+use mailkern::credentials::CredentialKey;
+use mailkern::dav::client::{self, DavClient};
+use mailkern::dav::ical::{self, ContactInput, EventInput, Timing};
+use mailkern::dav::store::{
+    self as dstore, CollectionView, ContactRow, DavAccount, EventOccurrence,
+};
+use mailkern::dav::{self, DavReport, ItemView};
+use mailkern::store::{Db, VaultDb};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, State};
+use zeroize::Zeroizing;
+
+use crate::{AppState, CmdResult};
+
+/// Ereignis für die Oberfläche nach einem Abgleich.
+pub const EVENT_DAV: &str = "dav-abgleich";
+const MAX_PASSWORD: usize = 1024;
+
+fn kern(e: mailkern::Error) -> String {
+    e.to_string()
+}
+
+fn db(state: &AppState) -> CmdResult<VaultDb> {
+    state
+        .vault()
+        .and_then(VaultDb::new)
+        .ok_or_else(|| tresor::Error::Locked.to_string())
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Zugang für ein gespeichertes Konto (Passwort aus dem Schlüsselbund).
+fn client_for(state: &AppState, acc: &DavAccount) -> CmdResult<DavClient> {
+    let base = client::parse_base(&acc.url).map_err(kern)?;
+    let password = state
+        .creds
+        .load(&CredentialKey::dav(&acc.id, &base, &acc.username))
+        .map_err(kern)?
+        .ok_or_else(|| kern(mailkern::Error::MissingCredentials))?;
+    DavClient::new(&state.trust, base, &acc.username, password).map_err(kern)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DavAddResult {
+    account: DavAccount,
+    collections: usize,
+    credentials_persistent: bool,
+}
+
+#[tauri::command]
+pub fn dav_list_accounts(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<DavAccount>> {
+    db(&state)?.run(|c| dstore::list_accounts(c)).map_err(kern)
+}
+
+#[tauri::command]
+pub async fn dav_add_account(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    url: String,
+    username: String,
+    password: String,
+) -> CmdResult<DavAddResult> {
+    let password = Zeroizing::new(password);
+    if password.is_empty() || password.len() > MAX_PASSWORD {
+        return Err("Passwort fehlt oder ist zu lang.".into());
+    }
+    dstore::validate(&name, &username).map_err(kern)?;
+    let base = client::parse_base(&url).map_err(kern)?;
+    let db = db(&state)?;
+    let username = username.trim().to_owned();
+    // Erst prüfen (Anmeldung, Sammlungen), dann speichern.
+    let probe =
+        DavClient::new(&state.trust, base.clone(), &username, password.clone()).map_err(kern)?;
+    let found = crate::cancellable(&state, probe.discover()).await?;
+    let acc = db
+        .run(|c| {
+            let acc = dstore::create_account(c, &name, base.as_str(), &username)?;
+            dstore::replace_collections(c, &acc.id, &found)?;
+            Ok(acc)
+        })
+        .map_err(kern)?;
+    if let Err(e) = state
+        .creds
+        .store(&CredentialKey::dav(&acc.id, &base, &username), &password)
+    {
+        let _ = db.run(|c| dstore::delete_account(c, &acc.id));
+        return Err(kern(e));
+    }
+    // Erster Abgleich im Hintergrund.
+    let (app2, id) = (app.clone(), acc.id.clone());
+    tauri::async_runtime::spawn(async move {
+        let st = tauri::Manager::state::<Arc<AppState>>(&app2);
+        let _ = run_sync(&app2, &st, &id).await;
+    });
+    Ok(DavAddResult {
+        account: acc,
+        collections: found.len(),
+        credentials_persistent: state.creds.persistent(),
+    })
+}
+
+#[tauri::command]
+pub fn dav_delete_account(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
+    let key = format!("dav:{id}");
+    if !state.running.start(&key) {
+        return Err(
+            "Für dieses Konto läuft gerade ein Abgleich. Bitte gleich erneut versuchen.".into(),
+        );
+    }
+    let r = (|| {
+        let db = db(&state)?;
+        let acc = db.run(|c| dstore::get_account(c, &id)).map_err(kern)?;
+        if let Ok(base) = client::parse_base(&acc.url) {
+            state
+                .creds
+                .remove(&CredentialKey::dav(&acc.id, &base, &acc.username))
+                .map_err(kern)?;
+        }
+        db.run(|c| dstore::delete_account(c, &id)).map_err(kern)
+    })();
+    state.running.stop(&key);
+    r
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DavEvent {
+    account_id: String,
+    state: &'static str,
+    message: Option<String>,
+}
+
+/// Gleicht ein DAV-Konto ab und meldet den Stand an die Oberfläche.
+pub(crate) async fn run_sync(app: &AppHandle, state: &AppState, id: &str) -> CmdResult<DavReport> {
+    let key = format!("dav:{id}");
+    if !state.running.start(&key) {
+        return Err("Für dieses Konto läuft bereits ein Abgleich.".into());
+    }
+    let emit = |s: &'static str, message: Option<String>| {
+        let _ = app.emit(
+            EVENT_DAV,
+            DavEvent {
+                account_id: id.to_owned(),
+                state: s,
+                message,
+            },
+        );
+    };
+    emit("running", None);
+    let r = async {
+        let db = db(state)?;
+        let acc = db.run(|c| dstore::get_account(c, id)).map_err(kern)?;
+        let client = client_for(state, &acc)?;
+        crate::cancellable(state, dav::sync_account(&client, &db, id)).await
+    }
+    .await;
+    state.running.stop(&key);
+    match &r {
+        Ok(_) => emit("done", None),
+        Err(e) => emit("error", Some(e.clone())),
+    }
+    r
+}
+
+/// Alle DAV-Konten abgleichen (nach dem Entsperren und regelmäßig).
+pub(crate) async fn sync_all(app: &AppHandle, state: &AppState) {
+    let Ok(db) = db(state) else { return };
+    let Ok(accounts) = db.run(|c| dstore::list_accounts(c)) else {
+        return;
+    };
+    for a in accounts {
+        let _ = run_sync(app, state, &a.id).await;
+        if state.vault().is_none_or(|v| !v.is_unlocked()) {
+            return;
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn dav_sync(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> CmdResult<DavReport> {
+    run_sync(&app, &state, &id).await
+}
+
+#[tauri::command]
+pub fn dav_list_collections(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<CollectionView>> {
+    db(&state)?
+        .run(|c| dstore::list_collections(c))
+        .map_err(kern)
+}
+
+#[tauri::command]
+pub fn dav_set_collection_enabled(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    enabled: bool,
+) -> CmdResult<()> {
+    db(&state)?
+        .run(|c| dstore::set_enabled(c, id, enabled))
+        .map_err(kern)
+}
+
+/// Termine im Zeitraum `[from, to)` (Sekunden), Ortszeit nach `tz` (IANA).
+#[tauri::command]
+pub fn dav_events(
+    state: State<'_, Arc<AppState>>,
+    from: i64,
+    to: i64,
+    tz: String,
+) -> CmdResult<Vec<EventOccurrence>> {
+    let local = ical::local_zone(&tz);
+    db(&state)?
+        .run(|c| dstore::events_between(c, from, to, &local))
+        .map_err(kern)
+}
+
+#[tauri::command]
+pub fn dav_contacts(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<ContactRow>> {
+    db(&state)?.run(|c| dstore::contacts(c)).map_err(kern)
+}
+
+#[tauri::command]
+pub fn dav_item(state: State<'_, Arc<AppState>>, id: i64, tz: String) -> CmdResult<ItemView> {
+    let local = ical::local_zone(&tz);
+    let item = db(&state)?.run(|c| dstore::item(c, id)).map_err(kern)?;
+    Ok(dav::view(&item, &local))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EventDto {
+    summary: String,
+    location: String,
+    description: String,
+    all_day: bool,
+    /// Zeitpunkte (Sekunden) bei Terminen mit Uhrzeit.
+    start: i64,
+    end: i64,
+    /// `YYYY-MM-DD` bei ganztägigen Terminen, Ende inklusiv (wie angezeigt).
+    start_date: Option<String>,
+    end_date: Option<String>,
+}
+
+impl EventDto {
+    fn into_input(self) -> CmdResult<EventInput> {
+        let timing = if self.all_day {
+            ical::all_day(
+                self.start_date.as_deref().unwrap_or(""),
+                self.end_date.as_deref().unwrap_or(""),
+            )
+            .map_err(kern)?
+        } else {
+            Timing::Timed {
+                start: self.start,
+                end: self.end,
+            }
+        };
+        Ok(EventInput {
+            summary: self.summary,
+            location: self.location,
+            description: self.description,
+            timing,
+        })
+    }
+}
+
+/// Lädt Eintrag samt Zugang (Konto aus der Sammlung des Eintrags).
+fn item_and_client(
+    state: &AppState,
+    db: &VaultDb,
+    id: i64,
+) -> CmdResult<(dstore::Item, DavClient)> {
+    let item = db.run(|c| dstore::item(c, id)).map_err(kern)?;
+    let acc = db
+        .run(|c| dstore::get_account(c, &item.collection.account_id))
+        .map_err(kern)?;
+    let client = client_for(state, &acc)?;
+    Ok((item, client))
+}
+
+fn collection_and_client(
+    state: &AppState,
+    db: &VaultDb,
+    id: i64,
+    kind: client::CollectionKind,
+) -> CmdResult<(dstore::Collection, DavClient)> {
+    let coll = db.run(|c| dstore::collection(c, id)).map_err(kern)?;
+    if coll.kind != kind {
+        return Err(kern(mailkern::Error::InvalidInput("Falsche Sammlung")));
+    }
+    let acc = db
+        .run(|c| dstore::get_account(c, &coll.account_id))
+        .map_err(kern)?;
+    let client = client_for(state, &acc)?;
+    Ok((coll, client))
+}
+
+/// Termin anlegen (`id` fehlt) oder ändern. Gibt die ID zurück.
+#[tauri::command]
+pub async fn dav_save_event(
+    state: State<'_, Arc<AppState>>,
+    collection_id: i64,
+    id: Option<i64>,
+    event: EventDto,
+) -> CmdResult<i64> {
+    let input = event.into_input()?;
+    let db = db(&state)?;
+    match id {
+        None => {
+            let (coll, client) = collection_and_client(
+                &state,
+                &db,
+                collection_id,
+                client::CollectionKind::Calendar,
+            )?;
+            let uid = dav::new_uid();
+            let data = ical::new_event(&format!("{uid}@secure-mail-client"), &input, now())
+                .map_err(kern)?;
+            crate::cancellable(&state, dav::create(&client, &db, &coll, &uid, &data)).await
+        }
+        Some(id) => {
+            let (item, client) = item_and_client(&state, &db, id)?;
+            if item.collection.kind != client::CollectionKind::Calendar {
+                return Err(kern(mailkern::Error::InvalidInput("Kein Termin")));
+            }
+            let data = ical::update_event(&item.raw, &input, now()).map_err(kern)?;
+            crate::cancellable(&state, dav::update(&client, &db, &item, &data)).await?;
+            Ok(id)
+        }
+    }
+}
+
+/// Kontakt anlegen (`id` fehlt) oder ändern. Gibt die ID zurück.
+#[tauri::command]
+pub async fn dav_save_contact(
+    state: State<'_, Arc<AppState>>,
+    collection_id: i64,
+    id: Option<i64>,
+    contact: ContactInput,
+) -> CmdResult<i64> {
+    let db = db(&state)?;
+    match id {
+        None => {
+            let (coll, client) = collection_and_client(
+                &state,
+                &db,
+                collection_id,
+                client::CollectionKind::Addressbook,
+            )?;
+            let uid = dav::new_uid();
+            let data = ical::new_contact(&uid, &contact, now()).map_err(kern)?;
+            crate::cancellable(&state, dav::create(&client, &db, &coll, &uid, &data)).await
+        }
+        Some(id) => {
+            let (item, client) = item_and_client(&state, &db, id)?;
+            if item.collection.kind != client::CollectionKind::Addressbook {
+                return Err(kern(mailkern::Error::InvalidInput("Kein Kontakt")));
+            }
+            let data = ical::update_contact(&item.raw, &contact, now()).map_err(kern)?;
+            crate::cancellable(&state, dav::update(&client, &db, &item, &data)).await?;
+            Ok(id)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn dav_delete_item(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<()> {
+    let db = db(&state)?;
+    let (item, client) = item_and_client(&state, &db, id)?;
+    crate::cancellable(&state, dav::delete(&client, &db, &item)).await
+}
+
+/// Konflikt lösen: eigene Fassung übernehmen (`keep_mine`) oder verwerfen.
+#[tauri::command]
+pub async fn dav_resolve_conflict(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    keep_mine: bool,
+) -> CmdResult<()> {
+    let db = db(&state)?;
+    let (item, client) = item_and_client(&state, &db, id)?;
+    crate::cancellable(&state, dav::resolve(&client, &db, &item, keep_mine)).await
+}

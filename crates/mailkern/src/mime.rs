@@ -369,7 +369,7 @@ fn addresses(a: Option<&Address<'_>>) -> String {
 
 /// Unicode-Steuerzeichen für die Schreibrichtung (Bidi). Sie können z. B.
 /// „rechnung<U+202E>fdp.exe“ als „rechnungexe.pdf“ erscheinen lassen.
-fn is_bidi_control(c: char) -> bool {
+pub(crate) fn is_bidi_control(c: char) -> bool {
     matches!(
         c,
         '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{061C}'

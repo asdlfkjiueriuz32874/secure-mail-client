@@ -1,0 +1,428 @@
+<script lang="ts">
+  // Terminbereich: Ansehen, Anlegen, Bearbeiten, Löschen. Lehnt der Server
+  // eine Änderung ab (geändert in der Zwischenzeit), zeigt der Bereich beide
+  // Fassungen, bis der Nutzer entscheidet.
+  import * as api from "./api";
+  import { addDays, fromInputs, isoDate, isoTime, whenLabel } from "./caldates";
+  import Icon from "./Icon.svelte";
+
+  let {
+    itemId,
+    day,
+    calendars,
+    onclose,
+    onchanged,
+  }: {
+    itemId: number | null;
+    day: Date | null;
+    calendars: api.DavCollection[];
+    onclose: () => void;
+    /** Nach Speichern/Löschen: neue ID oder null (gelöscht). */
+    onchanged: (id: number | null) => void;
+  } = $props();
+
+  let item = $state<Extract<api.ItemView, { kind: "event" }> | null>(null);
+  let editing = $state(false);
+  let busy = $state(false);
+  let error = $state("");
+  let confirmDelete = $state(false);
+
+  // Formular
+  let summary = $state("");
+  let location = $state("");
+  let description = $state("");
+  let allDay = $state(false);
+  let sDate = $state("");
+  let sTime = $state("09:00");
+  let eDate = $state("");
+  let eTime = $state("10:00");
+  let collectionId = $state<number | null>(null);
+
+  const writable = $derived(calendars.filter((c) => c.enabled));
+  const calendar = $derived(item ? calendars.find((c) => c.id === item!.collectionId) : undefined);
+
+  function fill(v: api.EventView | null) {
+    summary = v?.summary ?? "";
+    location = v?.location ?? "";
+    description = v?.description ?? "";
+    allDay = v?.allDay ?? false;
+    if (v?.allDay && v.startDate) {
+      sDate = v.startDate;
+      eDate = v.endDate ? isoDate(addDays(new Date(`${v.endDate}T00:00`), -1)) : v.startDate;
+    } else if (v) {
+      const s = new Date(v.start * 1000);
+      const e = new Date(v.end * 1000);
+      sDate = isoDate(s);
+      sTime = isoTime(s);
+      eDate = isoDate(e);
+      eTime = isoTime(e);
+    }
+  }
+
+  async function load(id: number) {
+    error = "";
+    try {
+      const v = await api.davItem(id);
+      if (v.kind === "event") item = v;
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
+
+  $effect(() => {
+    confirmDelete = false;
+    if (itemId !== null) {
+      editing = false;
+      item = null;
+      void load(itemId);
+    } else {
+      item = null;
+      editing = true;
+      fill(null);
+      const d = day ?? new Date();
+      sDate = eDate = isoDate(d);
+      sTime = "09:00";
+      eTime = "10:00";
+      collectionId = writable[0]?.id ?? calendars[0]?.id ?? null;
+    }
+  });
+
+  function startEdit() {
+    if (!item?.server || item.server.recurring) return;
+    fill(item.server);
+    editing = true;
+  }
+
+  function input(): api.EventInput | null {
+    if (!summary.trim()) {
+      error = "Bitte einen Titel eingeben.";
+      return null;
+    }
+    if (allDay) {
+      if (!sDate || !eDate || eDate < sDate) {
+        error = "Das Ende liegt vor dem Beginn.";
+        return null;
+      }
+      return { summary, location, description, allDay, start: 0, end: 0, startDate: sDate, endDate: eDate };
+    }
+    const start = fromInputs(sDate, sTime);
+    const end = fromInputs(eDate, eTime);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) {
+      error = "Datum oder Uhrzeit ist ungültig.";
+      return null;
+    }
+    if (end < start) {
+      error = "Das Ende liegt vor dem Beginn.";
+      return null;
+    }
+    return { summary, location, description, allDay, start, end, startDate: null, endDate: null };
+  }
+
+  async function save() {
+    error = "";
+    const ev = input();
+    if (!ev) return;
+    const coll = item?.collectionId ?? collectionId;
+    if (coll === null) return;
+    busy = true;
+    try {
+      const id = await api.davSaveEvent(coll, item?.id ?? null, ev);
+      editing = false;
+      onchanged(id);
+      await load(id);
+    } catch (e) {
+      error = api.errorText(e);
+      // Bei einem Konflikt liegen jetzt beide Fassungen vor.
+      if (item) {
+        await load(item.id);
+        if (item?.mine) editing = false;
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function remove() {
+    if (!item) return;
+    if (!confirmDelete) {
+      confirmDelete = true;
+      return;
+    }
+    busy = true;
+    error = "";
+    try {
+      await api.davDeleteItem(item.id);
+      onchanged(null);
+    } catch (e) {
+      error = api.errorText(e);
+      await load(item.id);
+    } finally {
+      busy = false;
+      confirmDelete = false;
+    }
+  }
+
+  async function resolve(keepMine: boolean) {
+    if (!item) return;
+    busy = true;
+    error = "";
+    try {
+      await api.davResolveConflict(item.id, keepMine);
+      onchanged(item.id);
+      await load(item.id);
+    } catch (e) {
+      error = api.errorText(e);
+      await load(item.id);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<aside class="panel" aria-label="Termin">
+  <div class="toolbar" role="toolbar" aria-label="Termin" data-tauri-drag-region>
+    {#if item && !editing}
+      <button
+        type="button"
+        class="iconbtn"
+        aria-label="Bearbeiten"
+        title={item.server?.recurring ? "Wiederkehrende Termine bearbeiten – folgt in einer späteren Etappe" : "Bearbeiten"}
+        aria-disabled={item.server?.recurring || !!item.mine ? "true" : undefined}
+        onclick={startEdit}
+        data-testid="termin-bearbeiten"
+      >
+        <Icon name="edit" />
+      </button>
+      <button
+        type="button"
+        class="iconbtn"
+        class:danger={confirmDelete}
+        disabled={busy}
+        onclick={remove}
+        title="Löschen"
+        data-testid="termin-loeschen"
+      >
+        <Icon name="trash" />
+        <span class="sr-only">{confirmDelete ? "Löschen bestätigen" : "Löschen …"}</span>
+      </button>
+    {/if}
+    <span class="grow"></span>
+    <button type="button" class="iconbtn" aria-label="Schließen" onclick={onclose}><Icon name="close" /></button>
+  </div>
+
+  <div class="body">
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if confirmDelete}
+      <p class="warning" role="status">Termin wirklich löschen? Er wird auch auf dem Server gelöscht. Erneut auf den Papierkorb klicken.</p>
+    {/if}
+
+    {#if editing}
+      <form onsubmit={(e) => { e.preventDefault(); void save(); }}>
+        <h2>{item ? "Termin bearbeiten" : "Neuer Termin"}</h2>
+        <label>Titel <input bind:value={summary} maxlength="300" required data-testid="titel" /></label>
+        <label class="check"><input type="checkbox" bind:checked={allDay} /> Ganztägig</label>
+        <div class="row">
+          <label>Beginn <input type="date" bind:value={sDate} required data-testid="beginn-datum" /></label>
+          {#if !allDay}<label>Uhrzeit <input type="time" bind:value={sTime} required data-testid="beginn-zeit" /></label>{/if}
+        </div>
+        <div class="row">
+          <label>Ende <input type="date" bind:value={eDate} required data-testid="ende-datum" /></label>
+          {#if !allDay}<label>Uhrzeit <input type="time" bind:value={eTime} required data-testid="ende-zeit" /></label>{/if}
+        </div>
+        <label>Ort <input bind:value={location} maxlength="300" /></label>
+        <label>Notiz <textarea bind:value={description} rows="5" maxlength="10000"></textarea></label>
+        {#if !item}
+          <label>Kalender
+            <select bind:value={collectionId}>
+              {#each calendars as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
+            </select>
+          </label>
+        {/if}
+        <div class="actions">
+          <button type="submit" disabled={busy}>{busy ? "Wird gespeichert …" : "Speichern"}</button>
+          <button type="button" class="secondary" onclick={() => (item ? (editing = false) : onclose())}>Abbrechen</button>
+        </div>
+        <p class="hint">Wird direkt auf dem Server gespeichert.</p>
+      </form>
+    {:else if item}
+      {#if item.mine}
+        <div class="conflict" role="alert">
+          <p class="pill warn"><Icon name="warning" size="s" /> Konflikt: Der Termin wurde inzwischen auf dem Server geändert.</p>
+          <div class="versions">
+            <section>
+              <h3>Auf dem Server</h3>
+              {#if item.server}
+                <p class="v-title">{item.server.summary || "(ohne Titel)"}</p>
+                <p class="v-meta">{whenLabel(item.server)}</p>
+                {#if item.server.location}<p class="v-meta">{item.server.location}</p>{/if}
+              {:else}
+                <p class="hint">Auf dem Server gelöscht.</p>
+              {/if}
+            </section>
+            <section>
+              <h3>Deine Änderung</h3>
+              <p class="v-title">{item.mine.summary || "(ohne Titel)"}</p>
+              <p class="v-meta">{whenLabel(item.mine)}</p>
+              {#if item.mine.location}<p class="v-meta">{item.mine.location}</p>{/if}
+            </section>
+          </div>
+          <div class="actions">
+            <button type="button" disabled={busy} onclick={() => resolve(true)} data-testid="meine-fassung">Meine Fassung übernehmen</button>
+            <button type="button" class="secondary" disabled={busy} onclick={() => resolve(false)} data-testid="server-fassung">Serverfassung behalten</button>
+          </div>
+        </div>
+      {/if}
+      {#if item.server}
+        {@const v = item.server}
+        <p class="cal"><span class="swatch" style:--cal-color={calendar?.color ?? "var(--accent)"}></span>{calendar?.name ?? ""}</p>
+        <h1>{v.summary || "(ohne Titel)"}</h1>
+        <p class="when">{whenLabel(v)}</p>
+        {#if v.recurring}
+          <p class="pill"><Icon name="sync" size="s" /> Wiederkehrend – Bearbeiten folgt in einer späteren Etappe</p>
+        {/if}
+        {#if v.location}<p class="line"><Icon name="pin" size="s" /> {v.location}</p>{/if}
+        {#if v.description}<pre class="desc">{v.description}</pre>{/if}
+      {:else}
+        <p class="hint">Dieser Eintrag kann nicht gelesen werden.</p>
+      {/if}
+    {:else}
+      <p class="hint">Wird geladen …</p>
+    {/if}
+  </div>
+</aside>
+
+<style>
+  .panel {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    border-left: 1px solid var(--line);
+    background: var(--bg-content);
+  }
+  .toolbar {
+    height: var(--titlebar-h);
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 0 var(--sp-3);
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-toolbar);
+  }
+  .grow {
+    flex: 1;
+  }
+  .iconbtn.danger {
+    color: var(--danger);
+  }
+  .body {
+    flex: 1;
+    overflow-y: auto;
+    padding: var(--sp-4);
+    display: grid;
+    align-content: start;
+    gap: var(--sp-3);
+  }
+  form {
+    display: grid;
+    gap: var(--sp-3);
+  }
+  h1 {
+    margin: 0;
+    font-size: var(--fs-title);
+  }
+  h2 {
+    margin: 0;
+    font-size: var(--fs-l);
+  }
+  h3 {
+    margin: 0 0 var(--sp-1);
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--sp-2);
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    color: var(--text);
+  }
+  .actions {
+    display: flex;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+  }
+  .cal {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0;
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+  .swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--cal-color);
+  }
+  .when {
+    margin: 0;
+    color: var(--text);
+  }
+  .line {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0;
+  }
+  .desc {
+    margin: 0;
+    white-space: pre-wrap;
+    font: inherit;
+    line-height: var(--lh);
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    justify-self: start;
+    margin: 0;
+    padding: 3px 10px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-subtle);
+    font-size: var(--fs-s);
+  }
+  .pill.warn {
+    background: var(--warn-bg);
+    color: var(--warn);
+  }
+  .conflict {
+    display: grid;
+    gap: var(--sp-3);
+    padding: var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-m);
+  }
+  .versions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--sp-3);
+  }
+  .v-title {
+    margin: 0;
+    font-weight: 600;
+  }
+  .v-meta {
+    margin: 0;
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+</style>

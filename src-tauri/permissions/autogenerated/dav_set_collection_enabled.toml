@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dav-set-collection-enabled"
+description = "Enables the dav_set_collection_enabled command without any pre-configured scope."
+commands.allow = ["dav_set_collection_enabled"]
+
+[[permission]]
+identifier = "deny-dav-set-collection-enabled"
+description = "Denies the dav_set_collection_enabled command without any pre-configured scope."
+commands.deny = ["dav_set_collection_enabled"]

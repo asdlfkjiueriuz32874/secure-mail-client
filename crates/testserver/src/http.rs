@@ -1,5 +1,5 @@
 //! Nachgestellter HTTPS-Server (HTTP/1.1, je Verbindung eine Anfrage) für
-//! WKD und die VKS-Schnittstelle eines Schlüsselservers.
+//! WKD, die VKS-Schnittstelle eines Schlüsselservers sowie CalDAV/CardDAV.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -16,6 +16,8 @@ pub struct Reply {
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
+    /// Zusätzliche Kopfzeilen (z. B. `ETag`, `Location`).
+    pub headers: Vec<(String, String)>,
 }
 
 impl Reply {
@@ -24,13 +26,28 @@ impl Reply {
             status: 200,
             content_type: content_type.into(),
             body: body.into(),
+            headers: Vec::new(),
         }
+    }
+    /// WebDAV-Antwort `207 Multi-Status`.
+    pub fn multistatus(body: &str) -> Reply {
+        Reply {
+            status: 207,
+            content_type: "application/xml; charset=utf-8".into(),
+            body: body.as_bytes().to_vec(),
+            headers: Vec::new(),
+        }
+    }
+    pub fn header(mut self, name: &str, value: &str) -> Reply {
+        self.headers.push((name.into(), value.into()));
+        self
     }
     pub fn status(status: u16) -> Reply {
         Reply {
             status,
             content_type: "text/plain".into(),
             body: Vec::new(),
+            headers: Vec::new(),
         }
     }
 }
@@ -41,7 +58,18 @@ pub struct Request {
     pub method: String,
     /// Pfad samt Query.
     pub target: String,
+    /// Kopfzeilen (Namen in Kleinbuchstaben).
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Request {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 #[derive(Default)]
@@ -119,10 +147,14 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let mut first = lines.next().unwrap_or("").split(' ');
     let method = first.next().unwrap_or("").to_owned();
     let target = first.next().unwrap_or("").to_owned();
-    let len: usize = lines
+    let headers: Vec<(String, String)> = lines
         .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.trim().parse().ok())
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        .collect();
+    let len: usize = headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .and_then(|(_, v)| v.parse().ok())
         .unwrap_or(0);
     let mut body = vec![0u8; len.min(4 * 1024 * 1024)];
     s.read_exact(&mut body).await?;
@@ -131,6 +163,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         r.log.push(Request {
             method: method.clone(),
             target: target.clone(),
+            headers,
             body,
         });
         r.map
@@ -138,8 +171,12 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             .cloned()
             .unwrap_or_else(|| Reply::status(404))
     };
+    let mut extra = String::new();
+    for (k, v) in &reply.headers {
+        extra.push_str(&format!("{k}: {v}\r\n"));
+    }
     let mut out = format!(
-        "HTTP/1.1 {} X\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} X\r\nContent-Type: {}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
         reply.status,
         reply.content_type,
         reply.body.len()
