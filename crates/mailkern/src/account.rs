@@ -166,8 +166,21 @@ const COLUMNS: &str = "id, name, email, username, imap_host, imap_port, imap_sec
                        smtp_host, smtp_port, smtp_security";
 
 pub fn create(conn: &Connection, new: NewAccount) -> Result<Account> {
+    create_with_id(conn, &new_id(), new)
+}
+
+/// Wie [`create`], mit vorgegebener Kennung (Wiederherstellen aus einer
+/// Sicherung: dieselbe Kennung findet die Passwörter im Schlüsselbund
+/// wieder). Nur Kennungen im Format von [`new_id`].
+pub(crate) fn create_with_id(conn: &Connection, id: &str, new: NewAccount) -> Result<Account> {
+    if id.len() != 32
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(Error::InvalidInput("Kontokennung ist ungültig"));
+    }
     let n = new.validate()?;
-    let id = new_id();
     conn.execute(
         "INSERT INTO accounts (id, name, email, username, imap_host, imap_port, imap_security,
                                smtp_host, smtp_port, smtp_security)
@@ -185,7 +198,7 @@ pub fn create(conn: &Connection, new: NewAccount) -> Result<Account> {
             n.smtp.security.as_str()
         ],
     )?;
-    get(conn, &id)
+    get(conn, id)
 }
 
 pub fn get(conn: &Connection, id: &str) -> Result<Account> {

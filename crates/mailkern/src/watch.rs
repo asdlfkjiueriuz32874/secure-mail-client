@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use async_imap::extensions::idle::IdleResponse;
 use async_imap::imap_proto::{MailboxDatum, Response};
+use async_imap::types::UnsolicitedResponse;
 use tokio::sync::watch;
 
 use crate::account::Server;
@@ -83,6 +84,23 @@ pub async fn watch_inbox(
             Some(Err(_)) => return Err(Error::Connect),
         }
         session = handle.done().await.map_err(|_| Error::Connect)?;
+        // Zwischen DONE und dem nächsten IDLE eingetroffene Nachrichten:
+        // NOOP lässt den Server sie melden; gemeldete EXISTS/EXPUNGE landen
+        // im Kanal für unaufgeforderte Antworten und werden hier ausgewertet
+        // (sonst ginge eine Meldung in diesem Zeitfenster verloren).
+        session.noop().await.map_err(|_| Error::Connect)?;
+        while let Ok(r) = session.unsolicited_responses.try_recv() {
+            match r {
+                UnsolicitedResponse::Exists(n) => {
+                    if n > known {
+                        on_new();
+                    }
+                    known = n;
+                }
+                UnsolicitedResponse::Expunge(_) => known = known.saturating_sub(1),
+                _ => {}
+            }
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import CryptoSettings from "./CryptoSettings.svelte";
+  import BackupSettings from "./BackupSettings.svelte";
   import StartSettings from "./StartSettings.svelte";
   // Einstellungen als Dialog mit Reitern: Konten, Schlüssel, Sicherheit, Darstellung.
   import { onMount } from "svelte";
@@ -115,6 +116,7 @@
         <div class="cards">
           <section class="card" aria-labelledby="krypto-titel"><CryptoSettings /></section>
           <section class="card" aria-labelledby="start-titel"><StartSettings /></section>
+          <section class="card" aria-labelledby="sicherung-titel"><BackupSettings /></section>
           <section class="card">
             <h2>Automatische Sperre</h2>
             <p class="hint">Der Tresor wird außerdem gesperrt, sobald das System gesperrt wird oder in den Ruhezustand geht.</p>
@@ -128,7 +130,7 @@
 
           <section class="card">
             <h2>Master-Passwort ändern</h2>
-            <p class="hint">Schützt den Tresor mit allen Nachrichten, Entwürfen und privaten Schlüsseln. Es lässt sich nicht wiederherstellen.</p>
+            <p class="hint">Schützt den Tresor mit allen Nachrichten, Entwürfen und privaten Schlüsseln. Es lässt sich nicht wiederherstellen; mit einer Sicherung bleiben Schlüssel und Entwürfe trotzdem erhalten.</p>
             <form onsubmit={(e) => { e.preventDefault(); run(() => api.changePassword(oldPassword, newPassword, newConfirm), "Passwort geändert."); }}>
               <label>Aktuelles Passwort
                 <input type="password" autocomplete="current-password" bind:value={oldPassword} required />

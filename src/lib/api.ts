@@ -21,6 +21,39 @@ export const setAutoLockMinutes = (minutes: number) =>
 export const changePassword = (old: string, newPassword: string, confirm: string) =>
   invoke<void>("change_password", { old, new: newPassword, confirm });
 
+// ---------------------------------------------------------------- Sicherung
+
+export interface BackupStatus {
+  hasSecret: boolean;
+  lastBackup: number | null;
+}
+
+export interface BackupContents {
+  accounts: number;
+  keys: number;
+  drafts: number;
+  attachments: number;
+  outbox: number;
+  davItems: number;
+  skipped: number;
+}
+
+export interface BackupResult {
+  /** false: Dialog abgebrochen. */
+  done: boolean;
+  contents: BackupContents | null;
+}
+
+/** Bestätigungswort für „Master-Passwort vergessen“. */
+export const RESET_WORD = "ZURÜCKSETZEN";
+
+export const backupStatus = () => invoke<BackupStatus>("backup_status");
+/** Neues Wiederherstellungsgeheimnis; wird nur dieses eine Mal geliefert. */
+export const backupNewSecret = () => invoke<string>("backup_new_secret");
+export const backupCreate = () => invoke<BackupResult>("backup_create");
+export const backupRestore = (secret: string) => invoke<BackupResult>("backup_restore", { secret });
+export const vaultReset = (confirm: string) => invoke<void>("vault_reset", { confirm });
+
 export const onLocked = (cb: (reason: LockReason) => void): Promise<UnlistenFn> =>
   listen<{ reason: LockReason }>("tresor-gesperrt", (e) => cb(e.payload.reason));
 

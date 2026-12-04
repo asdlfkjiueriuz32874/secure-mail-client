@@ -175,6 +175,26 @@ async fn idle_meldet_neue_nachricht_sofort() {
         .unwrap();
 }
 
+/// Regression (CI, Etappe 16/17): Eine Nachricht, die zwischen DONE und dem
+/// nächsten IDLE eintrifft und vom Server mit der Antwort auf DONE gemeldet
+/// wird, darf nicht verloren gehen.
+#[tokio::test]
+async fn idle_meldung_zwischen_done_und_idle_geht_nicht_verloren() {
+    let e = env().await;
+    let (count, stop, h) = start(&e, Duration::from_secs(3600));
+    until(|| e.store.lock().unwrap().idles >= 1).await;
+    e.store.lock().unwrap().arrive_on_done.push(mail(3));
+    e.store.lock().unwrap().add("INBOX", &mail(2), &[]);
+    until(|| count.load(Ordering::SeqCst) == 2).await;
+    assert!(e.store.lock().unwrap().arrive_on_done.is_empty());
+    stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), h)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn ohne_idle_regelmaessige_abfrage() {
     let e = env().await;

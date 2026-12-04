@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod autolock;
+pub mod backup;
 mod error;
 mod fsutil;
 pub mod header;
@@ -16,5 +17,6 @@ mod vault;
 
 pub use autolock::AutoLock;
 pub use error::{Error, Result};
+pub use fsutil::exclude_from_search;
 pub use kdf::KdfParams;
 pub use vault::{DB_FILE, MIN_PASSWORD_CHARS, OpGuard, Vault};

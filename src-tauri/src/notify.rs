@@ -483,6 +483,23 @@ fn on_lock(app: &AppHandle) {
     restart_watchers(app, true);
 }
 
+/// Nach dem Zurücksetzen des Tresors: Hinweisdatei löschen, Ziele und
+/// Erinnerungen verwerfen, Überwachung beenden.
+pub fn forget(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    {
+        let mut n = state.notify.lock();
+        n.targets.clear();
+        n.reminders.clear();
+    }
+    if let Some(dir) = config_dir(app) {
+        for f in [HINTS_FILE.to_owned(), format!("{HINTS_FILE}.tmp")] {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+    }
+    restart_watchers(app, true);
+}
+
 /// Überwachung (neu) starten, wenn sich Ziele oder Modus geändert haben.
 fn restart_watchers(app: &AppHandle, locked: bool) {
     let state = app.state::<Arc<AppState>>();

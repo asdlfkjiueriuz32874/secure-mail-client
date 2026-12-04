@@ -82,6 +82,7 @@ impl Vault {
 
         // Datenbank zuerst anlegen; die Kopfdatei markiert den Tresor erst
         // als vorhanden, wenn alles geklappt hat.
+        let _ = fsutil::exclude_from_search(dir);
         let conn = open_db(&dir.join(DB_FILE), &dek, true)?;
         drop(dek);
         header.store(dir)?;
@@ -98,6 +99,8 @@ impl Vault {
     /// Öffnet einen vorhandenen Tresor im gesperrten Zustand.
     pub fn open(dir: &Path) -> Result<Vault> {
         let header = Header::load(dir)?;
+        // Ältere Tresore nachträglich von der Systemsuche ausnehmen.
+        let _ = fsutil::exclude_from_search(dir);
         Ok(Vault {
             dir: dir.to_owned(),
             kdf: header.kdf,
@@ -105,6 +108,30 @@ impl Vault {
             locking: AtomicBool::new(false),
             session: AtomicU64::new(0),
         })
+    }
+
+    /// „Master-Passwort vergessen“: löscht den Tresor endgültig. Zuerst die
+    /// Kopfdatei mit dem verpackten Datenschlüssel – ohne sie ist die
+    /// Datenbank nicht mehr lesbar –, dann Datenbank und SQLite-Begleitdateien.
+    /// Es werden nur diese bekannten Dateien entfernt, nie ganze Ordner.
+    /// Der Aufrufer sperrt vorher und verwirft alle Verweise auf den Tresor.
+    pub fn reset(dir: &Path) -> Result<()> {
+        let header = dir.join(crate::header::HEADER_FILE);
+        let mut files = vec![
+            header.clone(),
+            dir.join(format!("{}.neu", crate::header::HEADER_FILE)),
+        ];
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            files.push(dir.join(format!("{DB_FILE}{suffix}")));
+        }
+        for f in files {
+            match std::fs::remove_file(&f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
     }
 
     pub fn dir(&self) -> &Path {

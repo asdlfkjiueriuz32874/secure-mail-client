@@ -2,6 +2,7 @@
 
 mod accounts;
 mod attachments;
+mod backup;
 mod crypto;
 mod dav;
 mod drafts;
@@ -71,6 +72,15 @@ impl AppState {
         self.creds_cache.lock();
         self.pending_keys.clear();
         self.found_keys.clear();
+    }
+
+    /// Verwirft den (gesperrten) Tresor und löscht seine Dateien.
+    pub(crate) fn reset_vault(&self) -> tresor::Result<()> {
+        let mut slot = self.vault.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = slot.take() {
+            v.lock();
+        }
+        Vault::reset(&self.dir)
     }
 }
 
@@ -363,6 +373,21 @@ pub(crate) fn is_due(
     elapsed >= i64::from(minutes) * 60 || (pending && elapsed >= 60)
 }
 
+/// Tresorordner. Unter macOS mit Endung `.noindex`, die Spotlight nie
+/// indiziert; ein älterer Ordner `tresor` wird einmalig umbenannt.
+fn vault_dir(data: &std::path::Path) -> PathBuf {
+    let plain = data.join("tresor");
+    if cfg!(target_os = "macos") {
+        let hidden = data.join("tresor.noindex");
+        if !hidden.exists() && plain.is_dir() && std::fs::rename(&plain, &hidden).is_err() {
+            return plain;
+        }
+        hidden
+    } else {
+        plain
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -373,7 +398,7 @@ pub fn run() {
             Some(vec![tray::HIDDEN_ARG]),
         ))
         .setup(|app| {
-            let dir = app.path().app_data_dir()?.join("tresor");
+            let dir = vault_dir(&app.path().app_data_dir()?);
             let vault = if Vault::exists(&dir) {
                 Some(Arc::new(Vault::open(&dir)?))
             } else {
@@ -444,6 +469,11 @@ pub fn run() {
             report_activity,
             set_auto_lock_minutes,
             change_password,
+            backup::backup_status,
+            backup::backup_new_secret,
+            backup::backup_create,
+            backup::backup_restore,
+            backup::vault_reset,
             accounts::list_accounts,
             accounts::add_account,
             accounts::delete_account,

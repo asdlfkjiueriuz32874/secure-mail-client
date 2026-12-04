@@ -416,13 +416,24 @@ fn keine_klartextdateien_auf_der_platte() {
     v.lock();
     keine_klartext_spuren(tmp.path());
 
-    // Nur die erwarteten Dateien.
+    // Nur die erwarteten Dateien: Datenbank, Kopfdatei und die leeren
+    // Markierungen für den Ausschluss aus der Systemsuche (Etappe 16).
     let mut namen: Vec<String> = fs::read_dir(v.dir())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     namen.sort();
-    assert_eq!(namen, vec![DB_FILE.to_owned(), HEADER_FILE.to_owned()]);
+    let markierungen = [".metadata_never_index", ".nomedia", ".trackerignore"];
+    let mut erwartet: Vec<String> = markierungen.iter().map(|m| m.to_string()).collect();
+    erwartet.extend([DB_FILE.to_owned(), HEADER_FILE.to_owned()]);
+    assert_eq!(namen, erwartet);
+    for m in markierungen {
+        assert_eq!(
+            fs::metadata(v.dir().join(m)).unwrap().len(),
+            0,
+            "{m} ist leer"
+        );
+    }
 
     // Daten sind nach dem Entsperren wieder da.
     v.unlock(&PASSWORT).unwrap();
@@ -447,4 +458,51 @@ fn dateirechte_nur_fuer_eigenen_benutzer() {
     assert_eq!(modus(v.dir()), 0o700);
     assert_eq!(modus(&v.dir().join(DB_FILE)), 0o600);
     assert_eq!(modus(&v.dir().join(HEADER_FILE)), 0o600);
+}
+
+// ------------------------------------------------ Passwort vergessen
+
+#[test]
+fn zuruecksetzen_loescht_nur_tresordateien() {
+    let (tmp, v) = neuer_tresor();
+    tabelle_anlegen(&v);
+    let dir = v.dir().to_owned();
+    // Fremde Datei im selben Ordner bleibt unberührt.
+    fs::write(dir.join("fremd.txt"), b"x").unwrap();
+    v.lock();
+    drop(v);
+    Vault::reset(&dir).unwrap();
+    assert!(!Vault::exists(&dir));
+    assert!(!dir.join(HEADER_FILE).exists());
+    assert!(!dir.join(DB_FILE).exists());
+    assert!(dir.join("fremd.txt").exists());
+    assert!(matches!(
+        Vault::open(&dir),
+        Err(Error::NotFound | Error::Io(_))
+    ));
+    // Wiederholbar und danach neu einrichtbar; alte Daten sind weg.
+    Vault::reset(&dir).unwrap();
+    let neu = Vault::create(&dir, &zufall(16), KdfParams::RECOMMENDED).unwrap();
+    assert!(
+        neu.with_conn(|c, _| Ok(
+            c.query_row("SELECT count(*) FROM notiz", [], |r| r.get::<_, i64>(0))?
+        ))
+        .is_err(),
+        "alte Tabelle existiert nicht mehr"
+    );
+    drop(tmp);
+}
+
+#[test]
+fn tresor_von_systemsuche_ausgenommen() {
+    let (_tmp, v) = neuer_tresor();
+    for m in [".trackerignore", ".nomedia", ".metadata_never_index"] {
+        assert!(v.dir().join(m).exists(), "{m} fehlt");
+    }
+    // Ältere Tresore: beim Öffnen nachgeholt.
+    let dir = v.dir().to_owned();
+    fs::remove_file(dir.join(".nomedia")).unwrap();
+    drop(v);
+    let _ = Vault::open(&dir).unwrap();
+    assert!(dir.join(".nomedia").exists());
 }
