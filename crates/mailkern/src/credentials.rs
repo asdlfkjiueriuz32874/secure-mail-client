@@ -181,6 +181,94 @@ impl CredentialStore for SessionStore {
     }
 }
 
+/// Zwischenspeicher vor einem dauerhaften Speicher (Schlüsselbund): Jedes
+/// Passwort wird nach dem Entsperren höchstens einmal aus dem Schlüsselbund
+/// gelesen (macOS fragt sonst bei jedem Zugriff) und bis zur Sperre im
+/// Arbeitsspeicher gehalten. Gesperrt wird nichts zwischengespeichert;
+/// [`CachedStore::lock`] löscht alles (Zeroizing).
+///
+/// Zusätzlich hält er Passwörter, die der Nutzer nur für diese Sitzung
+/// eingibt (Schlüsselbund verweigert), ohne sie dauerhaft abzulegen.
+pub struct CachedStore {
+    inner: std::sync::Arc<dyn CredentialStore>,
+    cache: Mutex<HashMap<CredentialKey, Zeroizing<String>>>,
+    active: std::sync::atomic::AtomicBool,
+}
+
+impl CachedStore {
+    pub fn new(inner: std::sync::Arc<dyn CredentialStore>) -> CachedStore {
+        CachedStore {
+            inner,
+            cache: Mutex::default(),
+            active: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<CredentialKey, Zeroizing<String>>> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Nach dem Entsperren: Zwischenspeicher erlaubt.
+    pub fn unlock(&self) {
+        self.active.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Bei der Sperre: alles löschen, nichts mehr zwischenspeichern.
+    pub fn lock(&self) {
+        self.active
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.map().clear();
+    }
+
+    /// Passwort nur für diese Sitzung (bis zur Sperre), nicht im Schlüsselbund.
+    pub fn remember_for_session(&self, key: &CredentialKey, secret: &str) -> Result<()> {
+        if !self.active.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Error::Cancelled);
+        }
+        self.map()
+            .insert(key.clone(), Zeroizing::new(secret.to_owned()));
+        Ok(())
+    }
+
+    /// Liegt ein Passwort im Zwischenspeicher? (Ohne Schlüsselbund-Zugriff.)
+    pub fn cached(&self, key: &CredentialKey) -> bool {
+        self.map().contains_key(key)
+    }
+}
+
+impl CredentialStore for CachedStore {
+    fn store(&self, key: &CredentialKey, secret: &str) -> Result<()> {
+        self.inner.store(key, secret)?;
+        if self.active.load(std::sync::atomic::Ordering::SeqCst) {
+            self.map()
+                .insert(key.clone(), Zeroizing::new(secret.to_owned()));
+        }
+        Ok(())
+    }
+
+    fn load(&self, key: &CredentialKey) -> Result<Option<Zeroizing<String>>> {
+        if let Some(p) = self.map().get(key) {
+            return Ok(Some(p.clone()));
+        }
+        let p = self.inner.load(key)?;
+        if let Some(p) = &p
+            && self.active.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            self.map().insert(key.clone(), p.clone());
+        }
+        Ok(p)
+    }
+
+    fn remove(&self, key: &CredentialKey) -> Result<()> {
+        self.map().remove(key);
+        self.inner.remove(key)
+    }
+
+    fn persistent(&self) -> bool {
+        self.inner.persistent()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +329,94 @@ mod tests {
         store.clear();
         assert!(store.load(&k).unwrap().is_none());
         assert!(!store.persistent());
+    }
+
+    /// Schlüsselbund-Attrappe: zählt Lesezugriffe, kann Zugriff verweigern.
+    #[derive(Default)]
+    struct Zaehler {
+        inner: SessionStore,
+        loads: std::sync::atomic::AtomicUsize,
+        verweigert: std::sync::atomic::AtomicBool,
+    }
+
+    impl CredentialStore for Zaehler {
+        fn store(&self, k: &CredentialKey, s: &str) -> Result<()> {
+            self.inner.store(k, s)
+        }
+        fn load(&self, k: &CredentialKey) -> Result<Option<Zeroizing<String>>> {
+            self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.verweigert.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::Keyring);
+            }
+            self.inner.load(k)
+        }
+        fn remove(&self, k: &CredentialKey) -> Result<()> {
+            self.inner.remove(k)
+        }
+        fn persistent(&self) -> bool {
+            true
+        }
+    }
+
+    fn zugriffe(z: &Zaehler) -> usize {
+        z.loads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn zwischenspeicher_liest_schluesselbund_einmal_je_entsperren() {
+        let z = std::sync::Arc::new(Zaehler::default());
+        let c = CachedStore::new(z.clone());
+        let k = CredentialKey::new(&konto("imap.example.org"), Service::Smtp);
+        let geheim = crate::account::new_id();
+        z.inner.store(&k, &geheim).unwrap();
+        // Gesperrt: kein Zwischenspeichern.
+        c.load(&k).unwrap();
+        c.load(&k).unwrap();
+        assert_eq!(zugriffe(&z), 2);
+        c.unlock();
+        for _ in 0..5 {
+            assert_eq!(c.load(&k).unwrap().unwrap().as_str(), geheim);
+        }
+        assert_eq!(zugriffe(&z), 3);
+        assert!(c.cached(&k));
+        // Sperre löscht den Zwischenspeicher.
+        c.lock();
+        assert!(!c.cached(&k));
+        c.load(&k).unwrap();
+        assert_eq!(zugriffe(&z), 4);
+        assert!(!c.cached(&k));
+    }
+
+    #[test]
+    fn verweigerter_schluesselbund_und_sitzungspasswort() {
+        let z = std::sync::Arc::new(Zaehler::default());
+        z.verweigert
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let c = CachedStore::new(z.clone());
+        let k = CredentialKey::new(&konto("imap.example.org"), Service::Imap);
+        let geheim = crate::account::new_id();
+        // Gesperrt keine Sitzungspasswörter.
+        assert!(c.remember_for_session(&k, &geheim).is_err());
+        c.unlock();
+        assert!(matches!(c.load(&k), Err(Error::Keyring)));
+        // Eingabe von Hand gilt bis zur Sperre, ohne Schlüsselbund.
+        c.remember_for_session(&k, &geheim).unwrap();
+        assert_eq!(c.load(&k).unwrap().unwrap().as_str(), geheim);
+        assert!(z.inner.load(&k).unwrap().is_none());
+        c.lock();
+        assert!(matches!(c.load(&k), Err(Error::Keyring)));
+    }
+
+    #[test]
+    fn entfernen_loescht_auch_zwischenspeicher() {
+        let z = std::sync::Arc::new(Zaehler::default());
+        let c = CachedStore::new(z.clone());
+        c.unlock();
+        let k = CredentialKey::new(&konto("imap.example.org"), Service::Imap);
+        c.store(&k, &crate::account::new_id()).unwrap();
+        assert!(c.cached(&k));
+        c.remove(&k).unwrap();
+        assert!(!c.cached(&k));
+        assert!(c.load(&k).unwrap().is_none());
     }
 }

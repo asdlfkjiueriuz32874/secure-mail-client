@@ -9,6 +9,8 @@
   // - Breite und Klapp-Zustand speichert der Kern in der App-Konfiguration,
   //   die zuletzt gewählte Nachricht im Tresor.
   import { onMount } from "svelte";
+  import { DwellTimer, READ_AFTER_MS } from "./dwell";
+  import PasswordPrompt from "./PasswordPrompt.svelte";
   import * as api from "./api";
   import { folderLabel } from "./format";
   import type { ListRow, SearchScope } from "./MessageList.svelte";
@@ -56,6 +58,55 @@
   let messages = $state<api.MessageRow[]>([]);
   let openId = $state<number | null>(null);
   let reading = $state<api.ReadResult | null>(null);
+  // Letzter Abgleich je Konto (Anzeige in der Seitenleiste).
+  let lastSync = $state<Record<string, number | null>>({});
+  // Passworteingabe von Hand (Schlüsselbund verweigert).
+  let askPassword = $state<string | null>(null);
+
+  async function loadSyncInfo() {
+    try {
+      const info = await api.mailSyncInfo();
+      lastSync = Object.fromEntries(info.map((i) => [i.accountId, i.lastSync]));
+    } catch {
+      // Anzeige ist nicht wesentlich
+    }
+  }
+
+  // Gelesen nach 3 s Verweildauer: nur die tatsächlich angezeigte Nachricht,
+  // Wechsel bricht ab, ohne Fensterfokus pausiert der Zeitgeber.
+  const dwell = new DwellTimer(READ_AFTER_MS, () => void markOpenRead());
+  let dwellFor: number | null = null;
+
+  async function markOpenRead() {
+    const at = openAt ?? selected;
+    const id = dwellFor;
+    if (!at || id === null || id !== openId) return;
+    try {
+      const r = await api.markRead(at.accountId, id);
+      if (!r.changed) return;
+      messages = messages.map((m) => (m.id === id ? { ...m, seen: true } : m));
+      hits = hits.map((m) => (m.id === id ? { ...m, seen: true } : m));
+      await loadFolders(at.accountId);
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
+
+  $effect(() => {
+    const id = openId;
+    const shown = reading !== null && pane.kind === "read" && !prefs.readerCollapsed;
+    const row = rows.find((m) => m.id === id);
+    const unread = row ? !row.seen : true;
+    if (id !== null && shown && unread) {
+      if (dwellFor !== id) {
+        dwellFor = id;
+        dwell.start(typeof document === "undefined" || document.hasFocus());
+      }
+    } else {
+      dwellFor = null;
+      dwell.cancel();
+    }
+  });
   let syncing = $state<Set<string>>(new Set());
   let error = $state("");
   // Fundort der geöffneten Nachricht (bei Suchtreffern ggf. ein anderer Ordner).
@@ -212,8 +263,15 @@
   }
 
   function selectPlace(p: Place) {
-    if (p.kind === "folder") void guard(() => selectFolder(p.accountId, p.folderId));
-    else showPane({ kind: p.kind, accountId: p.accountId });
+    if (p.kind === "folder") {
+      void guard(() => selectFolder(p.accountId, p.folderId));
+      // Gesendet und Papierkorb beim Öffnen auffrischen.
+      const f = folders[p.accountId]?.find((x) => x.id === p.folderId);
+      if (f && (f.specialUse === "sent" || f.specialUse === "trash")) void api.syncSoon(p.accountId).catch(() => {});
+    } else {
+      showPane({ kind: p.kind, accountId: p.accountId });
+      if (p.kind === "outbox") void api.syncSoon(p.accountId).catch(() => {});
+    }
   }
 
   // Löschen: in den Papierkorb ohne Rückfrage (wiederherstellbar); im
@@ -325,7 +383,9 @@
       if (e.state === "error" && e.message) {
         const name = accounts.find((a) => a.id === e.accountId)?.name ?? "Konto";
         error = `${name}: ${e.message}`;
+        if (api.needsPassword(e.message) && askPassword === null) askPassword = e.accountId;
       }
+      if (e.state === "done") void loadSyncInfo();
       if (e.state === "done") {
         void guard(async () => {
           await loadFolders(e.accountId);
@@ -335,11 +395,15 @@
         });
       }
     });
-    return () => void unlisten.then((f) => f());
+    void loadSyncInfo();
+    return () => {
+      dwell.cancel();
+      void unlisten.then((f) => f());
+    };
   });
 </script>
 
-<svelte:window onkeydown={shortcut} />
+<svelte:window onkeydown={shortcut} onblur={() => dwell.pause()} onfocus={() => dwell.resume()} />
 
 <div class="mailbox" class:collapsed={prefs.readerCollapsed} style:--col-list={`${prefs.listWidth}px`}>
   <Sidebar
@@ -354,6 +418,7 @@
     {onlock}
     mode="mail"
     {onmode}
+    {lastSync}
   />
 
   <MessageList
@@ -459,7 +524,7 @@
           {/key}
         {:else if pane.kind === "outbox"}
           {#key pane.accountId}
-            <Outbox accountId={pane.accountId} />
+            <Outbox accountId={pane.accountId} onpassword={() => (askPassword = (pane as { accountId: string }).accountId)} />
           {/key}
         {:else if reading}
           <MessageView
@@ -477,6 +542,20 @@
     </section>
   {/if}
 </div>
+
+{#if askPassword}
+  {@const acc = accounts.find((a) => a.id === askPassword)}
+  {#if acc}
+    <PasswordPrompt
+      account={acc}
+      onclose={(saved) => {
+        const id = askPassword;
+        askPassword = null;
+        if (saved && id) void sync(id);
+      }}
+    />
+  {/if}
+{/if}
 
 <style>
   .mailbox {

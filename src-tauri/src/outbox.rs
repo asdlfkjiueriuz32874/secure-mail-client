@@ -181,6 +181,8 @@ pub async fn send_message(
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         let _ = process(&app2, &st, &acc.id).await;
+        // „Gesendet“ und Postausgang aktuell halten.
+        crate::mail::sync_soon(&app2, &acc.id);
     });
     let _ = app.emit(EVENT_OUTBOX, OutboxEvent { account_id });
     ids.first()

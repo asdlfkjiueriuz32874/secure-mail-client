@@ -26,6 +26,12 @@
   // Strg/⌘ + 1/2/3 wechselt den Bereich.
   function modeKey(e: KeyboardEvent) {
     if (view !== "unlocked" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+    // Strg/⌘ + Komma: Einstellungen.
+    if (e.key === ",") {
+      e.preventDefault();
+      settingsOpen = true;
+      return;
+    }
     const m = ({ "1": "mail", "2": "calendar", "3": "contacts" } as const)[e.key as "1" | "2" | "3"];
     if (m) {
       e.preventDefault();

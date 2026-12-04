@@ -253,3 +253,80 @@ async fn neue_nachrichten_nach_abgleich() {
         Some("INBOX")
     );
 }
+
+fn id_of(e: &Env, acc: &str, subject: &str) -> i64 {
+    e.db()
+        .run(|c| {
+            Ok(c.query_row(
+                "SELECT id FROM messages WHERE account_id = ?1 AND subject = ?2",
+                rusqlite::params![acc, subject],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+}
+
+fn local_flags(e: &Env, id: i64) -> (String, i64) {
+    e.db()
+        .run(|c| {
+            Ok(c.query_row(
+                "SELECT flags, seen_pending FROM messages WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn gelesen_lokal_sofort_und_beim_abgleich_an_den_server() {
+    let e = env().await;
+    let acc = e.account();
+    e.store.lock().unwrap().add("INBOX", &mail(2), &[]);
+    e.sync(&acc).await;
+    let id = id_of(&e, &acc, "Betreff 2");
+    assert!(e.db().run(|c| store::mark_seen(c, &acc, id)).unwrap());
+    // Zweites Mal: nichts zu tun. Fremdes Konto: abgewiesen.
+    assert!(!e.db().run(|c| store::mark_seen(c, &acc, id)).unwrap());
+    assert!(e.db().run(|c| store::mark_seen(c, "fremd", id)).is_err());
+    let (flags, pending) = local_flags(&e, id);
+    assert!(flags.contains("\\Seen"));
+    assert_eq!(pending, 1);
+    // Abgleich: zuerst an den Server, Server-Markierungen überschreiben nicht.
+    let mut s = imap::connect(&e.target().imap, USER, &e.password, &e.trust())
+        .await
+        .unwrap();
+    let r = sync::sync_account(&mut s, &acc, &e.db()).await.unwrap();
+    let _ = s.logout().await;
+    assert_eq!(r.flags_sent, 1);
+    let (flags, pending) = local_flags(&e, id);
+    assert!(flags.contains("\\Seen"));
+    assert_eq!(pending, 0);
+    let st = e.store.lock().unwrap();
+    let m = st.mailboxes[0]
+        .messages
+        .iter()
+        .find(|m| m.uid == 2)
+        .unwrap();
+    assert!(m.flags.iter().any(|f| f == "\\Seen"));
+}
+
+#[tokio::test]
+async fn gelesen_verfaellt_bei_neuer_uidvalidity() {
+    let e = env().await;
+    let acc = e.account();
+    e.store.lock().unwrap().add("INBOX", &mail(2), &[]);
+    e.sync(&acc).await;
+    let id = id_of(&e, &acc, "Betreff 2");
+    e.db().run(|c| store::mark_seen(c, &acc, id)).unwrap();
+    e.store.lock().unwrap().renumber("INBOX");
+    e.sync(&acc).await;
+    // Keine Markierung auf eine womöglich andere Nachricht übertragen.
+    let st = e.store.lock().unwrap();
+    assert!(
+        st.mailboxes[0]
+            .messages
+            .iter()
+            .all(|m| m.uid == 1 || !m.flags.iter().any(|f| f == "\\Seen"))
+    );
+}

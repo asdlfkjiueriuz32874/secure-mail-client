@@ -322,3 +322,58 @@ pub async fn test_account(state: State<'_, Arc<AppState>>, id: String) -> CmdRes
     })
     .await
 }
+
+fn db(state: &AppState) -> CmdResult<mailkern::store::VaultDb> {
+    state
+        .vault()
+        .and_then(mailkern::store::VaultDb::new)
+        .ok_or_else(|| tresor_err(tresor::Error::Locked))
+}
+
+/// Passwort von Hand eingeben, wenn der Schlüsselbund den Zugriff verweigert
+/// oder kein Passwort hat. `remember`: im Schlüsselbund speichern, sonst nur
+/// bis zur Sperre im Arbeitsspeicher. Gilt für IMAP und SMTP des Kontos.
+#[tauri::command]
+pub fn account_password(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    password: String,
+    remember: bool,
+) -> CmdResult<()> {
+    let password = Zeroizing::new(password);
+    if password.is_empty() || password.len() > 1024 {
+        return Err("Passwort fehlt oder ist zu lang.".into());
+    }
+    let acc =
+        mailkern::store::Db::run(&db(&state)?, |c| account::get(c, &account_id)).map_err(kern)?;
+    for svc in [Service::Imap, Service::Smtp] {
+        let key = CredentialKey::new(&acc, svc);
+        if remember {
+            state.creds.store(&key, &password).map_err(kern)?;
+        } else {
+            state
+                .creds_cache
+                .remember_for_session(&key, &password)
+                .map_err(kern)?;
+        }
+    }
+    Ok(())
+}
+
+/// Gespeichertes Passwort entfernen (Schlüsselbund und Zwischenspeicher).
+/// Danach fragt die App beim nächsten Bedarf erneut.
+#[tauri::command]
+pub fn forget_account_password(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+) -> CmdResult<()> {
+    let acc =
+        mailkern::store::Db::run(&db(&state)?, |c| account::get(c, &account_id)).map_err(kern)?;
+    for svc in [Service::Imap, Service::Smtp] {
+        state
+            .creds
+            .remove(&CredentialKey::new(&acc, svc))
+            .map_err(kern)?;
+    }
+    Ok(())
+}

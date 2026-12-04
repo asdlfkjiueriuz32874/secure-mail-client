@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-mail-sync-interval"
+description = "Enables the set_mail_sync_interval command without any pre-configured scope."
+commands.allow = ["set_mail_sync_interval"]
+
+[[permission]]
+identifier = "deny-set-mail-sync-interval"
+description = "Denies the set_mail_sync_interval command without any pre-configured scope."
+commands.deny = ["set_mail_sync_interval"]

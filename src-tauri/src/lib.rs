@@ -15,7 +15,7 @@ use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use mailkern::credentials::{CredentialStore, SessionStore, SystemKeyring};
+use mailkern::credentials::{CachedStore, CredentialStore, SessionStore, SystemKeyring};
 use mailkern::tls::Trust;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -37,6 +37,8 @@ pub(crate) struct AppState {
     autolock: AutoLock,
     /// Zugangsdaten: Schlüsselbund des Systems oder nur Arbeitsspeicher.
     pub(crate) creds: Arc<dyn CredentialStore>,
+    /// Zwischenspeicher vor dem Schlüsselbund (bis zur Sperre).
+    pub(crate) creds_cache: Arc<CachedStore>,
     session_creds: Arc<SessionStore>,
     /// Zählt Sperren; laufende Netzwerkaufträge brechen beim Wechsel ab.
     pub(crate) lock_gen: watch::Sender<u64>,
@@ -63,6 +65,7 @@ impl AppState {
             v.lock();
         }
         self.session_creds.clear();
+        self.creds_cache.lock();
         self.pending_keys.clear();
         self.found_keys.clear();
     }
@@ -150,6 +153,7 @@ async fn setup(
         st.autolock.set_minutes(minutes);
         st.autolock.touch(Instant::now());
         *st.vault.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(vault));
+        st.creds_cache.unlock();
         Ok(())
     })
     .await
@@ -166,6 +170,7 @@ async fn unlock(
     let st = Arc::clone(&state);
     blocking(move || {
         vault.unlock(&password).map_err(msg)?;
+        st.creds_cache.unlock();
         let minutes = vault.auto_lock_minutes().map_err(msg)?;
         st.autolock.set_minutes(minutes);
         st.autolock.touch(Instant::now());
@@ -321,19 +326,37 @@ fn spawn_dav_timer(app: AppHandle, state: Arc<AppState>) {
     });
 }
 
-/// Automatischer Mail-Abgleich alle zehn Minuten, nur im entsperrten Zustand.
+/// Automatischer Mail-Abgleich je Konto nach eigenem Takt (1–60 Minuten),
+/// nur im entsperrten Zustand. Zählt nicht als Aktivität für die Sperre.
 fn spawn_sync_timer(app: AppHandle, state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
-        let mut tick = tokio::time::interval(mail::SYNC_INTERVAL);
+        let mut tick = tokio::time::interval(DAV_TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        tick.tick().await; // erster Tick sofort; Abgleich nach Entsperren übernimmt
+        let mut attempts = std::collections::HashMap::new();
         loop {
             tick.tick().await;
             if state.vault().is_some_and(|v| v.is_unlocked()) {
-                mail::sync_all(&app, &state).await;
+                mail::sync_due(&app, &state, &mut attempts).await;
+            } else {
+                attempts.clear();
             }
         }
     });
+}
+
+/// Ist ein Abgleich fällig? Maßgeblich ist der letzte Abgleich oder
+/// Versuch; offene lokale Änderungen werden spätestens nach 60 s erneut
+/// gesendet. Gilt für Mail sowie Kalender und Kontakte.
+pub(crate) fn is_due(
+    now: i64,
+    last_sync: Option<i64>,
+    last_attempt: Option<i64>,
+    minutes: u32,
+    pending: bool,
+) -> bool {
+    let last = last_sync.unwrap_or(0).max(last_attempt.unwrap_or(0));
+    let elapsed = now - last;
+    elapsed >= i64::from(minutes) * 60 || (pending && elapsed >= 60)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -349,16 +372,19 @@ pub fn run() {
                 None
             };
             let session_creds = Arc::new(SessionStore::default());
-            let creds: Arc<dyn CredentialStore> = if SystemKeyring::available() {
+            let base: Arc<dyn CredentialStore> = if SystemKeyring::available() {
                 Arc::new(SystemKeyring)
             } else {
                 session_creds.clone()
             };
+            let creds_cache = Arc::new(CachedStore::new(base));
+            let creds: Arc<dyn CredentialStore> = creds_cache.clone();
             let state = Arc::new(AppState {
                 dir,
                 vault: RwLock::new(vault),
                 autolock: AutoLock::new(autolock::DEFAULT_MINUTES, Instant::now()),
                 creds,
+                creds_cache,
                 session_creds,
                 lock_gen: watch::channel(0).0,
                 trust: Trust::Platform,
@@ -437,6 +463,12 @@ pub fn run() {
             dav::dav_set_sync_interval,
             dav::dav_discard_pending,
             notify::notify_preferences_get,
+            mail::mark_read,
+            mail::mail_sync_info,
+            mail::set_mail_sync_interval,
+            mail::sync_soon_cmd,
+            accounts::account_password,
+            accounts::forget_account_password,
             notify::notify_preferences_set,
             drafts::list_drafts,
             drafts::open_draft,

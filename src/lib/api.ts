@@ -594,3 +594,34 @@ export const DEFAULT_ALARMS = [null, 15, 60] as const;
 export const notifyPreferencesGet = () => invoke<NotifyPrefs>("notify_preferences_get");
 export const notifyPreferencesSet = (prefs: NotifyPrefs) =>
   invoke<NotifyPrefs>("notify_preferences_set", { prefs });
+
+// ---------------------------------------------------------------------------
+// Alltag: gelesen, Abgleich-Takt, Passwörter
+
+export interface MailSyncInfo {
+  accountId: string;
+  /** Abgleich-Takt in Minuten (1, 5, 10, 30, 60). */
+  syncMinutes: number;
+  /** Letzter erfolgreicher Abgleich (Sekunden) oder null. */
+  lastSync: number | null;
+}
+
+/** Lokal sofort gelesen; an den Server über den Abgleich (vorgemerkt). */
+export const markRead = (accountId: string, messageId: number) =>
+  invoke<{ changed: boolean }>("mark_read", { accountId, messageId });
+export const mailSyncInfo = () => invoke<MailSyncInfo[]>("mail_sync_info");
+export const setMailSyncInterval = (accountId: string, minutes: number) =>
+  invoke<void>("set_mail_sync_interval", { accountId, minutes });
+/** Bald abgleichen (nach Ordnerwechsel); nicht öfter als alle 20 s. */
+export const syncSoon = (accountId: string) => invoke<void>("sync_soon_cmd", { accountId });
+/** Passwort von Hand: im Schlüsselbund speichern oder nur bis zur Sperre. */
+export const accountPassword = (accountId: string, password: string, remember: boolean) =>
+  invoke<void>("account_password", { accountId, password, remember });
+export const forgetAccountPassword = (accountId: string) =>
+  invoke<void>("forget_account_password", { accountId });
+
+/** Fehler, bei denen eine Passworteingabe von Hand hilft. */
+export function needsPassword(e: unknown): boolean {
+  const t = errorText(e);
+  return t.includes("Schlüsselbund") || t.includes("Kein Passwort für dieses Konto");
+}

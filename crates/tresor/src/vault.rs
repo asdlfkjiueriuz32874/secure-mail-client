@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -461,6 +461,14 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE dav_items ADD COLUMN server_gone INTEGER NOT NULL DEFAULT 0
          CHECK (server_gone IN (0, 1));
      CREATE INDEX dav_items_pending ON dav_items(collection_id) WHERE pending IS NOT NULL;",
+    // 11: Gelesen-Markierung vormerken (lokal gesetzt, noch nicht auf dem
+    // Server) sowie Abgleich-Takt und letzter Abgleich je Mailkonto.
+    "ALTER TABLE messages ADD COLUMN seen_pending INTEGER NOT NULL DEFAULT 0
+         CHECK (seen_pending IN (0, 1));
+     CREATE INDEX messages_seen_pending ON messages(folder_id) WHERE seen_pending = 1;
+     ALTER TABLE accounts ADD COLUMN sync_minutes INTEGER NOT NULL DEFAULT 1
+         CHECK (sync_minutes IN (1, 5, 10, 30, 60));
+     ALTER TABLE accounts ADD COLUMN last_sync INTEGER;",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

@@ -31,11 +31,48 @@
   let form = $state<api.AccountInput>(empty());
   let password = $state("");
 
+  // Abgleich-Takt je Konto.
+  let takt = $state<Record<string, number>>({});
+  let confirmForget = $state<string | null>(null);
+
   async function load() {
     try {
       accounts = await api.listAccounts();
     } catch (e) {
       error = api.errorText(e);
+    }
+    try {
+      const info = await api.mailSyncInfo();
+      takt = Object.fromEntries(info.map((i) => [i.accountId, i.syncMinutes]));
+    } catch {
+      // Anzeige ist nicht wesentlich
+    }
+  }
+
+  async function setTakt(a: api.Account, minutes: number) {
+    error = "";
+    try {
+      await api.setMailSyncInterval(a.id, minutes);
+      takt = { ...takt, [a.id]: minutes };
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
+
+  async function forget(a: api.Account) {
+    if (confirmForget !== a.id) {
+      confirmForget = a.id;
+      return;
+    }
+    error = "";
+    info = "";
+    try {
+      await api.forgetAccountPassword(a.id);
+      info = "Das gespeicherte Passwort wurde entfernt. Beim nächsten Abgleich fragt die App danach.";
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      confirmForget = null;
     }
   }
 
@@ -185,7 +222,21 @@
         <dt>Benutzername</dt><dd>{a.username}</dd>
         <dt>Posteingang (IMAP)</dt><dd>{a.imapHost}:{a.imapPort} · {a.imapSecurity === "tls" ? "SSL/TLS" : "STARTTLS"}</dd>
         <dt>Postausgang (SMTP)</dt><dd>{a.smtpHost}:{a.smtpPort} · {a.smtpSecurity === "tls" ? "SSL/TLS" : "STARTTLS"}</dd>
-        <dt>Passwort</dt><dd>im Schlüsselbund des Systems</dd>
+        <dt>Passwort</dt>
+        <dd class="pw">
+          im Schlüsselbund des Systems
+          <button type="button" class="link" onclick={() => forget(a)} data-testid="passwort-entfernen">
+            {confirmForget === a.id ? "Wirklich entfernen?" : "Gespeichertes Passwort entfernen"}
+          </button>
+        </dd>
+        <dt><label for={`takt-${a.id}`}>Automatisch abgleichen</label></dt>
+        <dd>
+          <select id={`takt-${a.id}`} value={takt[a.id] ?? 1} onchange={(e) => setTakt(a, Number(e.currentTarget.value))} data-testid="mail-takt">
+            {#each [1, 5, 10, 30, 60] as m (m)}
+              <option value={m}>{m === 1 ? "jede Minute" : `alle ${m} Minuten`}</option>
+            {/each}
+          </select>
+        </dd>
       </dl>
       <div class="actions">
         <button type="button" class="secondary" onclick={() => test(a)} disabled={busy}>Testen</button>
@@ -381,6 +432,12 @@
     gap: var(--sp-3);
     align-content: start;
     min-width: 0;
+  }
+  .pw {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    align-items: baseline;
   }
   .detail {
     display: grid;
