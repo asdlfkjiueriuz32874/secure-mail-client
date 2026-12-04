@@ -450,3 +450,91 @@ async fn nachrichten_nicht_im_klartext_auf_der_platte() {
     e.vault.lock();
     pruefen();
 }
+
+// ------------------------------------------------ CONDSTORE (Etappe 14)
+
+fn flags_of(e: &Env, account: &str, folder: i64) -> Vec<(String, bool)> {
+    e.db()
+        .run(|c| store::list_messages(c, account, folder, 0, 100))
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.subject, m.flagged))
+        .collect()
+}
+
+#[tokio::test]
+async fn condstore_holt_nur_geaenderte_markierungen() {
+    let e = env().await;
+    e.store.lock().unwrap().condstore = true;
+    let a = e.account("Test");
+    e.sync(&a.id).await.unwrap();
+    let inbox = e.folder_id(&a.id, "inbox");
+    let voll = e.store.lock().unwrap().full_flag_fetches;
+
+    // Nichts geändert: keine Markierungen geholt.
+    let r = e.sync(&a.id).await.unwrap();
+    assert_eq!(r.flag_changes, 0);
+    {
+        let st = e.store.lock().unwrap();
+        assert_eq!(st.full_flag_fetches, voll, "kein vollständiger Abruf");
+        assert_eq!(st.changedsince_fetches, 0);
+    }
+
+    // Ein anderes Programm markiert „Zweite“: nur diese Änderung kommt.
+    e.store
+        .lock()
+        .unwrap()
+        .set_flags("INBOX", 2, &["\\Flagged"]);
+    let r = e.sync(&a.id).await.unwrap();
+    assert_eq!(r.flag_changes, 1);
+    assert_eq!(e.store.lock().unwrap().changedsince_fetches, 1);
+    assert!(
+        flags_of(&e, &a.id, inbox)
+            .iter()
+            .any(|(s, f)| s == "Zweite" && *f)
+    );
+
+    // Neue Nachricht und Löschung funktionieren weiter (UID-Liste).
+    e.store.lock().unwrap().add("INBOX", &mail(5, "Neue"), &[]);
+    e.store
+        .lock()
+        .unwrap()
+        .mailbox("INBOX")
+        .messages
+        .retain(|m| m.uid != 1);
+    let r = e.sync(&a.id).await.unwrap();
+    assert_eq!(r.new_messages, 1);
+    assert_eq!(r.removed, 1);
+}
+
+#[tokio::test]
+async fn ohne_condstore_wie_bisher() {
+    let e = env().await;
+    let a = e.account("Test");
+    e.sync(&a.id).await.unwrap();
+    let vorher = e.store.lock().unwrap().full_flag_fetches;
+    e.sync(&a.id).await.unwrap();
+    let st = e.store.lock().unwrap();
+    assert!(
+        st.full_flag_fetches > vorher,
+        "ohne CONDSTORE immer vollständig"
+    );
+    assert_eq!(st.changedsince_fetches, 0);
+}
+
+#[tokio::test]
+async fn condstore_nach_neuer_uidvalidity_vollstaendig() {
+    let e = env().await;
+    e.store.lock().unwrap().condstore = true;
+    let a = e.account("Test");
+    e.sync(&a.id).await.unwrap();
+    let voll = e.store.lock().unwrap().full_flag_fetches;
+    e.store.lock().unwrap().renumber("INBOX");
+    let r = e.sync(&a.id).await.unwrap();
+    assert_eq!(r.reset_folders, 1);
+    // Neu geladen, alter CONDSTORE-Stand verworfen; danach wieder ohne Abruf.
+    let nach = e.store.lock().unwrap().full_flag_fetches;
+    assert!(nach >= voll);
+    e.sync(&a.id).await.unwrap();
+    assert_eq!(e.store.lock().unwrap().changedsince_fetches, 0);
+}

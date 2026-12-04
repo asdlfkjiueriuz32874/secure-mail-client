@@ -196,6 +196,8 @@ export interface DraftInput {
   /** Weitergeleitete lokale Nachricht; Anhänge holt der Kern. */
   forwardOf?: number | null;
   forwardAttachments?: boolean;
+  /** Im Tresor abgelegte Anhänge (aus `pickAttachments`). */
+  attachmentIds?: number[];
 }
 
 /** Entwurfsinhalt (Empfängerfelder als eingegebener Text). */
@@ -211,8 +213,16 @@ export interface DraftFields {
   html: string | null;
 }
 
+export interface AttachmentRef {
+  id: number;
+  name: string;
+  mime: string;
+  size: number;
+}
+
 export interface StoredDraft extends DraftFields {
   id: number;
+  attachments?: AttachmentRef[];
   replyTo: number | null;
   /** Antwort auf eine verschlüsselte Nachricht. */
   protected: boolean;
@@ -287,6 +297,20 @@ export interface ForwardInfo {
 export const forwardInfo = (accountId: string, messageId: number) =>
   invoke<ForwardInfo>("forward_info", { accountId, messageId });
 
+// Etappe 14: Anhänge, Adressvorschläge, Tray und Autostart
+/** Systemdialog im Kern; legt gewählte Dateien im Tresor ab. */
+export const pickAttachments = (accountId: string) => invoke<AttachmentRef[]>("pick_attachments", { accountId });
+export const removeAttachment = (accountId: string, id: number) =>
+  invoke<void>("remove_attachment", { accountId, id });
+export interface AddressSuggestion {
+  name: string;
+  email: string;
+}
+export const suggestAddresses = (query: string) => invoke<AddressSuggestion[]>("suggest_addresses", { query });
+export const autostartGet = () => invoke<boolean>("autostart_get");
+export const autostartSet = (on: boolean) => invoke<boolean>("autostart_set", { on });
+export const trayAvailable = () => invoke<boolean>("tray_available");
+
 export const sendMessage = (accountId: string, draft: DraftInput) =>
   invoke<number>("send_message", { accountId, draft });
 export const listOutbox = (accountId: string) => invoke<OutboxItem[]>("list_outbox", { accountId });
@@ -321,8 +345,15 @@ export const deleteMessages = (accountId: string, folderId: number, messageIds: 
   invoke<DeleteOutcome>("delete_messages", { accountId, folderId, messageIds, permanent });
 export const listDrafts = (accountId: string) => invoke<DraftSummary[]>("list_drafts", { accountId });
 export const openDraft = (accountId: string, id: number) => invoke<StoredDraft>("open_draft", { accountId, id });
-export const saveDraft = (accountId: string, id: number | null, replyTo: number | null, draft: DraftFields, forwardOf: number | null = null) =>
-  invoke<number>("save_draft", { accountId, id, replyTo, forwardOf, draft });
+export const saveDraft = (
+  accountId: string,
+  id: number | null,
+  replyTo: number | null,
+  draft: DraftFields,
+  forwardOf: number | null = null,
+  attachments: number[] | null = null,
+) =>
+  invoke<number>("save_draft", { accountId, id, replyTo, forwardOf, attachments, draft });
 export const deleteDraft = (accountId: string, id: number) => invoke<void>("delete_draft", { accountId, id });
 export const checkRecipients = (accountId: string, addresses: string[]) =>
   invoke<KeyCheck>("check_recipients", { accountId, addresses });

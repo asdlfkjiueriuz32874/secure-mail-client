@@ -10,6 +10,7 @@ mod keys;
 mod mail;
 mod notify;
 mod outbox;
+mod tray;
 mod ui;
 
 use std::path::PathBuf;
@@ -83,7 +84,7 @@ struct Status {
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum LockReason {
+pub(crate) enum LockReason {
     Manual,
     Inactivity,
     SystemLock,
@@ -92,8 +93,8 @@ enum LockReason {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct LockedEvent {
-    reason: LockReason,
+pub(crate) struct LockedEvent {
+    pub(crate) reason: LockReason,
 }
 
 pub(crate) type CmdResult<T> = Result<T, String>;
@@ -182,6 +183,7 @@ async fn unlock(
     // Unterbrochene Sendevorgänge sind unklar; dann Änderungen abgleichen
     // (Konzept Kap. 2).
     outbox::recover(&state);
+    drafts::purge_orphans(&state);
     let st = Arc::clone(&state);
     tauri::async_runtime::spawn(async move {
         notify::refresh(&app);
@@ -366,6 +368,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![tray::HIDDEN_ARG]),
+        ))
         .setup(|app| {
             let dir = app.path().app_data_dir()?.join("tresor");
             let vault = if Vault::exists(&dir) {
@@ -405,9 +411,24 @@ pub fn run() {
             spawn_dav_timer(app.handle().clone(), Arc::clone(&state));
             app.manage(state);
             notify::init(app.handle());
+            tray::init(app.handle());
+            // Autostart: ausgeblendet starten (nur mit Tray, sonst sichtbar).
+            if tray::active()
+                && std::env::args().any(|a| a == tray::HIDDEN_ARG)
+                && let Some(w) = app.get_webview_window("main")
+            {
+                let _ = w.hide();
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Mit Tray: Schließen blendet nur aus, die App läuft weiter.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && tray::active()
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 let app = window.app_handle();
                 if let Some(state) = app.try_state::<Arc<AppState>>() {
@@ -475,6 +496,12 @@ pub fn run() {
             crypto::crypto_preferences_get,
             crypto::crypto_preferences_set,
             outbox::forward_info,
+            drafts::pick_attachments,
+            drafts::remove_attachment,
+            dav::suggest_addresses,
+            tray::autostart_get,
+            tray::autostart_set,
+            tray::tray_available,
             notify::notify_preferences_get,
             mail::mark_read,
             mail::mail_sync_info,

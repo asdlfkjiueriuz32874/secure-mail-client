@@ -49,6 +49,8 @@ pub struct Msg {
     pub uid: u32,
     pub flags: Vec<String>,
     pub raw: Vec<u8>,
+    /// Änderungszähler (CONDSTORE, RFC 7162).
+    pub modseq: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +60,8 @@ pub struct Mailbox {
     pub uidvalidity: u32,
     pub uidnext: u32,
     pub messages: Vec<Msg>,
+    /// Höchster Änderungszähler (CONDSTORE).
+    pub highest_modseq: u64,
 }
 
 #[derive(Debug)]
@@ -80,6 +84,12 @@ pub struct Mailstore {
     pub no_idle: bool,
     /// Begonnene IDLE-Befehle.
     pub idles: usize,
+    /// Server mit CONDSTORE (RFC 7162) und ENABLE (RFC 5161).
+    pub condstore: bool,
+    /// FETCH-Befehle mit `CHANGEDSINCE`.
+    pub changedsince_fetches: usize,
+    /// FETCH-Befehle, die alle Markierungen geholt haben (ohne CHANGEDSINCE).
+    pub full_flag_fetches: usize,
 }
 
 impl Default for Mailstore {
@@ -95,6 +105,9 @@ impl Default for Mailstore {
             plain_expunges: 0,
             no_idle: false,
             idles: 0,
+            condstore: false,
+            changedsince_fetches: 0,
+            full_flag_fetches: 0,
         };
         s.create("INBOX", &[]);
         s
@@ -109,6 +122,7 @@ impl Mailstore {
             uidvalidity: 1000 + self.mailboxes.len() as u32,
             uidnext: 1,
             messages: Vec::new(),
+            highest_modseq: 1,
         });
     }
 
@@ -124,12 +138,27 @@ impl Mailstore {
         let m = self.mailbox(mailbox);
         let uid = m.uidnext;
         m.uidnext += 1;
+        m.highest_modseq += 1;
+        let modseq = m.highest_modseq;
         m.messages.push(Msg {
             uid,
             flags: flags.iter().map(|f| f.to_string()).collect(),
             raw: raw.to_vec(),
+            modseq,
         });
         uid
+    }
+
+    /// Setzt die Markierungen einer Nachricht (wie ein anderes Programm) und
+    /// erhöht den Änderungszähler.
+    pub fn set_flags(&mut self, mailbox: &str, uid: u32, flags: &[&str]) {
+        let m = self.mailbox(mailbox);
+        m.highest_modseq += 1;
+        let modseq = m.highest_modseq;
+        if let Some(msg) = m.messages.iter_mut().find(|x| x.uid == uid) {
+            msg.flags = flags.iter().map(|f| f.to_string()).collect();
+            msg.modseq = modseq;
+        }
     }
 
     /// Simuliert ein neu angelegtes Postfach: neue UIDVALIDITY, neue UIDs.
@@ -285,13 +314,21 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                     let name = parse_args(&line).into_iter().next().unwrap_or_default();
                     let out = {
                         let st = cfg.store.lock().unwrap();
+                        let condstore = st.condstore;
                         st.mailboxes.iter().find(|m| m.name == name).map(|m| {
-                            format!(
+                            let mut o = format!(
                                 "* {} EXISTS\r\n* 0 RECENT\r\n* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n* OK [UIDVALIDITY {}] UIDs\r\n* OK [UIDNEXT {}] naechste UID\r\n",
                                 m.messages.len(),
                                 m.uidvalidity,
                                 m.uidnext
-                            )
+                            );
+                            if condstore {
+                                o.push_str(&format!(
+                                    "* OK [HIGHESTMODSEQ {}] Stand\r\n",
+                                    m.highest_modseq
+                                ));
+                            }
+                            o
                         })
                     };
                     match out {
@@ -498,6 +535,18 @@ async fn uid_command<S: AsyncWrite + Unpin>(
                 if items.contains("BODY") {
                     st.body_fetches += 1;
                 }
+                // CHANGEDSINCE n: nur Nachrichten mit größerem Zähler.
+                let since: Option<u64> = items
+                    .split("CHANGEDSINCE ")
+                    .nth(1)
+                    .and_then(|r| r.trim_end_matches(')').trim().parse().ok());
+                if items.contains("FLAGS") && !items.contains("BODY") {
+                    if since.is_some() {
+                        st.changedsince_fetches += 1;
+                    } else {
+                        st.full_flag_fetches += 1;
+                    }
+                }
                 let mb = st.mailbox(selected);
                 let max = mb.messages.iter().map(|m| m.uid).max().unwrap_or(0);
                 let msgs: Vec<(usize, Msg)> = mb
@@ -505,6 +554,7 @@ async fn uid_command<S: AsyncWrite + Unpin>(
                     .iter()
                     .enumerate()
                     .filter(|(_, m)| in_set(&set, m.uid, max))
+                    .filter(|(_, m)| since.is_none_or(|n| m.modseq > n))
                     .map(|(i, m)| (i + 1, m.clone()))
                     .collect();
                 (msgs, delay)
@@ -632,12 +682,11 @@ fn uid_write(
                 .map(|f| f.trim_matches(|c| c == '(' || c == ')').to_owned())
                 .filter(|f| !f.is_empty())
                 .collect();
-            for m in st
-                .mailbox(selected)
-                .messages
-                .iter_mut()
-                .filter(|m| in_set(set, m.uid, max))
-            {
+            let mb = st.mailbox(selected);
+            mb.highest_modseq += 1;
+            let modseq = mb.highest_modseq;
+            for m in mb.messages.iter_mut().filter(|m| in_set(set, m.uid, max)) {
+                m.modseq = modseq;
                 for f in &flags {
                     if op.starts_with('+') && !m.flags.contains(f) {
                         m.flags.push(f.clone());
@@ -744,6 +793,9 @@ async fn respond<S: AsyncWrite + Unpin>(
                 if !st.no_idle {
                     c.push_str(" IDLE");
                 }
+                if st.condstore {
+                    c.push_str(" CONDSTORE ENABLE");
+                }
                 c
             };
             s.write_all(
@@ -752,6 +804,13 @@ async fn respond<S: AsyncWrite + Unpin>(
             .await?;
         }
         "NOOP" => s.write_all(format!("{tag} OK NOOP\r\n").as_bytes()).await?,
+        "ENABLE"
+            if cfg.store.lock().unwrap().condstore
+                && line.to_ascii_uppercase().contains("CONDSTORE") =>
+        {
+            s.write_all(format!("* ENABLED CONDSTORE\r\n{tag} OK ENABLE\r\n").as_bytes())
+                .await?;
+        }
         "LOGOUT" => {
             s.write_all(format!("* BYE Auf Wiedersehen\r\n{tag} OK LOGOUT\r\n").as_bytes())
                 .await?;

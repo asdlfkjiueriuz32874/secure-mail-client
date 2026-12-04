@@ -218,6 +218,8 @@ pub struct Collection {
     pub ctag: Option<String>,
     /// Nur auf diesem Gerät: Änderungen gehen nie an einen Server.
     pub local: bool,
+    /// Letzter `sync-token` (RFC 6578), falls der Server ihn anbietet.
+    pub sync_token: Option<String>,
 }
 
 fn collection_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Collection> {
@@ -229,12 +231,13 @@ fn collection_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Collection> {
         href: r.get(3)?,
         ctag: r.get(4)?,
         local: r.get(5)?,
+        sync_token: r.get(6)?,
     })
 }
 
 pub fn collection(conn: &Connection, id: i64) -> Result<Collection> {
     conn.query_row(
-        "SELECT c.id, c.account_id, c.kind, c.href, c.ctag, a.local
+        "SELECT c.id, c.account_id, c.kind, c.href, c.ctag, a.local, c.sync_token
          FROM dav_collections c JOIN dav_accounts a ON a.id = c.account_id WHERE c.id = ?1",
         [id],
         collection_row,
@@ -245,13 +248,23 @@ pub fn collection(conn: &Connection, id: i64) -> Result<Collection> {
 
 pub fn collections_of(conn: &Connection, account_id: &str) -> Result<Vec<Collection>> {
     let mut st = conn.prepare(
-        "SELECT c.id, c.account_id, c.kind, c.href, c.ctag, a.local
+        "SELECT c.id, c.account_id, c.kind, c.href, c.ctag, a.local, c.sync_token
          FROM dav_collections c JOIN dav_accounts a ON a.id = c.account_id
          WHERE c.account_id = ?1",
     )?;
     Ok(st
         .query_map([account_id], collection_row)?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Speichert den `sync-token` (RFC 6578); `None` löscht ihn.
+pub fn set_sync_token(conn: &Connection, id: i64, token: Option<&str>) -> Result<()> {
+    let token = token.filter(|t| t.len() <= 1024 && !t.chars().any(char::is_control));
+    conn.execute(
+        "UPDATE dav_collections SET sync_token = ?2 WHERE id = ?1",
+        params![id, token],
+    )?;
+    Ok(())
 }
 
 pub fn set_ctag(conn: &Connection, id: i64, ctag: Option<&str>) -> Result<()> {
@@ -1067,4 +1080,78 @@ pub fn set_invite_calendar(conn: &Connection, account_id: &str, id: Option<i64>)
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Adressvorschläge beim Schreiben
+
+/// Vorschlag aus den Kontakten.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddressSuggestion {
+    pub name: String,
+    pub email: String,
+}
+
+/// Höchstzahl Vorschläge.
+pub const MAX_SUGGESTIONS: usize = 10;
+
+/// Kontakte, deren Name oder Adresse `query` enthält (Groß-/Kleinschreibung
+/// egal). Treffer am Wortanfang zuerst. Nur eingeblendete Adressbücher.
+pub fn suggest_addresses(conn: &Connection, query: &str) -> Result<Vec<AddressSuggestion>> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() || q.chars().count() > 100 || crate::account::has_control(&q) {
+        return Ok(Vec::new());
+    }
+    let mut st = conn.prepare(
+        "SELECT i.raw FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
+              JOIN dav_accounts a ON a.id = c.account_id
+         WHERE c.kind = 'addressbook' AND c.enabled = 1 AND a.active = 1
+           AND (i.pending IS NULL OR i.pending <> 'delete')
+           AND instr(lower(i.raw), ?1) > 0
+         LIMIT 500",
+    )?;
+    let raws: Vec<String> = st
+        .query_map([&q], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut hits: Vec<(u8, AddressSuggestion)> = Vec::new();
+    for raw in raws {
+        let Ok(c) = ical::contact(&raw) else { continue };
+        let name_l = c.full_name.to_lowercase();
+        for e in &c.emails {
+            let email = normalize_email(&e.value);
+            if email.is_empty() || !email.contains('@') {
+                continue;
+            }
+            let rank = if email.starts_with(&q)
+                || name_l.starts_with(&q)
+                || name_l.split_whitespace().any(|w| w.starts_with(&q))
+            {
+                0
+            } else if email.contains(&q) || name_l.contains(&q) {
+                1
+            } else {
+                continue;
+            };
+            if hits.iter().any(|(_, h)| h.email == email) {
+                continue;
+            }
+            hits.push((
+                rank,
+                AddressSuggestion {
+                    name: c.full_name.clone(),
+                    email,
+                },
+            ));
+        }
+    }
+    hits.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
+    });
+    Ok(hits
+        .into_iter()
+        .take(MAX_SUGGESTIONS)
+        .map(|(_, h)| h)
+        .collect())
 }

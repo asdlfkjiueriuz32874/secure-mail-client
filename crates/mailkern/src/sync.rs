@@ -37,6 +37,8 @@ pub struct Report {
     pub reset_folders: usize,
     /// Gesendete Gelesen-Markierungen.
     pub flags_sent: usize,
+    /// Per CONDSTORE (`CHANGEDSINCE`) geholte geänderte Markierungen.
+    pub flag_changes: usize,
 }
 
 pub(crate) fn imap_err(e: async_imap::error::Error) -> Error {
@@ -125,9 +127,21 @@ pub async fn sync_account<D: Db>(
     // 2. Eigene Gelesen-Markierungen zuerst an den Server.
     report.flags_sent = push_seen(session, account, db).await?;
 
+    // CONDSTORE (RFC 7162): Server meldet je Ordner HIGHESTMODSEQ; dann
+    // werden nur geänderte Markierungen geholt. Ohne Unterstützung wie bisher.
+    let condstore = session
+        .capabilities()
+        .await
+        .map(|c| c.has_str("CONDSTORE"))
+        .unwrap_or(false)
+        && session
+            .run_command_and_check_ok("ENABLE CONDSTORE")
+            .await
+            .is_ok();
+
     // 3. Nachrichten je Ordner
     for f in folders.iter().filter(|f| f.selectable) {
-        sync_folder(session, account, f.id, &f.name, db, &mut report).await?;
+        sync_folder(session, account, f.id, &f.name, db, condstore, &mut report).await?;
     }
     Ok(report)
 }
@@ -168,6 +182,7 @@ async fn sync_folder<D: Db>(
     folder: i64,
     name: &str,
     db: &D,
+    condstore: bool,
     report: &mut Report,
 ) -> Result<()> {
     let mbox = session.examine(name).await.map_err(imap_err)?;
@@ -175,6 +190,12 @@ async fn sync_folder<D: Db>(
     if db.run(|c| store::set_uidvalidity(c, account, folder, uidvalidity))? {
         report.reset_folders += 1;
     }
+    let server_modseq = if condstore { mbox.highest_modseq } else { None };
+    let known_modseq = if server_modseq.is_some() {
+        db.run(|c| store::folder_modseq(c, account, folder))?
+    } else {
+        None
+    };
 
     let server: HashSet<u32> = if mbox.exists == 0 {
         HashSet::new()
@@ -192,9 +213,33 @@ async fn sync_folder<D: Db>(
         report.removed += db.run(|c| store::delete_uids(c, account, folder, uidvalidity, &gone))?;
     }
 
-    // Markierungen bekannter Nachrichten aktualisieren.
+    // Markierungen bekannter Nachrichten aktualisieren. Mit CONDSTORE nur
+    // geänderte (`CHANGEDSINCE`), bei gleichem HIGHESTMODSEQ gar keine.
     let known: Vec<u32> = local.intersection(&server).copied().collect();
-    for chunk in known.chunks(500) {
+    let changed_since = match (known_modseq, server_modseq) {
+        (Some(old), Some(new)) if new <= old => Some(None),
+        (Some(old), Some(_)) => Some(Some(old)),
+        _ => None,
+    };
+    if let Some(Some(old)) = changed_since
+        && !known.is_empty()
+    {
+        let fetches: Vec<Fetch> = session
+            .uid_fetch("1:*", format!("(UID FLAGS) (CHANGEDSINCE {old})"))
+            .await
+            .map_err(imap_err)?
+            .try_collect()
+            .await
+            .map_err(imap_err)?;
+        let flags: Vec<(u32, String)> = fetches
+            .iter()
+            .filter_map(|f| Some((f.uid?, flags_string(f.flags()))))
+            .filter(|(u, _)| local.contains(u))
+            .collect();
+        report.flag_changes += flags.len();
+        db.run(|c| store::update_flags(c, account, folder, uidvalidity, &flags))?;
+    }
+    for chunk in known.chunks(500).filter(|_| changed_since.is_none()) {
         let fetches: Vec<Fetch> = session
             .uid_fetch(uid_set(chunk), "(UID FLAGS)")
             .await
@@ -296,6 +341,8 @@ async fn sync_folder<D: Db>(
     }
 
     db.run(|c| store::set_uidnext(c, account, folder, mbox.uid_next))?;
+    // Erst nach vollständigem Abgleich merken (Abbruch: nächstes Mal neu).
+    db.run(|c| store::set_folder_modseq(c, account, folder, server_modseq))?;
     Ok(())
 }
 

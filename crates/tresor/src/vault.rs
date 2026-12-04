@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -493,6 +493,21 @@ const MIGRATIONS: &[&str] = &[
          CHECK (decrypt_state IN (0, 1, 2));
      CREATE INDEX messages_decrypt_open ON messages(id) WHERE encrypted = 1 AND decrypt_state = 0;
      ALTER TABLE drafts ADD COLUMN forward_of INTEGER;",
+    // 15: Anhänge beim Schreiben (im Tresor, bis zum Senden oder Verwerfen;
+    // an einen Entwurf gebunden, sobald er gespeichert ist), CONDSTORE je
+    // Ordner und sync-token je DAV-Sammlung (schnellerer Abgleich).
+    "CREATE TABLE compose_attachments (
+         id         INTEGER PRIMARY KEY,
+         account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+         draft_id   INTEGER REFERENCES drafts(id) ON DELETE CASCADE,
+         name       TEXT NOT NULL,
+         mime       TEXT NOT NULL,
+         data       BLOB NOT NULL,
+         created    INTEGER NOT NULL DEFAULT (unixepoch())
+     );
+     CREATE INDEX compose_attachments_draft ON compose_attachments(draft_id);
+     ALTER TABLE folders ADD COLUMN highest_modseq INTEGER;
+     ALTER TABLE dav_collections ADD COLUMN sync_token TEXT;",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

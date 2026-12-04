@@ -114,6 +114,9 @@ pub struct DraftInput {
     /// Anhänge der weitergeleiteten Nachricht mitsenden.
     #[serde(default)]
     forward_attachments: bool,
+    /// Im Tresor abgelegte Anhänge des Schreibfensters (`pick_attachments`).
+    #[serde(default)]
+    attachment_ids: Vec<i64>,
 }
 
 /// Schlüsselstatus für das Schreibfenster.
@@ -162,10 +165,16 @@ pub async fn send_message(
     // Weiterleiten: Anhänge holt der Kern aus der Originalnachricht (bei
     // verschlüsselten aus dem Klartext, nur im Arbeitsspeicher). Die
     // Oberfläche liefert nie Anhangsdaten.
-    let attachments = match meta.forward_of {
+    let mut attachments = match meta.forward_of {
         Some(mid) if draft.forward_attachments => forward_attachments(&db, &acc.id, mid).await?,
         _ => Vec::new(),
     };
+    // Eigene Anhänge lädt der Kern aus dem Tresor (nur dieses Kontos).
+    let own_ids = draft.attachment_ids.clone();
+    attachments.extend(
+        db.run(|c| mailkern::drafts::load_attachments(c, &acc.id, &own_ids))
+            .map_err(kern)?,
+    );
     let (in_reply_to, references, protected_reply) =
         (meta.in_reply_to, meta.references, meta.protected);
 
@@ -203,7 +212,10 @@ pub async fn send_message(
     .await
     .map_err(|_| "Interner Fehler.".to_owned())?
     .map_err(kern)?;
-    queue_and_send(&app, &state, &db, acc, &items, draft.draft_id)
+    let id = queue_and_send(&app, &state, &db, acc.clone(), &items, draft.draft_id)?;
+    // Abgelegte Anhänge werden nicht mehr gebraucht (Nachricht liegt im Postausgang).
+    let _ = db.run(|c| mailkern::drafts::remove_attachments(c, &acc.id, &own_ids));
+    Ok(id)
 }
 
 /// Legt gebaute Nachrichten im Postausgang ab (alles oder nichts; ein

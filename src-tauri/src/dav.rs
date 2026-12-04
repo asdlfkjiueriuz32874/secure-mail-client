@@ -495,6 +495,17 @@ pub fn dav_contacts_with_email(
         .map_err(kern)
 }
 
+/// Adressvorschläge aus den Kontakten für das Schreibfenster.
+#[tauri::command]
+pub fn suggest_addresses(
+    state: State<'_, Arc<AppState>>,
+    query: String,
+) -> CmdResult<Vec<dstore::AddressSuggestion>> {
+    db(&state)?
+        .run(|c| dstore::suggest_addresses(c, &query))
+        .map_err(kern)
+}
+
 /// Fällige DAV-Konten nach ihrem Takt abgleichen. Offene lokale Änderungen
 /// werden spätestens nach einer Minute erneut gesendet. Fehlversuche
 /// zählen wie ein Abgleich, damit ein nicht erreichbarer Server nicht
