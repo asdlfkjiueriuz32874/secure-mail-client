@@ -9,6 +9,7 @@
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",
     "allow-status",
+    "allow-app-info",
     "allow-setup",
     "allow-unlock",
     "allow-lock",
