@@ -92,6 +92,43 @@ struct Status {
     auto_lock_minutes: u32,
 }
 
+/// Version und Build-Kennung für den Fuß der Einstellungen.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct AppInfo {
+    /// Version aus der Tauri-Konfiguration; Releases: `0.0.<Laufnummer>`.
+    version: String,
+    /// GitHub-Actions-Lauf (`run_id`) des Release-Builds, sonst `None`.
+    run_id: Option<String>,
+    /// Commit des Release-Builds (gekürzt), sonst `None`.
+    commit: Option<String>,
+}
+
+/// Nur Ziffern bzw. Hex-Zeichen übernehmen (Werte stammen aus der
+/// Build-Umgebung, werden aber nur geprüft angezeigt).
+fn build_info(version: &str, run_id: Option<&str>, commit: Option<&str>) -> AppInfo {
+    let run_id = run_id
+        .filter(|r| !r.is_empty() && r.len() <= 20 && r.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_owned);
+    let commit = commit
+        .filter(|c| c.len() >= 7 && c.len() <= 64 && c.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|c| c[..12.min(c.len())].to_ascii_lowercase());
+    AppInfo {
+        version: version.to_owned(),
+        run_id,
+        commit,
+    }
+}
+
+#[tauri::command]
+fn app_info(app: tauri::AppHandle) -> AppInfo {
+    build_info(
+        &app.package_info().version.to_string(),
+        option_env!("SMC_BUILD_RUN_ID"),
+        option_env!("SMC_BUILD_COMMIT"),
+    )
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum LockReason {
@@ -463,6 +500,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             status,
+            app_info,
             setup,
             unlock,
             lock,
@@ -564,6 +602,20 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_kennung_nur_geprueft() {
+        let i = build_info("0.0.42", Some("47340462151"), Some("B530C83ABCDEF0123"));
+        assert_eq!(i.version, "0.0.42");
+        assert_eq!(i.run_id.as_deref(), Some("47340462151"));
+        assert_eq!(i.commit.as_deref(), Some("b530c83abcde"));
+        // Entwicklungsbuild ohne Angaben.
+        assert_eq!(build_info("0.0.0", None, None).run_id, None);
+        // Unerwartete Werte werden nicht angezeigt.
+        let i = build_info("0.0.1", Some("12<script>"), Some("xyz"));
+        assert_eq!((i.run_id, i.commit), (None, None));
+        assert_eq!(build_info("0.0.1", Some(""), Some("abc")).run_id, None);
+    }
 
     #[test]
     fn ruhezustand_wird_erkannt() {
