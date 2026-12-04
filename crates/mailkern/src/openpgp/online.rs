@@ -195,7 +195,7 @@ impl Directory {
         wkd_base: Option<&str>,
     ) -> Result<Directory> {
         let tls = tls::client_config(trust)?;
-        let client = reqwest::Client::builder()
+        let client = crate::relay::http_builder(reqwest::Client::builder())?
             .tls_backend_preconfigured((*tls).clone())
             .https_only(true)
             .redirect(reqwest::redirect::Policy::limited(3))

@@ -56,6 +56,12 @@ impl CredentialKey {
         ))
     }
 
+    /// Token für den Relay, gebunden an seine Adresse: Ein Token geht nie
+    /// an einen anderen Relay.
+    pub fn relay(url: &url::Url) -> CredentialKey {
+        CredentialKey(format!("relay/{}", url.as_str()))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

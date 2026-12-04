@@ -736,7 +736,8 @@ pub async fn deliver<D: Db>(
     let Some((raw, from, to)) = db.run(|c| claim(c, &account.id, id))? else {
         return Err(Error::NotFound);
     };
-    let transport = crate::smtp::transport(&account.smtp, &account.username, smtp_password, trust)?;
+    let transport =
+        crate::smtp::transport(&account.smtp, &account.username, smtp_password, trust).await?;
 
     // Vor der Übertragung: Fehler hier bedeuten sicher „nicht gesendet“.
     if let Err(e) = transport.test_connection().await {

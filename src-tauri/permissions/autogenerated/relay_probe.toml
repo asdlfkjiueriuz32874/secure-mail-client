@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-relay-probe"
+description = "Enables the relay_probe command without any pre-configured scope."
+commands.allow = ["relay_probe"]
+
+[[permission]]
+identifier = "deny-relay-probe"
+description = "Denies the relay_probe command without any pre-configured scope."
+commands.deny = ["relay_probe"]

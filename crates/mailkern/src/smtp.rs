@@ -20,29 +20,52 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 
 pub type Transport = AsyncSmtpTransport<Tokio1Executor>;
 
-pub fn transport(
+/// SMTP-Transport; mit Relay samt lokaler Weiterleitung, die so lange
+/// lebt wie der Transport.
+pub struct SmtpClient {
+    transport: Transport,
+    _forward: Option<crate::relay::Forwarder>,
+}
+
+impl std::ops::Deref for SmtpClient {
+    type Target = Transport;
+    fn deref(&self) -> &Transport {
+        &self.transport
+    }
+}
+
+pub async fn transport(
     server: &Server,
     username: &str,
     password: &str,
     trust: &Trust,
-) -> Result<Transport> {
+) -> Result<SmtpClient> {
+    // TLS-Prüfung immer gegen den echten Servernamen, auch wenn lettre
+    // über die lokale Weiterleitung zum Relay verbindet.
     let params = tls::smtp_parameters(&server.host, trust)?;
     let tls = match server.security {
         Security::Tls => Tls::Wrapper(params),
         Security::StartTls => Tls::Required(params),
     };
-    Ok(
-        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(server.host.as_str())
-            .port(server.port)
-            // Nie den Rechnernamen senden: Adressliteral wie RFC 5321 4.1.4
-            // für Clients ohne festen Namen vorsieht.
-            .hello_name(ClientId::Ipv4(Ipv4Addr::LOCALHOST))
-            .tls(tls)
-            .credentials(Credentials::new(username.to_owned(), password.to_owned()))
-            .authentication(vec![Mechanism::Plain, Mechanism::Login])
-            .timeout(Some(TIMEOUT))
-            .build(),
-    )
+    let forward = crate::relay::forwarder(&server.host, server.port).await?;
+    let (host, port) = match &forward {
+        Some(f) => ("127.0.0.1".to_owned(), f.port()),
+        None => (server.host.clone(), server.port),
+    };
+    let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host.as_str())
+        .port(port)
+        // Nie den Rechnernamen senden: Adressliteral wie RFC 5321 4.1.4
+        // für Clients ohne festen Namen vorsieht.
+        .hello_name(ClientId::Ipv4(Ipv4Addr::LOCALHOST))
+        .tls(tls)
+        .credentials(Credentials::new(username.to_owned(), password.to_owned()))
+        .authentication(vec![Mechanism::Plain, Mechanism::Login])
+        .timeout(Some(TIMEOUT))
+        .build();
+    Ok(SmtpClient {
+        transport,
+        _forward: forward,
+    })
 }
 
 /// Ordnet einen lettre-Fehler ein. Zertifikatsfehler werden über die
@@ -97,7 +120,7 @@ pub async fn test_login(
     password: &str,
     trust: &Trust,
 ) -> Result<()> {
-    let t = transport(server, username, password, trust)?;
+    let t = transport(server, username, password, trust).await?;
     match t.test_connection().await {
         Ok(true) => Ok(()),
         Ok(false) => Err(Error::Protocol),

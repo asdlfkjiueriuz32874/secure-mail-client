@@ -121,7 +121,7 @@ impl DavClient {
         password: Zeroizing<String>,
     ) -> Result<DavClient> {
         let tls = tls::client_config(trust)?;
-        let http = reqwest::Client::builder()
+        let http = crate::relay::http_builder(reqwest::Client::builder())?
             .tls_backend_preconfigured((*tls).clone())
             .https_only(true)
             // Weiterleitungen nur selbst und nur innerhalb der Origin.

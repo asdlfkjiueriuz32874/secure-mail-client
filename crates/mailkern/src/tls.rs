@@ -87,3 +87,95 @@ pub(crate) fn smtp_parameters(
     }
     b.build_rustls().map_err(|_| Error::Tls)
 }
+
+// ------------------------------------------------------------------ Relay
+
+/// SHA-256 des öffentlichen Schlüssels (SubjectPublicKeyInfo) eines
+/// Zertifikats, wie für den optionalen Relay-Pin verwendet.
+pub fn spki_sha256(cert: &CertificateDer<'_>) -> Option<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let (_, parsed) = x509_parser::parse_x509_certificate(cert.as_ref()).ok()?;
+    Some(Sha256::digest(parsed.tbs_certificate.subject_pki.raw).into())
+}
+
+/// Prüft zuerst normal (Kette, Gültigkeit, Dienstname) und verlangt danach
+/// zusätzlich, dass der Schlüssel des Serverzertifikats dem Pin entspricht.
+/// Der Pin ersetzt die normale Prüfung nie.
+#[derive(Debug)]
+struct PinnedVerifier {
+    inner: Arc<dyn rustls::client::danger::ServerCertVerifier>,
+    pin: [u8; 32],
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinnedVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let ok =
+            self.inner
+                .verify_server_cert(end_entity, intermediates, server_name, ocsp, now)?;
+        match spki_sha256(end_entity) {
+            Some(h) if h == self.pin => Ok(ok),
+            _ => Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            )),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// TLS für die Verbindung zum Relay: gleiches Profil wie für alle Server,
+/// optional zusätzlich mit Schlüssel-Pin.
+pub fn relay_client_config(trust: &Trust, pin: Option<[u8; 32]>) -> Result<Arc<ClientConfig>> {
+    let Some(pin) = pin else {
+        return client_config(trust);
+    };
+    let inner: Arc<dyn rustls::client::danger::ServerCertVerifier> = match trust {
+        Trust::Platform => {
+            Arc::new(rustls_platform_verifier::Verifier::new(provider()).map_err(|_| Error::Tls)?)
+        }
+        Trust::Roots(certs) => {
+            let mut roots = RootCertStore::empty();
+            for c in certs {
+                roots.add(c.clone()).map_err(|_| Error::Tls)?;
+            }
+            rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider())
+                .build()
+                .map_err(|_| Error::Tls)?
+        }
+    };
+    let mut config = ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map_err(|_| Error::Tls)?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(PinnedVerifier { inner, pin }))
+        .with_no_client_auth();
+    config.resumption = rustls::client::Resumption::disabled();
+    Ok(Arc::new(config))
+}

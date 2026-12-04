@@ -861,3 +861,37 @@ export function needsPassword(e: unknown): boolean {
   const t = errorText(e);
   return t.includes("Schlüsselbund") || t.includes("Kein Passwort für dieses Konto");
 }
+
+// ------------------------------------------------------------------ Relay
+
+export type RelayState = "off" | "unknown" | "connected" | "disconnected";
+
+export interface RelayStatus {
+  state: RelayState;
+  error: string | null;
+  since: number;
+}
+
+export interface RelaySettings {
+  enabled: boolean;
+  url: string;
+  pin: string | null;
+  hasToken: boolean;
+  tokenStored: boolean;
+}
+
+export interface RelayInput {
+  enabled: boolean;
+  url: string;
+  pin: string | null;
+  /** Neues Token; leer bzw. null behält das vorhandene. */
+  token: string | null;
+}
+
+export const relayGet = () => invoke<RelaySettings>("relay_get");
+export const relaySet = (input: RelayInput) => invoke<RelayStatus>("relay_set", { input });
+export const relayForgetToken = () => invoke<RelayStatus>("relay_forget_token");
+export const relayStatus = () => invoke<RelayStatus>("relay_status");
+export const relayProbe = () => invoke<RelayStatus>("relay_probe");
+export const onRelayStatus = (cb: (s: RelayStatus) => void): Promise<UnlistenFn> =>
+  listen<RelayStatus>("relay-status", (e) => cb(e.payload));
