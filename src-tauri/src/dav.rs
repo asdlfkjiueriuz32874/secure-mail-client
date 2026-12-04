@@ -458,7 +458,7 @@ pub(crate) async fn sync_due(
     for a in accounts {
         let pending = db.run(|c| dstore::pending_count(c, &a.id)).unwrap_or(0) > 0;
         let attempt = attempts.get(&a.id).copied();
-        if !is_due(t, a.last_sync, attempt, a.sync_minutes, pending) {
+        if !crate::is_due(t, a.last_sync, attempt, a.sync_minutes, pending) {
             continue;
         }
         attempts.insert(a.id.clone(), t);
@@ -469,24 +469,9 @@ pub(crate) async fn sync_due(
     }
 }
 
-/// Ist ein Abgleich fällig? Maßgeblich ist der letzte Abgleich oder
-/// Versuch; offene lokale Änderungen werden spätestens nach 60 s erneut
-/// gesendet.
-fn is_due(
-    now: i64,
-    last_sync: Option<i64>,
-    last_attempt: Option<i64>,
-    minutes: u32,
-    pending: bool,
-) -> bool {
-    let last = last_sync.unwrap_or(0).max(last_attempt.unwrap_or(0));
-    let elapsed = now - last;
-    elapsed >= i64::from(minutes) * 60 || (pending && elapsed >= 60)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::is_due;
+    use crate::is_due;
 
     #[test]
     fn faelligkeit_nach_takt() {

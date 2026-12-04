@@ -302,7 +302,9 @@ pub fn update_flags(
     check_uidvalidity(&tx, account, folder, uidvalidity)?;
     for (uid, f) in flags {
         tx.execute(
-            "UPDATE messages SET flags = ?4 WHERE folder_id = ?1 AND account_id = ?2 AND uid = ?3 AND flags <> ?4",
+            // Lokal vorgemerkte Gelesen-Markierung nicht überschreiben.
+            "UPDATE messages SET flags = ?4 WHERE folder_id = ?1 AND account_id = ?2 AND uid = ?3 AND flags <> ?4
+               AND seen_pending = 0",
             params![folder, account, uid, f],
         )?;
     }
@@ -600,6 +602,92 @@ pub fn inbox_name(conn: &Connection, account: &str) -> Result<Option<String>> {
             |r| r.get(0),
         )
         .optional()?)
+}
+
+/// Nachricht lokal als gelesen markieren und für den Server vormerken.
+/// `false`, wenn sie schon gelesen war. Konto wird mitgeprüft.
+pub fn mark_seen(conn: &Connection, account: &str, id: i64) -> Result<bool> {
+    let flags: String = conn
+        .query_row(
+            "SELECT flags FROM messages WHERE id = ?1 AND account_id = ?2",
+            params![id, account],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(Error::NotFound)?;
+    if flags.split_whitespace().any(|f| f == "\\Seen") {
+        return Ok(false);
+    }
+    let new = if flags.trim().is_empty() {
+        "\\Seen".to_owned()
+    } else {
+        format!("{} \\Seen", flags.trim())
+    };
+    conn.execute(
+        "UPDATE messages SET flags = ?3, seen_pending = 1 WHERE id = ?1 AND account_id = ?2",
+        params![id, account, new],
+    )?;
+    Ok(true)
+}
+
+/// Vorgemerkte Gelesen-Markierungen eines Ordners (UIDs) mit UIDVALIDITY.
+pub fn pending_seen(
+    conn: &Connection,
+    account: &str,
+    folder: i64,
+) -> Result<(Option<u32>, Vec<u32>)> {
+    let uidvalidity: Option<u32> = conn
+        .query_row(
+            "SELECT uidvalidity FROM folders WHERE id = ?1 AND account_id = ?2",
+            params![folder, account],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let mut st = conn.prepare(
+        "SELECT uid FROM messages WHERE folder_id = ?1 AND account_id = ?2 AND seen_pending = 1
+         ORDER BY uid LIMIT 1000",
+    )?;
+    let uids = st
+        .query_map(params![folder, account], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok((uidvalidity, uids))
+}
+
+/// Ordner mit vorgemerkten Gelesen-Markierungen.
+pub fn folders_with_pending_seen(conn: &Connection, account: &str) -> Result<Vec<(i64, String)>> {
+    let mut st = conn.prepare(
+        "SELECT DISTINCT f.id, f.name FROM messages m JOIN folders f ON f.id = m.folder_id
+         WHERE m.account_id = ?1 AND m.seen_pending = 1 AND f.selectable = 1",
+    )?;
+    Ok(st
+        .query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Gelesen-Markierungen sind auf dem Server; Vormerkung löschen.
+pub fn clear_seen_pending(
+    conn: &Connection,
+    account: &str,
+    folder: i64,
+    uids: &[u32],
+) -> Result<()> {
+    for uid in uids {
+        conn.execute(
+            "UPDATE messages SET seen_pending = 0 WHERE folder_id = ?1 AND account_id = ?2 AND uid = ?3",
+            params![folder, account, uid],
+        )?;
+    }
+    Ok(())
+}
+
+/// Vormerkungen eines Ordners verwerfen (UIDVALIDITY geändert: UIDs ungültig).
+pub fn drop_seen_pending(conn: &Connection, account: &str, folder: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET seen_pending = 0 WHERE folder_id = ?1 AND account_id = ?2",
+        params![folder, account],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

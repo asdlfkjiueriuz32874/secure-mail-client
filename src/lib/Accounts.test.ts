@@ -16,6 +16,9 @@ vi.mock("./api", async (orig) => {
     updateAccount: vi.fn(async (_id: string, input: { name: string }) => ({ ...konto, ...input })),
     accountDeletionSummary: vi.fn(async () => ({ messages: 12, drafts: 2, outboxUnsent: 1, secretKeys: 1 })),
     deleteAccount: vi.fn(async () => {}),
+    mailSyncInfo: vi.fn(async () => [{ accountId: "a", syncMinutes: 1, lastSync: null }]),
+    setMailSyncInterval: vi.fn(async () => {}),
+    forgetAccountPassword: vi.fn(async () => {}),
   };
 });
 
@@ -57,5 +60,24 @@ describe("Accounts", () => {
     expect(api.deleteAccount).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByText("Konto und lokale Daten löschen"));
     await waitFor(() => expect(api.deleteAccount).toHaveBeenCalledWith("a"));
+  });
+
+  it("Abgleich-Takt wählbar, Standard jede Minute", async () => {
+    render(Accounts);
+    const sel = (await screen.findByTestId("mail-takt")) as HTMLSelectElement;
+    await waitFor(() => expect(sel.value).toBe("1"));
+    await fireEvent.change(sel, { target: { value: "10" } });
+    await waitFor(() => expect(api.setMailSyncInterval).toHaveBeenCalledWith("a", 10));
+  });
+
+  it("gespeichertes Passwort entfernen nur nach Bestätigung", async () => {
+    render(Accounts);
+    const knopf = await screen.findByTestId("passwort-entfernen");
+    await fireEvent.click(knopf);
+    expect(api.forgetAccountPassword).not.toHaveBeenCalled();
+    expect(knopf.textContent).toContain("Wirklich entfernen?");
+    await fireEvent.click(knopf);
+    await waitFor(() => expect(api.forgetAccountPassword).toHaveBeenCalledWith("a"));
+    expect(await screen.findByText(/Passwort wurde entfernt/)).toBeTruthy();
   });
 });

@@ -3,7 +3,7 @@
   import * as api from "./api";
   import { fullDate, outboxLabel } from "./format";
 
-  let { accountId }: { accountId: string } = $props();
+  let { accountId, onpassword = () => {} }: { accountId: string; onpassword?: () => void } = $props();
   let items = $state<api.OutboxItem[]>([]);
   let error = $state("");
   let confirmResend = $state<number | null>(null);
@@ -49,6 +49,11 @@
       </div>
       <div class="state" data-testid="state">{outboxLabel(i.status, i.sentCopy)}</div>
       {#if i.error}<div class="hint">{i.error}</div>{/if}
+      {#if i.error && api.needsPassword(i.error)}
+        <div class="actions">
+          <button type="button" class="secondary" onclick={onpassword} data-testid="passwort-eingeben">Passwort eingeben …</button>
+        </div>
+      {/if}
       {#if i.status === "unclear" || i.status === "rejected"}
         <div class="actions">
           {#if confirmResend === i.id}

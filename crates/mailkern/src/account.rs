@@ -298,6 +298,53 @@ pub fn delete(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Erlaubte Abgleich-Takte in Minuten.
+pub const SYNC_MINUTES: [u32; 5] = [1, 5, 10, 30, 60];
+
+/// Abgleich-Takt und letzter erfolgreicher Abgleich eines Kontos.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncInfo {
+    pub account_id: String,
+    pub sync_minutes: u32,
+    pub last_sync: Option<i64>,
+}
+
+pub fn sync_info(conn: &Connection) -> Result<Vec<SyncInfo>> {
+    let mut st = conn.prepare("SELECT id, sync_minutes, last_sync FROM accounts ORDER BY rowid")?;
+    Ok(st
+        .query_map([], |r| {
+            Ok(SyncInfo {
+                account_id: r.get(0)?,
+                sync_minutes: r.get(1)?,
+                last_sync: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn set_sync_minutes(conn: &Connection, id: &str, minutes: u32) -> Result<()> {
+    if !SYNC_MINUTES.contains(&minutes) {
+        return Err(Error::InvalidInput("Abgleich-Takt ist ungültig"));
+    }
+    if conn.execute(
+        "UPDATE accounts SET sync_minutes = ?2 WHERE id = ?1",
+        rusqlite::params![id, minutes],
+    )? == 0
+    {
+        return Err(Error::AccountNotFound);
+    }
+    Ok(())
+}
+
+pub fn set_last_sync(conn: &Connection, id: &str, at: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE accounts SET last_sync = ?2 WHERE id = ?1",
+        rusqlite::params![id, at],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

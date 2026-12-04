@@ -2,7 +2,7 @@
   // Seitenleiste: Konten mit auf- und zuklappbaren Ordnern (Unterordner über
   // den Hierarchie-Trenner des Servers), lokale Entwürfe und Postausgang.
   import type * as api from "./api";
-  import { folderLabel } from "./format";
+  import { folderLabel, listDate } from "./format";
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
 
@@ -23,6 +23,7 @@
     onlock,
     mode = "mail",
     onmode = () => {},
+    lastSync = {},
   }: {
     accounts: api.Account[];
     folders: Record<string, api.Folder[]>;
@@ -35,6 +36,8 @@
     onlock: () => void;
     mode?: Mode;
     onmode?: (m: Mode) => void;
+    /** Letzter erfolgreicher Abgleich je Konto (Sekunden). */
+    lastSync?: Record<string, number | null>;
   } = $props();
 
   // Auf-/Zuklappen nur für diese Sitzung.
@@ -125,6 +128,10 @@
 
 <aside class="sidebar" aria-label="Postfächer">
   <div class="titlebar" data-tauri-drag-region>
+    <button type="button" class="iconbtn" title="Einstellungen (Strg/⌘ + ,)" aria-label="Einstellungen" onclick={onsettings} data-testid="einstellungen-oben">
+      <Icon name="gear" />
+    </button>
+    <span class="tb-grow"></span>
     {#if firstAccount}
       <button type="button" class="iconbtn" title="Alle Konten abgleichen" aria-label="Alle Konten abgleichen" onclick={() => accounts.forEach((a) => onsync(a.id))}>
         <Icon name="sync" />
@@ -155,7 +162,11 @@
             <Icon name={open ? "chevronDown" : "chevronRight"} size="s" />
             <span class="acc-name">{a.name}</span>
           </button>
-          {#if syncing.has(a.id)}<span class="busy" role="status">Abgleich …</span>{/if}
+          {#if syncing.has(a.id)}
+            <span class="busy spin" role="status" title="Abgleich läuft"><Icon name="sync" size="s" label="Abgleich läuft" /></span>
+          {:else if lastSync[a.id]}
+            <span class="busy" title={`Zuletzt abgeglichen: ${listDate(lastSync[a.id]!)}`} data-testid="zuletzt">{listDate(lastSync[a.id]!)}</span>
+          {/if}
         </div>
         {#if open}
           <ul aria-label={`Ordner von ${a.name}`}>
@@ -284,6 +295,21 @@
   .busy {
     font-size: var(--fs-xs);
     color: var(--text-2);
+    display: inline-flex;
+    align-items: center;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .spin :global(svg) {
+      animation: drehen 1s linear infinite;
+    }
+  }
+  @keyframes drehen {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .tb-grow {
+    flex: 1;
   }
   ul {
     list-style: none;

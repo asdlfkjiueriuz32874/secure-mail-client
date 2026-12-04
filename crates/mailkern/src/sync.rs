@@ -35,6 +35,8 @@ pub struct Report {
     pub removed: usize,
     /// Ordner, deren UIDVALIDITY sich geändert hat (lokal neu geladen).
     pub reset_folders: usize,
+    /// Gesendete Gelesen-Markierungen.
+    pub flags_sent: usize,
 }
 
 pub(crate) fn imap_err(e: async_imap::error::Error) -> Error {
@@ -120,11 +122,44 @@ pub async fn sync_account<D: Db>(
     let folders = db.run(|c| store::local_folders(c, account))?;
     report.folders = folders.len();
 
-    // 2. Nachrichten je Ordner
+    // 2. Eigene Gelesen-Markierungen zuerst an den Server.
+    report.flags_sent = push_seen(session, account, db).await?;
+
+    // 3. Nachrichten je Ordner
     for f in folders.iter().filter(|f| f.selectable) {
         sync_folder(session, account, f.id, &f.name, db, &mut report).await?;
     }
     Ok(report)
+}
+
+/// Sendet lokal vorgemerkte Gelesen-Markierungen (`UID STORE +FLAGS.SILENT
+/// (\Seen)`). Ändert sich die UIDVALIDITY, verfallen die Vormerkungen.
+/// Gibt die Zahl gesendeter Markierungen zurück.
+pub async fn push_seen<D: Db>(session: &mut ImapSession, account: &str, db: &D) -> Result<usize> {
+    let mut sent = 0;
+    for (folder, name) in db.run(|c| store::folders_with_pending_seen(c, account))? {
+        let (known, uids) = db.run(|c| store::pending_seen(c, account, folder))?;
+        if uids.is_empty() {
+            continue;
+        }
+        let mbox = session.select(&name).await.map_err(imap_err)?;
+        if mbox.uid_validity.is_none() || mbox.uid_validity != known {
+            db.run(|c| store::drop_seen_pending(c, account, folder))?;
+            continue;
+        }
+        for chunk in uids.chunks(500) {
+            let _: Vec<Fetch> = session
+                .uid_store(uid_set(chunk), "+FLAGS.SILENT (\\Seen)")
+                .await
+                .map_err(imap_err)?
+                .try_collect()
+                .await
+                .map_err(imap_err)?;
+            db.run(|c| store::clear_seen_pending(c, account, folder, chunk))?;
+            sent += chunk.len();
+        }
+    }
+    Ok(sent)
 }
 
 async fn sync_folder<D: Db>(

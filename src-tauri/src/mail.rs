@@ -9,7 +9,6 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use mailkern::account;
 use mailkern::credentials::{CredentialKey, Service};
@@ -29,8 +28,9 @@ use crate::{AppState, CmdResult};
 /// Ereignis an die Oberfläche: Stand eines Abgleichs.
 pub const EVENT_SYNC: &str = "abgleich";
 
-/// Abstand zwischen automatischen Abgleichen (Konzept: zehn Minuten).
-pub const SYNC_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// Nach eigenen Aktionen (Senden, Löschen, Ordnerwechsel) frühestens so
+/// lange nach dem letzten Abgleich erneut abgleichen.
+pub const ACTION_SYNC_GAP: i64 = 20;
 
 /// Konten, die gerade abgeglichen werden (kein doppelter Lauf).
 #[derive(Default)]
@@ -112,6 +112,7 @@ pub(crate) async fn run_sync(
         {
             crate::notify::new_mail(app, &acc.name, total, &list);
         }
+        let _ = db.run(|c| account::set_last_sync(c, account_id, now()));
         Ok(report)
     }
     .await;
@@ -123,7 +124,26 @@ pub(crate) async fn run_sync(
     result
 }
 
-/// Gleicht alle Konten ab (nach dem Entsperren und alle zehn Minuten).
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Ein Konto vollständig: Abgleich (inkl. vorgemerkter Gelesen-Markierungen),
+/// Postausgang senden, Suchindex nachholen.
+pub(crate) async fn sync_one(app: &AppHandle, state: &AppState, account_id: &str) {
+    let _ = run_sync(app, state, account_id).await;
+    // Wartende Nachrichten senden, fehlende Kopien nachholen.
+    let _ = crate::outbox::process(app, state, account_id).await;
+    // Suchindex für ältere Nachrichten schrittweise nachholen.
+    if let Ok(db) = db(state) {
+        let _ = tauri::async_runtime::spawn_blocking(move || catch_up(&db, 25)).await;
+    }
+}
+
+/// Gleicht alle Konten ab (nach dem Entsperren).
 pub(crate) async fn sync_all(app: &AppHandle, state: &AppState) {
     let Ok(db) = db(state) else { return };
     let Ok(accounts) = db.run(|c| account::list(c)) else {
@@ -131,16 +151,145 @@ pub(crate) async fn sync_all(app: &AppHandle, state: &AppState) {
     };
     for a in accounts {
         // Fehler einzelner Konten melden, die anderen trotzdem abgleichen.
-        let _ = run_sync(app, state, &a.id).await;
-        // Wartende Nachrichten senden, fehlende Kopien nachholen.
-        let _ = crate::outbox::process(app, state, &a.id).await;
-        // Suchindex für ältere Nachrichten schrittweise nachholen.
-        let idx = db.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || catch_up(&idx, 25)).await;
+        sync_one(app, state, &a.id).await;
         if state.vault().is_none_or(|v| !v.is_unlocked()) {
             return;
         }
     }
+}
+
+/// Fällige Konten nach ihrem Takt abgleichen. Vorgemerkte Gelesen-
+/// Markierungen und wartende Nachrichten spätestens nach 60 s erneut.
+pub(crate) async fn sync_due(
+    app: &AppHandle,
+    state: &AppState,
+    attempts: &mut std::collections::HashMap<String, i64>,
+) {
+    let Ok(db) = db(state) else { return };
+    let Ok(infos) = db.run(|c| account::sync_info(c)) else {
+        return;
+    };
+    attempts.retain(|id, _| infos.iter().any(|a| &a.account_id == id));
+    let t = now();
+    for a in infos {
+        let pending = db
+            .run(|c| {
+                Ok(
+                    !store::folders_with_pending_seen(c, &a.account_id)?.is_empty()
+                        || !mailkern::send::queued(c, &a.account_id)?.is_empty(),
+                )
+            })
+            .unwrap_or(false);
+        let attempt = attempts.get(&a.account_id).copied();
+        if !crate::is_due(t, a.last_sync, attempt, a.sync_minutes, pending) {
+            continue;
+        }
+        attempts.insert(a.account_id.clone(), t);
+        sync_one(app, state, &a.account_id).await;
+        if state.vault().is_none_or(|v| !v.is_unlocked()) {
+            return;
+        }
+    }
+}
+
+/// Nach einer eigenen Aktion im Hintergrund abgleichen (Senden, Löschen,
+/// Wechsel in Gesendet/Papierkorb/Postausgang), nicht öfter als alle 20 s.
+pub(crate) fn sync_soon(app: &AppHandle, account_id: &str) {
+    let (app, id) = (app.clone(), account_id.to_owned());
+    tauri::async_runtime::spawn(async move {
+        let state = tauri::Manager::state::<Arc<AppState>>(&app);
+        let Ok(db) = db(&state) else { return };
+        let last = db
+            .run(|c| account::sync_info(c))
+            .ok()
+            .and_then(|v| v.into_iter().find(|i| i.account_id == id))
+            .and_then(|i| i.last_sync);
+        if last.is_some_and(|l| now() - l < ACTION_SYNC_GAP) {
+            return;
+        }
+        sync_one(&app, &state, &id).await;
+    });
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkResult {
+    /// War ungelesen und ist jetzt lokal gelesen.
+    changed: bool,
+}
+
+/// Nachricht als gelesen markieren: lokal sofort, auf dem Server über
+/// den Abgleich (vorgemerkt, auch ohne Netz). Sendet sofort im Hintergrund.
+#[tauri::command]
+pub fn mark_read(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    message_id: i64,
+) -> CmdResult<MarkResult> {
+    let db = db(&state)?;
+    let changed = db
+        .run(|c| store::mark_seen(c, &account_id, message_id))
+        .map_err(kern)?;
+    if changed {
+        let (app, id) = (app.clone(), account_id.clone());
+        tauri::async_runtime::spawn(async move {
+            let st = tauri::Manager::state::<Arc<AppState>>(&app);
+            let _ = push_flags(&st, &id).await;
+        });
+    }
+    Ok(MarkResult { changed })
+}
+
+/// Sendet nur die vorgemerkten Gelesen-Markierungen (ohne vollen Abgleich).
+async fn push_flags(state: &AppState, account_id: &str) -> CmdResult<()> {
+    if !state.running.start(account_id) {
+        return Ok(()); // der laufende Abgleich nimmt sie mit
+    }
+    let r = async {
+        let db = db(state)?;
+        let acc = db.run(|c| account::get(c, account_id)).map_err(kern)?;
+        let password = state
+            .creds
+            .load(&CredentialKey::new(&acc, Service::Imap))
+            .map_err(kern)?
+            .ok_or_else(|| kern(mailkern::Error::MissingCredentials))?;
+        crate::cancellable(state, async {
+            let mut s = imap::connect(&acc.imap, &acc.username, &password, &state.trust).await?;
+            let r = sync::push_seen(&mut s, &acc.id, &db).await;
+            let _ = s.logout().await;
+            r
+        })
+        .await
+        .map(|_| ())
+    }
+    .await;
+    state.running.stop(account_id);
+    r
+}
+
+/// Abgleich-Takt und letzter Abgleich aller Mailkonten.
+#[tauri::command]
+pub fn mail_sync_info(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<account::SyncInfo>> {
+    db(&state)?.run(|c| account::sync_info(c)).map_err(kern)
+}
+
+/// Abgleich-Takt eines Mailkontos (1, 5, 10, 30 oder 60 Minuten).
+#[tauri::command]
+pub fn set_mail_sync_interval(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    minutes: u32,
+) -> CmdResult<()> {
+    db(&state)?
+        .run(|c| account::set_sync_minutes(c, &account_id, minutes))
+        .map_err(kern)
+}
+
+/// Nach einem Ordnerwechsel (Gesendet, Papierkorb, Postausgang): bald abgleichen.
+#[tauri::command]
+pub fn sync_soon_cmd(app: AppHandle, account_id: String) {
+    sync_soon(&app, &account_id);
 }
 
 #[tauri::command]
@@ -149,7 +298,14 @@ pub async fn sync_account(
     state: State<'_, Arc<AppState>>,
     account_id: String,
 ) -> CmdResult<Report> {
-    run_sync(&app, &state, &account_id).await
+    let r = run_sync(&app, &state, &account_id).await;
+    // Danach wartende Nachrichten senden (auch nach Passworteingabe).
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = tauri::Manager::state::<Arc<AppState>>(&app2);
+        let _ = crate::outbox::process(&app2, &st, &account_id).await;
+    });
+    r
 }
 
 #[tauri::command]
@@ -288,6 +444,7 @@ pub async fn read_message(
 /// Welche UIDs und Ordner betroffen sind, ermittelt der Kern aus dem Tresor.
 #[tauri::command]
 pub async fn delete_messages(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     account_id: String,
     folder_id: i64,
@@ -321,5 +478,8 @@ pub async fn delete_messages(
     }
     .await;
     state.running.stop(&acc.id);
+    if result.is_ok() {
+        sync_soon(&app, &acc.id);
+    }
     result
 }

@@ -6,6 +6,7 @@
   // führt die Suche aus) mit Fundort und Ausschnitt.
   import type * as api from "./api";
   import { listDate, listSubject, senderName, snippetParts } from "./format";
+  import { tick } from "svelte";
   import Icon from "./Icon.svelte";
 
   export type ListRow = api.MessageRow & { place?: string; snippet?: string };
@@ -47,6 +48,25 @@
   ];
 
   let listEl = $state<HTMLUListElement | null>(null);
+  let searchEl = $state<HTMLInputElement | null>(null);
+
+  /** Fokus zurück in die Liste (gewählte oder erste Nachricht). */
+  function focusList() {
+    const el =
+      listEl?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]') ??
+      listEl?.querySelector<HTMLElement>('[role="option"]');
+    if (el) el.focus();
+    else searchEl?.blur();
+  }
+
+  // Strg/⌘ + F: Suchfeld.
+  function globalKey(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      searchEl?.focus();
+      searchEl?.select();
+    }
+  }
 
   function key(e: KeyboardEvent) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -60,9 +80,10 @@
   }
 
   function searchKey(e: KeyboardEvent) {
-    if (e.key === "Escape" && query) {
+    if (e.key === "Escape") {
       e.preventDefault();
       query = "";
+      void tick().then(focusList);
     } else if (e.key === "ArrowDown" && messages.length > 0) {
       e.preventDefault();
       listEl?.querySelector<HTMLElement>('[role="option"]')?.focus();
@@ -95,17 +116,28 @@
   );
 </script>
 
+<svelte:window onkeydown={globalKey} />
+
 <section class="list" aria-label="Nachrichten">
   <div class="head" data-tauri-drag-region>
     <div class="t">
       <h2>{title}</h2>
       <span>{subtitle}</span>
     </div>
-    <label class="search">
+    <div class="search" role="search" aria-label="Nachrichten durchsuchen">
       <Icon name="search" size="s" />
-      <span class="sr-only">Nachrichten durchsuchen</span>
-      <input type="search" placeholder="Suchen" bind:value={query} onkeydown={searchKey} data-testid="suche" />
-    </label>
+      <label class="sr-only" for="nachrichten-suche">Nachrichten durchsuchen</label>
+      <input
+        id="nachrichten-suche"
+        type="search"
+        placeholder="Suchen"
+        title="Suchen (Strg/⌘ + F)"
+        bind:value={query}
+        bind:this={searchEl}
+        onkeydown={searchKey}
+        data-testid="suche"
+      />
+    </div>
     {#if readerCollapsed}
       <button
         type="button"
@@ -212,7 +244,8 @@
     background: var(--bg-toolbar);
   }
   .t {
-    flex: 1;
+    flex: 0 1 auto;
+    max-width: 45%;
     min-width: 0;
     display: grid;
   }
@@ -230,17 +263,19 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  /* Suchfeld füllt die restliche Breite der Kopfzeile (folgt der
+     Spaltenbreite, auch beim Ziehen und bei eingeklapptem Lesebereich). */
   .search {
     display: flex;
     align-items: center;
     gap: 6px;
     height: 28px;
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-m);
     padding: 0 10px;
     background: var(--bg-subtle);
     color: var(--text-2);
-    width: 150px;
-    flex: none;
+    flex: 1 1 0;
+    min-width: 0;
   }
   .search:focus-within {
     outline: 2px solid var(--focus);
