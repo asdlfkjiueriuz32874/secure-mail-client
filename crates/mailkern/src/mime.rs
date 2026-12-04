@@ -204,10 +204,22 @@ pub fn view(raw: &[u8]) -> Result<View> {
 }
 
 /// Ein Anhang zum Speichern: bereinigter Name, Typ, Inhalt.
+#[derive(Clone)]
 pub struct Attachment {
     pub name: String,
     pub mime: String,
     pub data: zeroize::Zeroizing<Vec<u8>>,
+}
+
+/// Ohne Inhalt (nie Anhangsdaten in Logs oder Fehlermeldungen).
+impl std::fmt::Debug for Attachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attachment")
+            .field("name", &self.name)
+            .field("mime", &self.mime)
+            .field("size", &self.data.len())
+            .finish()
+    }
 }
 
 /// Name der HTML-Fassung in der Anhangliste.
@@ -281,6 +293,30 @@ pub fn reply_subject(subject: &str) -> String {
     } else {
         format!("Re: {subject}")
     }
+}
+
+/// Betreff einer Weiterleitung („WG: …“, ohne Doppelung).
+pub fn forward_subject(subject: &str) -> String {
+    let subject = clean_header(subject);
+    let l = subject.to_lowercase();
+    if l.starts_with("wg:") || l.starts_with("fwd:") || l.starts_with("fw:") {
+        subject
+    } else {
+        format!("WG: {subject}")
+    }
+}
+
+/// Echte Anhänge einer Nachricht (ohne die HTML-Fassung „Nachricht.html“).
+pub fn real_attachments(raw: &[u8]) -> Result<Vec<Attachment>> {
+    let m = parse(raw)?;
+    Ok(m.attachments()
+        .take(MAX_PARTS)
+        .map(|p| Attachment {
+            name: clean_filename(p.attachment_name().unwrap_or("")),
+            mime: mime_of(p),
+            data: zeroize::Zeroizing::new(p.contents().to_vec()),
+        })
+        .collect())
 }
 
 /// Zitat mit „> “ (höchstens 2000 Zeilen).

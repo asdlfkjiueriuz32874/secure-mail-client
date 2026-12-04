@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-forward-info"
+description = "Enables the forward_info command without any pre-configured scope."
+commands.allow = ["forward_info"]
+
+[[permission]]
+identifier = "deny-forward-info"
+description = "Denies the forward_info command without any pre-configured scope."
+commands.deny = ["forward_info"]

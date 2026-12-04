@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -479,6 +479,20 @@ const MIGRATIONS: &[&str] = &[
      CREATE UNIQUE INDEX dav_accounts_one_local ON dav_accounts(local) WHERE local = 1;",
     // 13: HTML-Entwürfe (bereinigtes HTML aus dem Editor; NULL = reiner Text).
     "ALTER TABLE drafts ADD COLUMN html TEXT;",
+    // 14: Entschlüsselte Kopien für die Suche (nur bei bewusster Wahl,
+    // Entscheidung des Inhabers). Die Kopie hängt an der Nachricht und wird
+    // mit ihr gelöscht. `decrypt_state`: 0 offen, 1 Kopie liegt vor,
+    // 2 nicht entschlüsselbar. Weiterleitungen: Bezug im Entwurf.
+    "CREATE TABLE decrypted_copies (
+         message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+         subject    TEXT NOT NULL,
+         body       TEXT NOT NULL,
+         created    INTEGER NOT NULL DEFAULT (unixepoch())
+     );
+     ALTER TABLE messages ADD COLUMN decrypt_state INTEGER NOT NULL DEFAULT 0
+         CHECK (decrypt_state IN (0, 1, 2));
+     CREATE INDEX messages_decrypt_open ON messages(id) WHERE encrypted = 1 AND decrypt_state = 0;
+     ALTER TABLE drafts ADD COLUMN forward_of INTEGER;",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

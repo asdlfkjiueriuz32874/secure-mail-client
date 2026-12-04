@@ -167,6 +167,7 @@ fn schutzpflicht_bleibt_beim_aendern() {
         protected: true,
         in_reply_to: Some("<1@example.org>".into()),
         references: vec!["<0@example.org>".into(), "<1@example.org>".into()],
+        ..Default::default()
     };
     let id =
         e.db.run(|c| drafts::insert(c, &e.a.id, &inhalt(), &meta))

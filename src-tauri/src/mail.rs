@@ -141,6 +141,8 @@ pub(crate) async fn sync_one(app: &AppHandle, state: &AppState, account_id: &str
     if let Ok(db) = db(state) {
         let _ = tauri::async_runtime::spawn_blocking(move || catch_up(&db, 25)).await;
     }
+    // Entschlüsselte Kopien für die Suche (nur wenn eingeschaltet).
+    crate::crypto::index_encrypted(state).await;
 }
 
 /// Gleicht alle Konten ab (nach dem Entsperren).
@@ -362,6 +364,8 @@ pub async fn search_messages(
     account_id: Option<String>,
     folder_id: Option<i64>,
 ) -> CmdResult<SearchResult> {
+    // Ausstehende entschlüsselte Kopien zuerst (nur wenn eingeschaltet).
+    crate::crypto::index_encrypted(&state).await;
     let db = db(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
         let pending = catch_up(&db, 5)?;

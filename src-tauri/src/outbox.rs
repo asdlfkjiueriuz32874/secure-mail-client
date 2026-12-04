@@ -108,6 +108,12 @@ pub struct DraftInput {
     /// erzeugt daraus die Textfassung.
     #[serde(default)]
     html: Option<String>,
+    /// Weitergeleitete lokale Nachricht.
+    #[serde(default)]
+    forward_of: Option<i64>,
+    /// Anhänge der weitergeleiteten Nachricht mitsenden.
+    #[serde(default)]
+    forward_attachments: bool,
 }
 
 /// Schlüsselstatus für das Schreibfenster.
@@ -139,9 +145,26 @@ pub async fn send_message(
         Some(id) => db.run(|c| drafts::get(c, &acc.id, id)).map_err(kern)?.meta,
         None => ReplyMeta::default(),
     };
-    let meta = match (meta.reply_to, draft.reply_to) {
-        (None, Some(mid)) if !meta.protected => crate::drafts::reply_meta(&db, &acc.id, mid)?,
+    let meta = match (
+        meta.reply_to,
+        meta.forward_of,
+        draft.reply_to,
+        draft.forward_of,
+    ) {
+        (None, None, Some(mid), _) if !meta.protected => {
+            crate::drafts::reply_meta(&db, &acc.id, mid)?
+        }
+        (None, None, None, Some(mid)) if !meta.protected => {
+            crate::drafts::forward_meta(&db, &acc.id, mid)?
+        }
         _ => meta,
+    };
+    // Weiterleiten: Anhänge holt der Kern aus der Originalnachricht (bei
+    // verschlüsselten aus dem Klartext, nur im Arbeitsspeicher). Die
+    // Oberfläche liefert nie Anhangsdaten.
+    let attachments = match meta.forward_of {
+        Some(mid) if draft.forward_attachments => forward_attachments(&db, &acc.id, mid).await?,
+        _ => Vec::new(),
     };
     let (in_reply_to, references, protected_reply) =
         (meta.in_reply_to, meta.references, meta.protected);
@@ -171,6 +194,7 @@ pub async fn send_message(
         references,
         calendar: None,
         html: draft.html,
+        attachments,
     };
     let acc2 = acc.clone();
     let items = tauri::async_runtime::spawn_blocking(move || {
@@ -267,6 +291,55 @@ pub async fn reply_info(
     let publics = db.run(|c| keystore::public_keys(c)).map_err(kern)?;
     let raw = Zeroizing::new(raw);
     tauri::async_runtime::spawn_blocking(move || pgpmime::reply_info(&raw, &secrets, &publics))
+        .await
+        .map_err(|_| "Interner Fehler.".to_owned())?
+        .map_err(kern)
+}
+
+async fn forward_attachments(
+    db: &VaultDb,
+    account_id: &str,
+    message_id: i64,
+) -> CmdResult<Vec<mailkern::mime::Attachment>> {
+    let raw = db
+        .run(|c| store::message_raw(c, account_id, message_id))
+        .map_err(kern)?
+        .ok_or(
+            "Die weitergeleitete Nachricht ist nicht mehr vorhanden. Bitte ohne Anhänge senden.",
+        )?;
+    let secrets = db
+        .run(|c| keystore::secret_keys(c, account_id))
+        .map_err(kern)?;
+    let publics = db.run(|c| keystore::public_keys(c)).map_err(kern)?;
+    let raw = Zeroizing::new(raw);
+    tauri::async_runtime::spawn_blocking(move || {
+        pgpmime::forward_attachments(&raw, &secrets, &publics)
+    })
+    .await
+    .map_err(|_| "Interner Fehler.".to_owned())?
+    .map_err(kern)
+}
+
+/// Vorlage zum Weiterleiten (Betreff „WG: …“, Kopfangaben und Text als
+/// Zitat, Anhangliste). Bei verschlüsselten Nachrichten aus dem
+/// entschlüsselten Inhalt; die Vorlage trägt dann `encrypted`.
+#[tauri::command]
+pub async fn forward_info(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    message_id: i64,
+) -> CmdResult<pgpmime::ForwardInfo> {
+    let db = db(&state)?;
+    let raw = db
+        .run(|c| store::message_raw(c, &account_id, message_id))
+        .map_err(kern)?
+        .ok_or_else(|| kern(mailkern::Error::MessageTooLarge))?;
+    let secrets = db
+        .run(|c| keystore::secret_keys(c, &account_id))
+        .map_err(kern)?;
+    let publics = db.run(|c| keystore::public_keys(c)).map_err(kern)?;
+    let raw = Zeroizing::new(raw);
+    tauri::async_runtime::spawn_blocking(move || pgpmime::forward_info(&raw, &secrets, &publics))
         .await
         .map_err(|_| "Interner Fehler.".to_owned())?
         .map_err(kern)

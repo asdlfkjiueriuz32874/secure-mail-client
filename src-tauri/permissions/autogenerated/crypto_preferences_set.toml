@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-crypto-preferences-set"
+description = "Enables the crypto_preferences_set command without any pre-configured scope."
+commands.allow = ["crypto_preferences_set"]
+
+[[permission]]
+identifier = "deny-crypto-preferences-set"
+description = "Denies the crypto_preferences_set command without any pre-configured scope."
+commands.deny = ["crypto_preferences_set"]

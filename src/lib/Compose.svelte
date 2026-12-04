@@ -3,6 +3,7 @@
   import * as api from "./api";
   import { fingerprint, keyProblemLabel, splitRecipients, textToHtml, type ComposeDraft } from "./format";
   import HtmlEditor from "./HtmlEditor.svelte";
+  import Icon from "./Icon.svelte";
 
   let {
     accountId,
@@ -50,7 +51,9 @@
         // Antwort: leerer Absatz oben, darunter Einleitung und Zitat als
         // Blockzitat (aus dem Textteil der Originalnachricht, maskiert).
         editorInit =
-          initial.replyTo !== null ? `<p></p>${textToHtml(initial.body.trimStart())}` : textToHtml(initial.body);
+          initial.replyTo !== null || initial.forwardOf !== null
+            ? `<p></p>${textToHtml(initial.body.trimStart())}`
+            : textToHtml(initial.body);
       }
       html = format === "html" ? editorInit : "";
       editorKey++;
@@ -71,6 +74,17 @@
   let error = $state("");
 
   let check = $state<api.KeyCheck | null>(null);
+  // Einstellung „Automatisch verschlüsseln, wenn Schlüssel vorhanden“.
+  let autoEncrypt = $state(true);
+  // Anhänge der weitergeleiteten Nachricht mitsenden.
+  let withAttachments = $state(true);
+  api.cryptoPreferencesGet().then(
+    (p) => {
+      autoEncrypt = p.autoEncrypt;
+      if (!chosen && check) encrypt = autoEncrypt && check.canEncrypt;
+    },
+    () => {},
+  );
   // Empfängerliste, zu der `check` gehört.
   let checkedFor = $state<string | null>(null);
   let checking = 0;
@@ -92,7 +106,7 @@
         check = c;
         checkedFor = list.join("\n");
         if (!chosen) {
-          encrypt = c.canEncrypt;
+          encrypt = autoEncrypt && c.canEncrypt;
           sign = c.canSign;
         }
         if (initial.encrypted) encrypt = true;
@@ -165,7 +179,7 @@
       if (closed || snap === lastSaved) return;
       if (draftId === null && empty) return;
       try {
-        draftId = await api.saveDraft(accountId, draftId, initial.replyTo, data);
+        draftId = await api.saveDraft(accountId, draftId, initial.replyTo, data, initial.forwardOf);
         lastSaved = snap;
         savedAt = new Date();
       } catch (e) {
@@ -230,6 +244,8 @@
         encrypt: willEncrypt,
         sign,
         html: format === "html" ? html : null,
+        forwardOf: initial.forwardOf,
+        forwardAttachments: initial.forwardOf !== null && withAttachments,
       });
       onDone();
     } catch (e) {
@@ -242,7 +258,24 @@
 </script>
 
 <form class="compose" onsubmit={(e) => { e.preventDefault(); send(); }}>
-  <h2>{initial.replyTo !== null ? "Antwort" : "Neue Nachricht"}</h2>
+  <div class="headrow">
+    <h2>{initial.replyTo !== null ? "Antwort" : initial.forwardOf !== null ? "Weiterleiten" : "Neue Nachricht"}</h2>
+    <!-- Status, wie die Nachricht gesendet wird (außerhalb des Inhalts). -->
+    <span
+      class="lockpill"
+      class:on={willEncrypt && !blocked}
+      role="status"
+      aria-label={blocked
+        ? "Senden gesperrt: Diese Nachricht darf nur verschlüsselt gesendet werden"
+        : willEncrypt
+          ? "Nachricht wird verschlüsselt gesendet"
+          : "Nachricht wird unverschlüsselt gesendet"}
+      data-testid="schloss-status"
+    >
+      <Icon name={willEncrypt ? "lock" : "unlock"} size="s" />
+      {blocked ? "Gesperrt" : willEncrypt ? "Verschlüsselt" : "Unverschlüsselt"}
+    </span>
+  </div>
   <label>An <input bind:value={to} placeholder="name@example.org, …" /></label>
   <label>Cc <input bind:value={cc} /></label>
   {#if showBcc}
@@ -278,6 +311,23 @@
     <textarea bind:value={body} rows="14" aria-labelledby="text-label" data-testid="text-eingabe"></textarea>
   {/if}
 
+  {#if initial.forwardOf !== null}
+    <div class="fwd" data-testid="weiterleitung-anhaenge">
+      {#if initial.forwardAttachments.length > 0}
+        <label class="check">
+          <input type="checkbox" bind:checked={withAttachments} data-testid="anhaenge-mitsenden" />
+          Anhänge mitsenden ({initial.forwardAttachments.length}):
+          {initial.forwardAttachments.map((a) => a.name).join(", ")}
+        </label>
+      {:else if initial.draftId !== null}
+        <label class="check">
+          <input type="checkbox" bind:checked={withAttachments} data-testid="anhaenge-mitsenden" />
+          Anhänge der weitergeleiteten Nachricht mitsenden
+        </label>
+      {/if}
+    </div>
+  {/if}
+
   <fieldset class="protection" data-testid="schutz">
     <legend>Schutz</legend>
     <label class="check">
@@ -305,7 +355,9 @@
       <p class="hint">Für dieses Konto ist kein gültiger eigener Schlüssel vorhanden. Verschlüsseln und Signieren sind erst nach dem Import eines eigenen privaten Schlüssels möglich.</p>
     {/if}
     {#if protectedReply}
-      <p class="hint" data-testid="schutzpflicht">Antwort auf eine verschlüsselte Nachricht: Sie wird nur verschlüsselt gesendet.</p>
+      <p class="hint" data-testid="schutzpflicht">
+        {initial.forwardOf !== null ? "Weiterleitung" : "Antwort auf"} einer verschlüsselten Nachricht: Sie wird nur verschlüsselt gesendet.
+      </p>
     {/if}
 
     {#if encrypt && check}
@@ -394,6 +446,37 @@
   }
   h2 {
     margin: 0;
+  }
+  .headrow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+  }
+  .lockpill {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 2px var(--sp-2);
+    border-radius: 999px;
+    font-size: var(--fs-s);
+    font-weight: 600;
+    background: var(--warn-bg);
+    color: var(--warn);
+  }
+  .lockpill.on {
+    background: var(--ok-bg);
+    color: var(--ok);
+  }
+  .fwd {
+    display: grid;
+    gap: var(--sp-1);
+  }
+  .fwd .check {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    color: var(--text);
   }
   .bodyhead {
     display: flex;

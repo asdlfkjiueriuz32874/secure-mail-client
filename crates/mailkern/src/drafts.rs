@@ -46,6 +46,8 @@ pub struct ReplyMeta {
     pub in_reply_to: Option<String>,
     #[serde(skip)]
     pub references: Vec<String>,
+    /// Weitergeleitete lokale Nachricht (Anhänge holt der Kern beim Senden).
+    pub forward_of: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -104,8 +106,8 @@ pub fn insert(conn: &Connection, account: &str, d: &DraftData, meta: &ReplyMeta)
     }
     conn.execute(
         "INSERT INTO drafts (account_id, to_addrs, cc_addrs, bcc_addrs, subject, body,
-                             encrypt, sign, reply_to, protected, in_reply_to, refs, html)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                             encrypt, sign, reply_to, protected, in_reply_to, refs, html, forward_of)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             account,
             d.to,
@@ -120,6 +122,7 @@ pub fn insert(conn: &Connection, account: &str, d: &DraftData, meta: &ReplyMeta)
             meta.in_reply_to,
             meta.references.join(" "),
             html,
+            meta.forward_of,
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -146,7 +149,7 @@ pub fn update(conn: &Connection, account: &str, id: i64, d: &DraftData) -> Resul
 pub fn get(conn: &Connection, account: &str, id: i64) -> Result<StoredDraft> {
     conn.query_row(
         "SELECT to_addrs, cc_addrs, bcc_addrs, subject, body, encrypt, sign,
-                reply_to, protected, in_reply_to, refs, updated, html
+                reply_to, protected, in_reply_to, refs, updated, html, forward_of
          FROM drafts WHERE id = ?1 AND account_id = ?2",
         params![id, account],
         |r| {
@@ -168,6 +171,7 @@ pub fn get(conn: &Connection, account: &str, id: i64) -> Result<StoredDraft> {
                     protected: r.get(8)?,
                     in_reply_to: r.get(9)?,
                     references: refs.split_whitespace().map(str::to_owned).collect(),
+                    forward_of: r.get(13)?,
                 },
                 updated: r.get(11)?,
             })
@@ -213,5 +217,16 @@ pub fn reply_meta(message_id: i64, raw: &[u8]) -> Result<ReplyMeta> {
         protected: crate::openpgp::pgpmime::is_encrypted(raw),
         in_reply_to: info.message_id,
         references: info.references,
+        forward_of: None,
     })
+}
+
+/// Bezug einer Weiterleitung: geschützt, wenn das Original verschlüsselt war
+/// („Geschütztes Zitat nie unverschlüsselt“, gilt wie bei Antworten).
+pub fn forward_meta(message_id: i64, raw: &[u8]) -> ReplyMeta {
+    ReplyMeta {
+        protected: crate::openpgp::pgpmime::is_encrypted(raw),
+        forward_of: Some(message_id),
+        ..Default::default()
+    }
 }

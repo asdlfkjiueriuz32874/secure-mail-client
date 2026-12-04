@@ -2,6 +2,7 @@
 
 mod accounts;
 mod attachments;
+mod crypto;
 mod dav;
 mod drafts;
 mod invite;
@@ -471,6 +472,9 @@ pub fn run() {
             invite::invite_respond,
             invite::invite_calendar_get,
             invite::invite_calendar_set,
+            crypto::crypto_preferences_get,
+            crypto::crypto_preferences_set,
+            outbox::forward_info,
             notify::notify_preferences_get,
             mail::mark_read,
             mail::mail_sync_info,

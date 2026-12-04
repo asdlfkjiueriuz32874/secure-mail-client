@@ -193,6 +193,9 @@ export interface DraftInput {
   /** HTML aus dem Editor; `null` bei „Nur Text“. Der Kern bereinigt es
    *  (Allowlist) und erzeugt daraus die Textfassung. */
   html: string | null;
+  /** Weitergeleitete lokale Nachricht; Anhänge holt der Kern. */
+  forwardOf?: number | null;
+  forwardAttachments?: boolean;
 }
 
 /** Entwurfsinhalt (Empfängerfelder als eingegebener Text). */
@@ -263,6 +266,27 @@ export interface ReplyInfo {
   encrypted: boolean;
 }
 
+// Etappe 12: Verschlüsselung und Weiterleiten
+export interface CryptoPrefs {
+  autoEncrypt: boolean;
+  searchEncrypted: boolean;
+  pendingCopies: number;
+}
+export const cryptoPreferencesGet = () => invoke<CryptoPrefs>("crypto_preferences_get");
+export const cryptoPreferencesSet = (autoEncrypt: boolean, searchEncrypted: boolean) =>
+  invoke<CryptoPrefs>("crypto_preferences_set", { autoEncrypt, searchEncrypted });
+
+export interface ForwardInfo {
+  subject: string;
+  quote: string;
+  from: string;
+  /** Original war verschlüsselt: Weiterleitung nur verschlüsselt. */
+  encrypted: boolean;
+  attachments: { index: number; name: string; mime: string; size: number }[];
+}
+export const forwardInfo = (accountId: string, messageId: number) =>
+  invoke<ForwardInfo>("forward_info", { accountId, messageId });
+
 export const sendMessage = (accountId: string, draft: DraftInput) =>
   invoke<number>("send_message", { accountId, draft });
 export const listOutbox = (accountId: string) => invoke<OutboxItem[]>("list_outbox", { accountId });
@@ -297,8 +321,8 @@ export const deleteMessages = (accountId: string, folderId: number, messageIds: 
   invoke<DeleteOutcome>("delete_messages", { accountId, folderId, messageIds, permanent });
 export const listDrafts = (accountId: string) => invoke<DraftSummary[]>("list_drafts", { accountId });
 export const openDraft = (accountId: string, id: number) => invoke<StoredDraft>("open_draft", { accountId, id });
-export const saveDraft = (accountId: string, id: number | null, replyTo: number | null, draft: DraftFields) =>
-  invoke<number>("save_draft", { accountId, id, replyTo, draft });
+export const saveDraft = (accountId: string, id: number | null, replyTo: number | null, draft: DraftFields, forwardOf: number | null = null) =>
+  invoke<number>("save_draft", { accountId, id, replyTo, forwardOf, draft });
 export const deleteDraft = (accountId: string, id: number) => invoke<void>("delete_draft", { accountId, id });
 export const checkRecipients = (accountId: string, addresses: string[]) =>
   invoke<KeyCheck>("check_recipients", { accountId, addresses });
