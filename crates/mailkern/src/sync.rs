@@ -176,6 +176,144 @@ pub async fn push_seen<D: Db>(session: &mut ImapSession, account: &str, db: &D) 
     Ok(sent)
 }
 
+/// Lädt die angegebenen Nachrichten (Größe zuerst; zu große nur mit Kopf).
+/// Der Ordner muss ausgewählt sein. Gibt die Zahl neu abgelegter zurück.
+async fn download<D: Db>(
+    session: &mut ImapSession,
+    account: &str,
+    folder: i64,
+    uidvalidity: u32,
+    uids: &[u32],
+    db: &D,
+) -> Result<usize> {
+    let mut added = 0;
+    for chunk in uids.chunks(BATCH) {
+        // Erst Größen, dann nur passende Nachrichten vollständig laden.
+        let sizes: Vec<Fetch> = session
+            .uid_fetch(uid_set(chunk), "(UID RFC822.SIZE)")
+            .await
+            .map_err(imap_err)?
+            .try_collect()
+            .await
+            .map_err(imap_err)?;
+        let mut small = Vec::new();
+        let mut large = Vec::new();
+        for f in &sizes {
+            let Some(uid) = f.uid else { continue };
+            if (f.size.unwrap_or(u32::MAX) as usize) <= mime::MAX_MESSAGE {
+                small.push(uid);
+            } else {
+                large.push(uid);
+            }
+        }
+
+        let mut msgs = Vec::new();
+        if !small.is_empty() {
+            let full: Vec<Fetch> = session
+                .uid_fetch(
+                    uid_set(&small),
+                    "(UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[])",
+                )
+                .await
+                .map_err(imap_err)?
+                .try_collect()
+                .await
+                .map_err(imap_err)?;
+            for f in &full {
+                let Some(uid) = f.uid else { continue };
+                if !small.contains(&uid) {
+                    continue; // nicht angefordert
+                }
+                let raw = f.body().map(<[u8]>::to_vec);
+                if raw.as_ref().is_some_and(|r| r.len() > mime::MAX_MESSAGE) {
+                    continue;
+                }
+                msgs.push(NewMessage {
+                    uid,
+                    flags: flags_string(f.flags()),
+                    size: f.size.unwrap_or(0),
+                    internal_date: f.internal_date().map(|d| d.timestamp()),
+                    raw,
+                    header: None,
+                });
+            }
+        }
+        if !large.is_empty() {
+            let heads: Vec<Fetch> = session
+                .uid_fetch(
+                    uid_set(&large),
+                    "(UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])",
+                )
+                .await
+                .map_err(imap_err)?
+                .try_collect()
+                .await
+                .map_err(imap_err)?;
+            for f in &heads {
+                let Some(uid) = f.uid else { continue };
+                if !large.contains(&uid) {
+                    continue;
+                }
+                msgs.push(NewMessage {
+                    uid,
+                    flags: flags_string(f.flags()),
+                    size: f.size.unwrap_or(0),
+                    internal_date: f.internal_date().map(|d| d.timestamp()),
+                    raw: None,
+                    header: f.header().map(|h| h[..h.len().min(256 * 1024)].to_vec()),
+                });
+            }
+        }
+        added += db.run(|c| store::insert_messages(c, account, folder, uidvalidity, msgs))?;
+    }
+
+    Ok(added)
+}
+
+/// Höchstzahl Treffer der Server-Suche, die nachgeladen werden.
+pub const MAX_SERVER_HITS: usize = 200;
+
+/// Server-Suche in einem Ordner (IMAP `UID SEARCH`, nur lesend über
+/// EXAMINE). Treffer, die lokal fehlen, werden wie beim Abgleich geladen.
+/// Gibt die UIDs der Treffer zurück (neueste zuerst, höchstens
+/// [`MAX_SERVER_HITS`]). Geänderte UIDVALIDITY: Abbruch, nichts übernommen.
+pub async fn server_search<D: Db>(
+    session: &mut ImapSession,
+    account: &str,
+    folder: i64,
+    name: &str,
+    criteria: &str,
+    db: &D,
+) -> Result<Vec<u32>> {
+    let mbox = session.examine(name).await.map_err(imap_err)?;
+    let uidvalidity = mbox.uid_validity.ok_or(Error::Protocol)?;
+    let known = db.run(|c| store::folder_uidvalidity(c, account, folder))?;
+    if known != Some(uidvalidity) {
+        return Err(Error::UidValidityChanged);
+    }
+    let mut found: Vec<u32> = session
+        .uid_search(criteria)
+        .await
+        .map_err(imap_err)?
+        .into_iter()
+        .collect();
+    found.sort_unstable_by(|a, b| b.cmp(a));
+    found.truncate(MAX_SERVER_HITS);
+    let local: HashSet<u32> = db
+        .run(|c| store::local_uids(c, account, folder))?
+        .into_iter()
+        .collect();
+    let missing: Vec<u32> = found
+        .iter()
+        .copied()
+        .filter(|u| !local.contains(u))
+        .collect();
+    if !missing.is_empty() {
+        download(session, account, folder, uidvalidity, &missing, db).await?;
+    }
+    Ok(found)
+}
+
 async fn sync_folder<D: Db>(
     session: &mut ImapSession,
     account: &str,
@@ -259,86 +397,7 @@ async fn sync_folder<D: Db>(
     new.sort_unstable_by(|a, b| b.cmp(a));
     new.truncate(MAX_NEW_PER_FOLDER);
 
-    for chunk in new.chunks(BATCH) {
-        // Erst Größen, dann nur passende Nachrichten vollständig laden.
-        let sizes: Vec<Fetch> = session
-            .uid_fetch(uid_set(chunk), "(UID RFC822.SIZE)")
-            .await
-            .map_err(imap_err)?
-            .try_collect()
-            .await
-            .map_err(imap_err)?;
-        let mut small = Vec::new();
-        let mut large = Vec::new();
-        for f in &sizes {
-            let Some(uid) = f.uid else { continue };
-            if (f.size.unwrap_or(u32::MAX) as usize) <= mime::MAX_MESSAGE {
-                small.push(uid);
-            } else {
-                large.push(uid);
-            }
-        }
-
-        let mut msgs = Vec::new();
-        if !small.is_empty() {
-            let full: Vec<Fetch> = session
-                .uid_fetch(
-                    uid_set(&small),
-                    "(UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[])",
-                )
-                .await
-                .map_err(imap_err)?
-                .try_collect()
-                .await
-                .map_err(imap_err)?;
-            for f in &full {
-                let Some(uid) = f.uid else { continue };
-                if !small.contains(&uid) {
-                    continue; // nicht angefordert
-                }
-                let raw = f.body().map(<[u8]>::to_vec);
-                if raw.as_ref().is_some_and(|r| r.len() > mime::MAX_MESSAGE) {
-                    continue;
-                }
-                msgs.push(NewMessage {
-                    uid,
-                    flags: flags_string(f.flags()),
-                    size: f.size.unwrap_or(0),
-                    internal_date: f.internal_date().map(|d| d.timestamp()),
-                    raw,
-                    header: None,
-                });
-            }
-        }
-        if !large.is_empty() {
-            let heads: Vec<Fetch> = session
-                .uid_fetch(
-                    uid_set(&large),
-                    "(UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])",
-                )
-                .await
-                .map_err(imap_err)?
-                .try_collect()
-                .await
-                .map_err(imap_err)?;
-            for f in &heads {
-                let Some(uid) = f.uid else { continue };
-                if !large.contains(&uid) {
-                    continue;
-                }
-                msgs.push(NewMessage {
-                    uid,
-                    flags: flags_string(f.flags()),
-                    size: f.size.unwrap_or(0),
-                    internal_date: f.internal_date().map(|d| d.timestamp()),
-                    raw: None,
-                    header: f.header().map(|h| h[..h.len().min(256 * 1024)].to_vec()),
-                });
-            }
-        }
-        report.new_messages +=
-            db.run(|c| store::insert_messages(c, account, folder, uidvalidity, msgs))?;
-    }
+    report.new_messages += download(session, account, folder, uidvalidity, &new, db).await?;
 
     db.run(|c| store::set_uidnext(c, account, folder, mbox.uid_next))?;
     // Erst nach vollständigem Abgleich merken (Abbruch: nächstes Mal neu).

@@ -21,6 +21,8 @@
     "allow-backup-create",
     "allow-backup-restore",
     "allow-vault-reset",
+    "allow-html-view",
+    "allow-open-link",
     "allow-list-accounts",
     "allow-add-account",
     "allow-delete-account",
@@ -47,6 +49,7 @@
     "allow-set-key-drop",
     "allow-delete-messages",
     "allow-search-messages",
+    "allow-server-search",
     "allow-dav-list-accounts",
     "allow-dav-add-account",
     "allow-dav-delete-account",
@@ -102,6 +105,11 @@
     "allow-import-keys-file",
     "allow-import-keys-pending",
     "allow-cancel-key-import",
-    "allow-delete-key"
+    "allow-delete-key",
+    "allow-generate-key",
+    "allow-export-key",
+    "allow-autocrypt-get",
+    "allow-autocrypt-set",
+    "allow-autocrypt-import"
   ]
 }

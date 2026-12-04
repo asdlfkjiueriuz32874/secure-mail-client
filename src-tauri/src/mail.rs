@@ -382,6 +382,40 @@ pub async fn search_messages(
     .map_err(|_| "Interner Fehler.".to_owned())?
 }
 
+/// Server-Suche (IMAP `UID SEARCH`) in einem Ordner. Die Oberfläche zeigt
+/// Konto und Ordner vorher an; der Nutzer löst die Suche ausdrücklich aus.
+/// Suchbegriffe gehen an den Server dieses Kontos, werden aber weder
+/// gespeichert noch protokolliert. Fehlende Treffer werden geladen.
+#[tauri::command]
+pub async fn server_search(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    folder_id: i64,
+    query: String,
+) -> CmdResult<SearchResult> {
+    let q = mailkern::search::parse(&query).map_err(kern)?;
+    let criteria = mailkern::search::imap_criteria(&q).ok_or_else(|| {
+        "Für die Server-Suche bitte ein Wort oder einen Filter wie from:, to:, subject:, after: angeben."
+            .to_owned()
+    })?;
+    let db0 = db(&state)?;
+    let name = db0
+        .run(|c| mailkern::store::selectable_folder_name(c, &account_id, folder_id))
+        .map_err(kern)?;
+    let uids = with_session(&app, &state, &account_id, move |db, s, acc| {
+        Box::pin(async move {
+            mailkern::sync::server_search(s, acc, folder_id, &name, &criteria, db).await
+        })
+    })
+    .await?;
+    let has_attachment = q.has_attachment;
+    let hits = db0
+        .run(|c| mailkern::search::hits_for_uids(c, &account_id, folder_id, &uids, has_attachment))
+        .map_err(kern)?;
+    Ok(SearchResult { hits, pending: 0 })
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadResult {
@@ -390,6 +424,9 @@ pub struct ReadResult {
     view: Option<View>,
     /// Verschlüsselung und Signaturen; getrennt vom Inhalt anzuzeigen.
     crypto: Option<Crypto>,
+    /// Per Autocrypt angebotener Schlüssel des Absenders (nur Anzeige;
+    /// übernommen wird erst nach Bestätigung).
+    autocrypt: Option<mailkern::openpgp::autocrypt::Offer>,
 }
 
 /// Öffnet eine Nachricht des Kontos: entschlüsselt mit den privaten
@@ -429,16 +466,27 @@ pub async fn read_message(
             state: "too_large",
             view: None,
             crypto: None,
+            autocrypt: None,
         },
-        Some(Ok(o)) => ReadResult {
-            state: "ok",
-            view: Some(o.view),
-            crypto: Some(o.crypto),
-        },
+        Some(Ok(o)) => {
+            let autocrypt = db
+                .run(|c| match store::message_raw(c, &account_id, message_id)? {
+                    Some(raw) => mailkern::openpgp::autocrypt::offer(c, &raw, keystore::now()),
+                    None => Ok(None),
+                })
+                .unwrap_or(None);
+            ReadResult {
+                state: "ok",
+                view: Some(o.view),
+                crypto: Some(o.crypto),
+                autocrypt,
+            }
+        }
         Some(Err(_)) => ReadResult {
             state: "unparsable",
             view: None,
             crypto: None,
+            autocrypt: None,
         },
     })
 }

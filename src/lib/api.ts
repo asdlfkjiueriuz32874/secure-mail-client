@@ -172,8 +172,33 @@ export interface MessageView {
   text: string;
   truncated: boolean;
   fromHtml: boolean;
+  /** Es gibt eine HTML-Fassung (abgeschottete Ansicht möglich). */
+  hasHtml: boolean;
   attachments: AttachmentInfo[];
 }
+
+/** Link aus der HTML-Fassung; das Ziel wird vor dem Öffnen angezeigt. */
+export interface HtmlLink {
+  number: number;
+  href: string;
+  text: string;
+  /** mailto: Adresse für das Schreibfenster. */
+  mail: string | null;
+}
+
+export interface HtmlView {
+  /** Adresse für den abgeschotteten Rahmen; null: keine HTML-Fassung. */
+  url: string | null;
+  token: string | null;
+  links: HtmlLink[];
+  remoteImages: number;
+  loadedImages: number;
+}
+
+export const htmlView = (accountId: string, messageId: number, loadImages: boolean) =>
+  invoke<HtmlView>("html_view", { accountId, messageId, loadImages });
+/** Öffnet Link Nummer `number` im Browser; das Ziel bestimmt der Kern. */
+export const openLink = (token: string, number: number) => invoke<void>("open_link", { token, number });
 
 export type SignatureStatus =
   | { kind: "good"; fingerprint: string; signer: string; senderMatches: boolean }
@@ -186,12 +211,25 @@ export interface Crypto {
   signatures: SignatureStatus[];
   protectedSubject: boolean;
   inlinePgp: boolean;
+  /** Inline-PGP: Text außerhalb des geschützten Blocks wurde ausgeblendet. */
+  inlineOutside?: boolean;
+}
+
+/** Per Autocrypt angebotener Schlüssel des Absenders. */
+export interface AutocryptOffer {
+  email: string;
+  fingerprint: string;
+  /** Liegt schon im Schlüsselbund. */
+  known: boolean;
+  /** Für die Adresse gibt es schon einen anderen Schlüssel (wird nicht ersetzt). */
+  otherKey: boolean;
 }
 
 export interface ReadResult {
   state: "ok" | "too_large" | "unparsable";
   view: MessageView | null;
   crypto?: Crypto | null;
+  autocrypt?: AutocryptOffer | null;
 }
 
 export interface SyncReport {
@@ -327,6 +365,17 @@ export const cryptoPreferencesGet = () => invoke<CryptoPrefs>("crypto_preference
 export const cryptoPreferencesSet = (autoEncrypt: boolean, searchEncrypted: boolean) =>
   invoke<CryptoPrefs>("crypto_preferences_set", { autoEncrypt, searchEncrypted });
 
+/** Neues Schlüsselpaar für ein Konto (Ed25519/Cv25519, 3 Jahre gültig). */
+export const generateKey = (accountId: string) => invoke<KeyInfo>("generate_key", { accountId });
+/** Export in eine Datei (Systemdialog im Kern); privat nur mit Passphrase. false: abgebrochen. */
+export const exportKey = (fingerprint: string, secret: boolean, passphrase: string | null = null) =>
+  invoke<boolean>("export_key", { fingerprint, secret, passphrase });
+export const autocryptGet = () => invoke<boolean>("autocrypt_get");
+export const autocryptSet = (enabled: boolean) => invoke<void>("autocrypt_set", { enabled });
+/** Angebotenen Autocrypt-Schlüssel einer Nachricht übernehmen (nach Bestätigung). */
+export const autocryptImport = (accountId: string, messageId: number) =>
+  invoke<KeyInfo>("autocrypt_import", { accountId, messageId });
+
 export interface ForwardInfo {
   subject: string;
   quote: string;
@@ -392,6 +441,9 @@ export interface SearchResult {
 /** Lokale Volltextsuche. Ohne Konto: alle Konten; mit Ordner nur dieser Ordner. */
 export const searchMessages = (query: string, accountId: string | null, folderId: number | null) =>
   invoke<SearchResult>("search_messages", { query, accountId, folderId });
+/** Server-Suche (IMAP) in genau einem Ordner; Ziel vorher anzeigen. */
+export const serverSearch = (query: string, accountId: string, folderId: number) =>
+  invoke<SearchResult>("server_search", { query, accountId, folderId });
 
 export const deleteMessages = (accountId: string, folderId: number, messageIds: number[], permanent: boolean) =>
   invoke<DeleteOutcome>("delete_messages", { accountId, folderId, messageIds, permanent });

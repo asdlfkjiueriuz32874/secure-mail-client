@@ -15,6 +15,8 @@ const COMMANDS: &[&str] = &[
     "backup_create",
     "backup_restore",
     "vault_reset",
+    "html_view",
+    "open_link",
     "list_accounts",
     "add_account",
     "delete_account",
@@ -41,6 +43,7 @@ const COMMANDS: &[&str] = &[
     "set_key_drop",
     "delete_messages",
     "search_messages",
+    "server_search",
     "dav_list_accounts",
     "dav_add_account",
     "dav_delete_account",
@@ -97,6 +100,11 @@ const COMMANDS: &[&str] = &[
     "import_keys_pending",
     "cancel_key_import",
     "delete_key",
+    "generate_key",
+    "export_key",
+    "autocrypt_get",
+    "autocrypt_set",
+    "autocrypt_import",
 ];
 
 fn main() {

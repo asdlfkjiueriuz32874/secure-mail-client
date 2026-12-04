@@ -11,9 +11,31 @@
   let error = $state("");
   let info = $state("");
 
+  // Autocrypt-Kopfzeile beim Senden (Standard an).
+  let autocrypt = $state<boolean | null>(null);
+  async function setAutocrypt(on: boolean) {
+    busy = true;
+    error = "";
+    info = "";
+    try {
+      await api.autocryptSet(on);
+      autocrypt = on;
+      info = "Gespeichert.";
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   onMount(async () => {
     try {
       prefs = await api.cryptoPreferencesGet();
+    } catch (e) {
+      error = api.errorText(e);
+    }
+    try {
+      autocrypt = await api.autocryptGet();
     } catch (e) {
       error = api.errorText(e);
     }
@@ -82,6 +104,24 @@
         Noch {prefs.pendingCopies} Nachrichten ausstehend.
       {/if}
     </p>
+    {#if autocrypt !== null}
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={autocrypt}
+          disabled={busy}
+          onchange={(e) => setAutocrypt(e.currentTarget.checked)}
+          data-testid="autocrypt-senden"
+        />
+        Eigenen öffentlichen Schlüssel mitsenden (Autocrypt)
+      </label>
+      <p class="hint">
+        Gesendete Nachrichten enthalten den eigenen öffentlichen Schlüssel als Kopfzeile, damit Empfänger
+        verschlüsselt antworten können. Schlüssel, die andere so anbieten, übernimmt die App nie von selbst:
+        Die Nachricht zeigt das Angebot, übernommen wird erst nach Prüfung und nie anstelle eines vorhandenen
+        Schlüssels.
+      </p>
+    {/if}
     {#if confirmOff}
       <div class="warning" role="alertdialog" aria-label="Durchsuchbarkeit abschalten" data-testid="suche-aus-bestaetigen">
         <p>Alle entschlüsselten Kopien und ihre Einträge im Suchindex werden gelöscht. Verschlüsselte Nachrichten sind dann nur noch über Absender und Empfänger auffindbar.</p>

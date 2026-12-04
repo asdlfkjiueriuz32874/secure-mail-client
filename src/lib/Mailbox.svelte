@@ -129,6 +129,8 @@
   let searchError = $state("");
   let searchTick = $state(0);
   let searchSeq = 0;
+  // Server-Suche: Ergebnis gilt für genau diese Eingabe und diesen Ordner.
+  let serverInfo = $state<string | null>(null);
 
   $effect(() => {
     const q = query.trim();
@@ -136,6 +138,7 @@
     const sel = selected;
     void searchTick;
     const seq = ++searchSeq;
+    serverInfo = null;
     if (!q) {
       hits = [];
       searching = false;
@@ -165,6 +168,35 @@
     } catch (e) {
       if (seq !== searchSeq) return;
       hits = [];
+      searchError = api.errorText(e);
+    } finally {
+      if (seq === searchSeq) searching = false;
+    }
+  }
+
+  /** Ziel der Server-Suche (Konto · Ordner), vor dem Auslösen angezeigt. */
+  const serverTarget = $derived.by(() => {
+    if (!selected || !folder) return null;
+    const acc = accounts.find((a) => a.id === selected!.accountId);
+    return acc ? `${acc.name} · ${folderLabel(folder)}` : null;
+  });
+
+  async function runServerSearch() {
+    const q = query.trim();
+    const sel = selected;
+    const target = serverTarget;
+    if (!q || !sel || !target) return;
+    const seq = ++searchSeq;
+    searching = true;
+    searchError = "";
+    try {
+      const r = await api.serverSearch(q, sel.accountId, sel.folderId);
+      if (seq !== searchSeq) return;
+      hits = r.hits;
+      pending = 0;
+      serverInfo = target;
+    } catch (e) {
+      if (seq !== searchSeq) return;
       searchError = api.errorText(e);
     } finally {
       if (seq === searchSeq) searching = false;
@@ -535,6 +567,9 @@
     {searching}
     {pending}
     {searchError}
+    {serverTarget}
+    {serverInfo}
+    onserversearch={() => void runServerSearch()}
   />
 
   {#if !prefs.readerCollapsed}
@@ -683,13 +718,24 @@
         {:else if reading}
           <MessageView
             result={reading}
-            onExport={selected && openId !== null
-              ? (index) => api.exportAttachment(selected!.accountId, openId!, index)
+            onExport={at && openId !== null
+              ? (index) => api.exportAttachment(at!.accountId, openId!, index)
               : undefined}
             onSaveContact={(name, email) => (saveContact = { name, email })}
-            onImportCalendar={selected && openId !== null
-              ? (index) => (importIcs = { accountId: selected!.accountId, messageId: openId!, index })
+            onImportCalendar={at && openId !== null
+              ? (index) => (importIcs = { accountId: at!.accountId, messageId: openId!, index })
               : undefined}
+            onHtml={at && openId !== null
+              ? (loadImages) => api.htmlView(at!.accountId, openId!, loadImages)
+              : undefined}
+            onOpenLink={(token, number) => api.openLink(token, number)}
+            onAutocryptImport={at && openId !== null
+              ? async () => void (await api.autocryptImport(at!.accountId, openId!))
+              : undefined}
+            onWriteTo={(address) => {
+              const acc = at?.accountId ?? accounts[0]?.id;
+              if (acc) void signed(acc, { ...emptyDraft(), to: address }).then((draft) => showPane({ kind: "compose", accountId: acc, draft }));
+            }}
           />
         {:else if openId !== null}
           <p class="hint">Wird geladen …</p>

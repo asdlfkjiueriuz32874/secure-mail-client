@@ -343,6 +343,117 @@ pub fn list_at(conn: &Connection, now: i64) -> Result<Vec<StoredKey>> {
     .collect()
 }
 
+/// Gültigkeit neu erzeugter Schlüssel (danach verlängern oder neu erzeugen).
+pub const GENERATED_VALIDITY_YEARS: u64 = 3;
+/// Mindestlänge der Passphrase beim Export privater Schlüssel.
+pub const MIN_EXPORT_PASSPHRASE: usize = 12;
+
+/// Erzeugt ein neues Schlüsselpaar für ein Konto (Ed25519/Cv25519, über
+/// Sequoia; Hauptschlüssel nur zum Beglaubigen, Unterschlüssel zum Signieren
+/// und Verschlüsseln) mit der Kontoadresse als Benutzerkennung. Im Tresor
+/// ohne eigene Passphrase gespeichert (der Tresor ist verschlüsselt).
+pub fn generate(conn: &mut Connection, account: &str, now: i64) -> Result<KeyInfo> {
+    let acc = crate::account::get(conn, account)?;
+    let email = keys::email_of(&acc.email)
+        .ok_or(Error::InvalidInput("Konto ohne gültige E-Mail-Adresse"))?;
+    let name: String = acc
+        .name
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '(' | ')'))
+        .take(100)
+        .collect();
+    let uid = if name.trim().is_empty() {
+        format!("<{email}>")
+    } else {
+        format!("{} <{email}>", name.trim())
+    };
+    let (cert, _revocation) = CertBuilder::general_purpose(Some(uid))
+        .set_cipher_suite(CipherSuite::Cv25519)
+        .set_creation_time(keys::to_time(now))
+        .set_validity_period(std::time::Duration::from_secs(
+            GENERATED_VALIDITY_YEARS * 365 * 86_400,
+        ))
+        .generate()
+        .map_err(|_| Error::InvalidKey("Schlüssel konnte nicht erzeugt werden"))?;
+    let data = Zeroizing::new(
+        cert.as_tsk()
+            .to_vec()
+            .map_err(|_| Error::InvalidKey("Schlüssel konnte nicht erzeugt werden"))?,
+    );
+    let tx = conn.transaction()?;
+    let res = import_tx(&tx, &data, Some(account), now)?;
+    tx.commit()?;
+    res.into_iter()
+        .find_map(|r| r.info)
+        .ok_or(Error::InvalidKey("Schlüssel konnte nicht erzeugt werden"))
+}
+
+fn stored_cert(conn: &Connection, fingerprint: &str) -> Result<(Cert, bool)> {
+    let (secret, data, _) = existing(conn, fingerprint)?.ok_or(Error::NotFound)?;
+    let data = Zeroizing::new(data);
+    Ok((parse_cert(&data)?, secret))
+}
+
+/// Öffentlicher Schlüssel als ASCII-Armor (ohne private Teile).
+pub fn export_public(conn: &Connection, fingerprint: &str) -> Result<Vec<u8>> {
+    let (cert, _) = stored_cert(conn, fingerprint)?;
+    cert.armored()
+        .to_vec()
+        .map_err(|_| Error::InvalidKey("Export fehlgeschlagen"))
+}
+
+/// Privater Schlüssel als ASCII-Armor, alle privaten Teile mit der
+/// Passphrase verschlüsselt (Sequoia, S2K). Ohne ausreichend lange
+/// Passphrase kein Export.
+pub fn export_secret(
+    conn: &Connection,
+    fingerprint: &str,
+    passphrase: &str,
+) -> Result<Zeroizing<Vec<u8>>> {
+    if passphrase.chars().count() < MIN_EXPORT_PASSPHRASE {
+        return Err(Error::InvalidInput(
+            "Die Passphrase für den Export muss mindestens 12 Zeichen haben",
+        ));
+    }
+    let (cert, secret) = stored_cert(conn, fingerprint)?;
+    if !secret {
+        return Err(Error::InvalidInput(
+            "Zu diesem Schlüssel gibt es keinen privaten Teil",
+        ));
+    }
+    let pw = Password::from(passphrase);
+    let primary_fpr = cert.fingerprint();
+    let mut packets: Vec<Packet> = Vec::new();
+    for ka in cert.keys().secret() {
+        let k = ka.key().clone();
+        let is_primary = k.fingerprint() == primary_fpr;
+        let k = k
+            .encrypt_secret(&pw)
+            .map_err(|_| Error::InvalidKey("Export fehlgeschlagen"))?;
+        packets.push(if is_primary {
+            k.role_into_primary().into()
+        } else {
+            k.role_into_subordinate().into()
+        });
+    }
+    let (cert, _) = cert
+        .insert_packets(packets)
+        .map_err(|_| Error::InvalidKey("Export fehlgeschlagen"))?;
+    if cert
+        .keys()
+        .secret()
+        .any(|ka| ka.key().has_unencrypted_secret())
+    {
+        return Err(Error::InvalidKey("Export fehlgeschlagen"));
+    }
+    Ok(Zeroizing::new(
+        cert.as_tsk()
+            .armored()
+            .to_vec()
+            .map_err(|_| Error::InvalidKey("Export fehlgeschlagen"))?,
+    ))
+}
+
 pub fn delete(conn: &Connection, fingerprint: &str) -> Result<()> {
     if conn.execute("DELETE FROM pgp_keys WHERE fingerprint = ?1", [fingerprint])? == 0 {
         return Err(Error::NotFound);

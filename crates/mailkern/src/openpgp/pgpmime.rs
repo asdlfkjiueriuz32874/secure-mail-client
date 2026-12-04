@@ -5,7 +5,10 @@
 //! - `multipart/signed`: Die signierten Bytes sind der erste Teil exakt wie
 //!   übertragen (Kopfzeilen bis vor das CRLF vor der Grenze), nicht eine
 //!   neu erzeugte Fassung.
-//! - Inline-PGP wird erkannt und gemeldet, aber nicht verarbeitet (Stufe 2).
+//! - Inline-PGP (Stufe 2): Ein verschlüsselter Block im Text wird
+//!   entschlüsselt, eine Klartextsignatur geprüft. Angezeigt wird nur der
+//!   geschützte Inhalt; Text außerhalb des Blocks (ungeschützt, ggf.
+//!   untergeschoben) wird nicht mit angezeigt, sondern gemeldet.
 //!
 //! Die Anzeige erhält nur reinen Text (siehe [`crate::mime`]); der
 //! Kryptostatus wird getrennt geliefert und außerhalb des Inhalts gezeichnet.
@@ -29,8 +32,12 @@ pub struct Crypto {
     pub signatures: Vec<Signature>,
     /// Betreff stammt aus dem verschlüsselten Teil (geschützte Kopfzeilen).
     pub protected_subject: bool,
-    /// Nachricht enthält Inline-PGP, das (noch) nicht verarbeitet wird.
+    /// Nachricht enthält Inline-PGP (verschlüsselter Block oder
+    /// Klartextsignatur im Text).
     pub inline_pgp: bool,
+    /// Inline-PGP: Es gab Text außerhalb des geschützten Blocks; er wird
+    /// nicht angezeigt.
+    pub inline_outside: bool,
 }
 
 /// Geöffnete Nachricht: Ansicht, Kryptostatus und der MIME-Inhalt, aus dem
@@ -190,13 +197,7 @@ pub fn open(raw: &[u8], secrets: &[Cert], publics: &[Cert]) -> Result<Opened> {
 
     let (content, inner_signed) = match classify(raw) {
         Kind::Plain => {
-            crypto.inline_pgp = outer.text.contains("-----BEGIN PGP MESSAGE-----")
-                || outer.text.contains("-----BEGIN PGP SIGNED MESSAGE-----");
-            return Ok(Opened {
-                view: outer,
-                crypto,
-                content: Zeroizing::new(raw.to_vec()),
-            });
+            return Ok(open_inline(raw, outer, crypto, secrets, publics));
         }
         Kind::Signed { signed, signature } => {
             crypto.signatures = verify(&signed, &signature, publics);
@@ -220,6 +221,7 @@ pub fn open(raw: &[u8], secrets: &[Cert], publics: &[Cert]) -> Result<Opened> {
                         attachments: Vec::new(),
                         truncated: false,
                         from_html: false,
+                        has_html: false,
                         ..outer
                     };
                     return Ok(Opened {
@@ -264,6 +266,7 @@ pub fn open(raw: &[u8], secrets: &[Cert], publics: &[Cert]) -> Result<Opened> {
         text: inner.text,
         truncated: inner.truncated,
         from_html: inner.from_html,
+        has_html: inner.has_html,
         attachments: inner.attachments,
     };
     Ok(Opened {
@@ -271,6 +274,123 @@ pub fn open(raw: &[u8], secrets: &[Cert], publics: &[Cert]) -> Result<Opened> {
         crypto,
         content,
     })
+}
+
+/// Erster vollständiger ASCII-Armor-Block der Art `label` im Text:
+/// (Anfang, Ende) als Byte-Positionen.
+fn armored_block(text: &str, label: &str) -> Option<(usize, usize)> {
+    let begin = format!("-----BEGIN PGP {label}-----");
+    let end = match label {
+        "SIGNED MESSAGE" => "-----END PGP SIGNATURE-----".to_owned(),
+        _ => format!("-----END PGP {label}-----"),
+    };
+    let a = text.find(&begin)?;
+    // Nur am Zeilenanfang (kein eingebettetes Zitat „> -----BEGIN …“).
+    if a > 0 && !text[..a].ends_with('\n') {
+        return None;
+    }
+    let b = a + text[a..].find(&end)? + end.len();
+    Some((a, b))
+}
+
+fn outside(text: &str, (a, b): (usize, usize)) -> bool {
+    !text[..a].trim().is_empty() || !text[b..].trim().is_empty()
+}
+
+fn lossy_text(b: &[u8]) -> String {
+    let s = String::from_utf8_lossy(b);
+    let s: String = s.replace("\r\n", "\n");
+    if s.len() > mime::MAX_TEXT {
+        let mut cut = mime::MAX_TEXT;
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        s[..cut].to_owned()
+    } else {
+        s
+    }
+}
+
+/// Inline-PGP in einer sonst unverschlüsselten Nachricht.
+fn open_inline(
+    raw: &[u8],
+    outer: View,
+    mut crypto: Crypto,
+    secrets: &[Cert],
+    publics: &[Cert],
+) -> Opened {
+    let text = outer.text.clone();
+    let content = Zeroizing::new(raw.to_vec());
+    if let Some(block) = armored_block(&text, "MESSAGE") {
+        crypto.inline_pgp = true;
+        crypto.encrypted = true;
+        crypto.inline_outside = outside(&text, block);
+        return match message::decrypt(&text.as_bytes()[block.0..block.1], secrets, publics) {
+            Ok(d) => {
+                crypto.signatures = d.signatures;
+                message::match_sender(&mut crypto.signatures, sender(&outer).as_deref(), publics);
+                let view = View {
+                    text: lossy_text(&d.plaintext),
+                    truncated: d.plaintext.len() > mime::MAX_TEXT,
+                    from_html: false,
+                    has_html: false,
+                    ..outer
+                };
+                Opened {
+                    view,
+                    crypto,
+                    content,
+                }
+            }
+            Err(e) => {
+                crypto.decrypt_error = Some(match e {
+                    Error::NoSecretKey => "Kein passender privater Schlüssel für dieses Konto.".into(),
+                    Error::MessageTooLarge => "Die entschlüsselte Nachricht ist zu groß.".into(),
+                    _ => "Die Nachricht ist beschädigt oder wurde verändert. Es wird nichts angezeigt.".into(),
+                });
+                let view = View {
+                    text: String::new(),
+                    attachments: Vec::new(),
+                    truncated: false,
+                    from_html: false,
+                    has_html: false,
+                    ..outer
+                };
+                Opened {
+                    view,
+                    crypto,
+                    content: Zeroizing::new(Vec::new()),
+                }
+            }
+        };
+    }
+    if let Some(block) = armored_block(&text, "SIGNED MESSAGE") {
+        crypto.inline_pgp = true;
+        crypto.inline_outside = outside(&text, block);
+        let (signed, mut sigs) =
+            message::verify_cleartext(&text.as_bytes()[block.0..block.1], publics);
+        message::match_sender(&mut sigs, sender(&outer).as_deref(), publics);
+        crypto.signatures = sigs;
+        let view = match signed {
+            // Nur der signierte Text, nicht was davor oder danach steht.
+            Some(t) => View {
+                text: lossy_text(&t),
+                has_html: false,
+                ..outer
+            },
+            None => outer,
+        };
+        return Opened {
+            view,
+            crypto,
+            content,
+        };
+    }
+    Opened {
+        view: outer,
+        crypto,
+        content,
+    }
 }
 
 /// Ist die Nachricht nach RFC 3156 verschlüsselt? (Ohne Entschlüsseln.)

@@ -338,6 +338,8 @@ pub struct KeyCheck {
 pub struct KeySet {
     pub own: OwnKeys,
     pub recipients: Vec<(RecipientKey, Option<Cert>)>,
+    /// Autocrypt-Kopfzeile mit dem eigenen öffentlichen Schlüssel senden.
+    pub autocrypt: bool,
 }
 
 impl KeySet {
@@ -358,6 +360,7 @@ pub fn keyset(conn: &Connection, account: &str, emails: &[String], now: i64) -> 
             .iter()
             .map(|e| keystore::recipient_key(conn, e, now))
             .collect::<Result<_>>()?,
+        autocrypt: crate::openpgp::autocrypt::enabled(conn)?,
     })
 }
 
@@ -404,8 +407,19 @@ pub fn compose(
     let full = plain(&p)?;
     let env_from = addr(&p.from);
     let subject = p.subject.clone();
+    // Autocrypt: eigener öffentlicher Schlüssel in den äußeren Kopfzeilen.
+    let autocrypt = match (&keys.own.encrypt, keys.autocrypt) {
+        (Some(own), true) => Some(crate::openpgp::autocrypt::header_value(
+            &env_from.to_lowercase(),
+            own,
+        )?),
+        _ => None,
+    };
     let one = |raw: Vec<u8>, env_to: Vec<String>, store_copy: bool| Outgoing {
-        raw,
+        raw: match &autocrypt {
+            Some(v) => crate::openpgp::autocrypt::prepend(raw, v),
+            None => raw,
+        },
         env_from: env_from.clone(),
         env_to,
         subject: subject.clone(),

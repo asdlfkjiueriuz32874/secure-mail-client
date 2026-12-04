@@ -153,6 +153,18 @@ pub fn local_folders(conn: &Connection, account: &str) -> Result<Vec<LocalFolder
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Gespeicherte UIDVALIDITY eines Ordners (`None`: noch nie abgeglichen).
+pub fn folder_uidvalidity(conn: &Connection, account: &str, folder: i64) -> Result<Option<u32>> {
+    let v: Option<Option<u32>> = conn
+        .query_row(
+            "SELECT uidvalidity FROM folders WHERE id = ?1 AND account_id = ?2",
+            params![folder, account],
+            |r| r.get(0),
+        )
+        .optional()?;
+    v.ok_or(Error::NotFound)
+}
+
 /// Setzt UIDVALIDITY. Hat sie sich geändert, werden alle lokalen Nachrichten
 /// des Ordners verworfen (die UIDs gelten nicht mehr). Gibt zurück, ob
 /// zurückgesetzt wurde.
@@ -621,6 +633,17 @@ pub fn new_inbox_messages(
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok((total, rows))
+}
+
+/// Servername eines auswählbaren Ordners dieses Kontos.
+pub fn selectable_folder_name(conn: &Connection, account: &str, folder: i64) -> Result<String> {
+    conn.query_row(
+        "SELECT name FROM folders WHERE id = ?1 AND account_id = ?2 AND selectable = 1",
+        params![folder, account],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or(Error::NotFound)
 }
 
 /// Name des Posteingangs eines Kontos (für die Überwachung).

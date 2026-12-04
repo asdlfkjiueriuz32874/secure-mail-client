@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-autocrypt-import"
+description = "Enables the autocrypt_import command without any pre-configured scope."
+commands.allow = ["autocrypt_import"]
+
+[[permission]]
+identifier = "deny-autocrypt-import"
+description = "Denies the autocrypt_import command without any pre-configured scope."
+commands.deny = ["autocrypt_import"]

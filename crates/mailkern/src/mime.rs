@@ -68,6 +68,8 @@ pub struct View {
     pub truncated: bool,
     /// Der Text stammt aus einem HTML-Teil (umgewandelt, nichts ausgeführt).
     pub from_html: bool,
+    /// Es gibt eine HTML-Fassung (abgeschottete Ansicht möglich).
+    pub has_html: bool,
     pub attachments: Vec<AttachmentInfo>,
 }
 
@@ -182,6 +184,7 @@ pub fn view(raw: &[u8]) -> Result<View> {
         .collect();
     // HTML wird nicht angezeigt (Konzept: reiner Text). Die HTML-Fassung
     // steht als zusätzlicher Anhang bereit, nach den echten Anhängen.
+    let has_html = html_part(&m).is_some();
     if let Some(p) = html_part(&m) {
         attachments.push(AttachmentInfo {
             index: attachments.len(),
@@ -199,6 +202,7 @@ pub fn view(raw: &[u8]) -> Result<View> {
         text,
         truncated,
         from_html,
+        has_html,
         attachments,
     })
 }
@@ -241,6 +245,38 @@ fn html_part<'a>(m: &'a Message<'a>) -> Option<&'a mail_parser::MessagePart<'a>>
         .iter()
         .filter_map(|&i| m.parts.get(i as usize))
         .find(|p| p.is_text_html())
+}
+
+/// HTML-Fassung für die abgeschottete Ansicht: Quelltext und eingebettete
+/// Teile mit Content-ID (`cid:`-Bilder). Grenzen: [`MAX_TEXT`] für das HTML,
+/// höchstens 100 eingebettete Teile.
+pub(crate) struct HtmlSource {
+    pub html: String,
+    pub cids: std::collections::HashMap<String, Vec<u8>>,
+}
+
+pub(crate) fn html_source(raw: &[u8]) -> Result<Option<HtmlSource>> {
+    let m = parse(raw)?;
+    let Some(p) = html_part(&m) else {
+        return Ok(None);
+    };
+    let html = p.text_contents().unwrap_or_default();
+    if html.len() > MAX_TEXT {
+        return Err(Error::MessageTooLarge);
+    }
+    let mut cids = std::collections::HashMap::new();
+    for part in m.parts.iter().filter(|x| !x.is_text_html()).take(MAX_PARTS) {
+        if let Some(id) = part.content_id() {
+            let id = id.trim().trim_start_matches('<').trim_end_matches('>');
+            if !id.is_empty() && id.len() <= 256 && cids.len() < 100 {
+                cids.insert(id.to_owned(), part.contents().to_vec());
+            }
+        }
+    }
+    Ok(Some(HtmlSource {
+        html: html.to_owned(),
+        cids,
+    }))
 }
 
 /// Holt Anhang Nummer `index` (wie in [`View::attachments`]); der Index nach
