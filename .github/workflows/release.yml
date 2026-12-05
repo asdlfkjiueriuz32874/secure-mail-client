@@ -1,39 +1,121 @@
 name: Release
 
-# Erstellt ein GitHub-Release mit je einer Datei für Linux, Windows und macOS.
+# Versionen und Releases über den Unternehmensstandard
+# H2-invent/action-compute-tag (Konzept: llm-wiki,
+# artifacts/release-tags-secure-mail-2026-12-04.md). Kein Upmerge.
 #
-# - Nur manuell (Actions → Release → „Run workflow“) und nur von `main`.
-# - Version: 0.0.<run_number>. Die run_id ist für Versionsnummern zu groß
-#   (Windows speichert jeden Versionsteil als 16-Bit-Zahl, höchstens 65535);
-#   sie steht im Release-Text und im Fuß der Einstellungen.
-# - Unsignierte Prototyp-Builds (AGENTS.md Abschn. 11: Signieren erst ab
-#   Pilot). Deshalb als Vorabversion markiert.
-# - Keine Caches (kein Rust-/npm-Cache), damit nichts aus anderen Läufen in
-#   ein Release gelangt. Vor dem Bauen laufen alle Prüfungen und Tests.
-# - Schreibrecht (contents: write) hat nur der letzte Job, der das Release
-#   anlegt; er führt keinen Projektcode aus.
-# - Windows: Strawberry Perl (C:\Strawberry) wird vor PATH gesetzt und PERL
-#   gesetzt, damit openssl-src (vendored OpenSSL) nicht das MSYS2-perl aus
-#   Git Bash nutzt (fehlendes Locale::Maketext::Simple, Configure exit code 2,
-#   siehe Lauf 47400620328).
+# - Pull Request gegen main (offen, aktualisiert): nur Vorschau-Version
+#   <letzter Tag>-<run_id> in der Zusammenfassung. Kein Tag, kein Release,
+#   kein Build (die Builds macht build.yml).
+# - Pull Request nach main gemergt: finale Version (Patch-Bump; von
+#   release/X.Y: X.Y.0). Bauen für Linux (.deb, AppImage, tar.gz), Windows
+#   (Setup) und macOS (tar.gz), dann Tag X.Y.Z und GitHub-Release.
+# - Manuell (Actions → Release → „Run workflow“, nur main): Vorschau-Build
+#   mit allen Dateien als Workflow-Artefakte, ohne Tag und Release.
+#
+# App-Version: wird nur für den Build gesetzt (tauri.conf.json bleibt
+# 0.0.0), damit kein Versions-Commit auf main nötig ist. Bei Vorschauen
+# ohne Suffix (Windows erlaubt je Versionsteil höchstens 65535); die
+# run_id steht als „Build“ im Fuß der Einstellungen. Der Build prüft, dass
+# die erzeugten Pakete die Version tragen.
+#
+# Unsignierte Prototyp-Builds (AGENTS.md Abschn. 11). Keine Caches.
+# Schreibrecht (contents: write) hat nur der Release-Job; er läuft nur nach
+# einem Merge (Code liegt dann auf main) und führt keinen Projektcode aus.
+# Kein pull_request_target; keine Secrets außer dem GITHUB_TOKEN.
 
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, closed, ready_for_review]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Finale Läufe nacheinander und nie abgebrochen; Vorschauen je PR, ältere
+# Vorschauen werden durch neuere ersetzt.
 concurrency:
-  group: release
-  cancel-in-progress: false
+  group: ${{ (github.event.action == 'closed' && github.event.pull_request.merged) && 'release-main' || format('release-preview-{0}', github.event.pull_request.number || github.run_id) }}
+  cancel-in-progress: ${{ !(github.event.action == 'closed' && github.event.pull_request.merged) }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  tag:
+    name: Version berechnen
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.compute.outputs.version }}
+      skip: ${{ steps.compute.outputs.skip }}
+      final: ${{ steps.meta.outputs.final }}
+      app_version: ${{ steps.meta.outputs.app_version }}
+      sha: ${{ steps.meta.outputs.sha }}
+    steps:
+      - name: Code auschecken (mit Tags)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Version berechnen
+        id: compute
+        uses: H2-invent/action-compute-tag@9c11e72d32cd88442c6a36712b8955f553851d03 # v2.4.0
+        with:
+          event-name: ${{ github.event_name }}
+          base-ref: ${{ github.event.pull_request.base.ref || github.ref_name }}
+          head-ref: ${{ github.event.pull_request.head.ref }}
+          pr-action: ${{ github.event.action }}
+          pr-merged: ${{ github.event.pull_request.merged }}
+
+      - name: Version prüfen und Zusammenfassung
+        id: meta
+        shell: bash
+        env:
+          VERSION: ${{ steps.compute.outputs.version }}
+          SKIP: ${{ steps.compute.outputs.skip }}
+          FINAL: ${{ github.event.action == 'closed' && github.event.pull_request.merged }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$SKIP" = "true" ]; then
+            echo "Kein Tag für dieses Ereignis." >> "$GITHUB_STEP_SUMMARY"
+            echo "final=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Nur X.Y.Z oder X.Y.Z-<zahl>; schützt die folgenden Schritte.
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]] || { echo "Unerwartete Version: $VERSION"; exit 1; }
+          app="${VERSION%%-*}"
+          if [ "$FINAL" = "true" ]; then
+            [ "$VERSION" = "$app" ] || { echo "Finale Version mit Suffix: $VERSION"; exit 1; }
+            sha="$MERGE_SHA"
+            kind="Finale Version (Tag und Release nach dem Build)"
+          else
+            sha="$SHA"
+            kind="Vorschau (kein Tag, kein Release)"
+          fi
+          {
+            echo "final=$FINAL"
+            echo "app_version=$app"
+            echo "sha=$sha"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Version: \`$VERSION\`"
+            echo
+            echo "- Art: $kind"
+            echo "- App-Version im Build: \`$app\`"
+            echo "- Commit: \`$sha\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   build:
     name: ${{ matrix.name }}
-    if: github.ref == 'refs/heads/main'
+    needs: tag
+    if: needs.tag.outputs.skip != 'true' && (needs.tag.outputs.final == 'true' || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -42,7 +124,7 @@ jobs:
         include:
           - name: Linux
             os: ubuntu-24.04
-            build_args: --bundles deb
+            build_args: --bundles deb,appimage
             bundle_dir: target/release/bundle
           - name: macOS
             os: macos-15
@@ -54,21 +136,23 @@ jobs:
             build_args: --bundles nsis
             bundle_dir: target/release/bundle
     env:
-      VERSION: 0.0.${{ github.run_number }}
+      VERSION: ${{ needs.tag.outputs.app_version }}
+      LABEL: ${{ needs.tag.outputs.version }}
       # Nur zur Anzeige im Fuß der Einstellungen (vom Kern geprüft).
       SMC_BUILD_RUN_ID: ${{ github.run_id }}
-      SMC_BUILD_COMMIT: ${{ github.sha }}
+      SMC_BUILD_COMMIT: ${{ needs.tag.outputs.sha }}
     steps:
       - name: Code auschecken
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.tag.outputs.sha }}
           persist-credentials: false
 
       - name: Linux-Systempakete installieren
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev pkg-config patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev pkg-config patchelf libfuse2t64 desktop-file-utils
 
       - name: Rust installieren
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -114,54 +198,76 @@ jobs:
         run: cargo test --workspace --locked
 
       # Version nur für diesen Build überschreiben (tauri.conf.json bleibt 0.0.0).
+      # AppImage: linuxdeploy läuft ohne FUSE (Runner hat kein /dev/fuse).
       - name: App bauen (unsigniert, Version ${{ env.VERSION }})
         shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: npx tauri build ${{ matrix.build_args }} --config "{\"version\":\"$VERSION\"}"
 
-      - name: Release-Datei bereitstellen
+      - name: Release-Dateien bereitstellen
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p release
           bundle="${{ matrix.bundle_dir }}"
+          # Genau eine Datei, und sie trägt die gebaute Version. Fehler
+          # beenden das Skript (set -e greift über die leere Ausgabe bei cp).
+          one() {
+            local files=("$@")
+            [ "${#files[@]}" -eq 1 ] && [ -f "${files[0]}" ] || { echo "Erwartet genau eine Datei: ${files[*]}" >&2; exit 1; }
+            case "$(basename "${files[0]}")" in
+              *"$VERSION"*) ;;
+              *) echo "Version $VERSION fehlt im Dateinamen: ${files[0]}" >&2; exit 1 ;;
+            esac
+            printf '%s' "${files[0]}"
+          }
           case "${{ runner.os }}" in
             Linux)
-              files=("$bundle"/deb/*.deb)
-              [ "${#files[@]}" -eq 1 ] || { echo "Erwartet genau ein .deb: ${files[*]}"; exit 1; }
-              cp "${files[0]}" "release/Secure-Mailclient-$VERSION-linux-amd64.deb"
+              cp "$(one "$bundle"/deb/*.deb)" "release/Secure-Mailclient-$LABEL-linux-amd64.deb"
+              appimage="$(one "$bundle"/appimage/*.AppImage)"
+              cp "$appimage" "release/Secure-Mailclient-$LABEL-linux-x86_64.AppImage"
+              chmod +x "release/Secure-Mailclient-$LABEL-linux-x86_64.AppImage"
+              # AppImage enthält .desktop und Symbol (ohne FUSE geprüft).
+              (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/release/Secure-Mailclient-$LABEL-linux-x86_64.AppImage" --appimage-extract >/dev/null)
+              ls "$RUNNER_TEMP"/squashfs-root/*.desktop "$RUNNER_TEMP"/squashfs-root/*.png
+              # Portables Archiv mit install.sh; Installation ohne root prüfen.
+              SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" packaging/linux/make-tarball.sh "$LABEL" release
+              packaging/linux/test-install.sh "release/Secure-Mailclient-$LABEL-linux-x86_64.tar.gz"
               ;;
             Windows)
-              files=("$bundle"/nsis/*-setup.exe)
-              [ "${#files[@]}" -eq 1 ] || { echo "Erwartet genau ein Setup: ${files[*]}"; exit 1; }
-              cp "${files[0]}" "release/Secure-Mailclient-$VERSION-windows-x64-setup.exe"
+              cp "$(one "$bundle"/nsis/*-setup.exe)" "release/Secure-Mailclient-$LABEL-windows-x64-setup.exe"
               ;;
             macOS)
               # tar.gz erhält die Dateirechte der App (ZIP verliert sie).
               cd "$bundle/macos"
               lipo -info "Secure Mailclient.app/Contents/MacOS/secure-mail-client"
-              tar -czf "$GITHUB_WORKSPACE/release/Secure-Mailclient-$VERSION-macos-universal.tar.gz" "Secure Mailclient.app"
+              plutil -extract CFBundleShortVersionString raw "Secure Mailclient.app/Contents/Info.plist" | grep -qx "$VERSION" \
+                || { echo "Version $VERSION fehlt in Info.plist"; exit 1; }
+              tar -czf "$GITHUB_WORKSPACE/release/Secure-Mailclient-$LABEL-macos-universal.tar.gz" "Secure Mailclient.app"
               ;;
           esac
           ls -l "$GITHUB_WORKSPACE/release"
 
-      - name: Release-Datei hochladen
+      - name: Release-Dateien hochladen
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ runner.os }}
           path: release/
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
 
   release:
-    name: GitHub-Release anlegen
-    needs: build
-    if: github.ref == 'refs/heads/main'
+    name: Tag und GitHub-Release anlegen
+    needs: [tag, build]
+    if: needs.tag.outputs.final == 'true' && needs.tag.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     env:
-      VERSION: 0.0.${{ github.run_number }}
+      VERSION: ${{ needs.tag.outputs.version }}
+      SHA: ${{ needs.tag.outputs.sha }}
     steps:
       - name: Release-Dateien holen
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -170,38 +276,44 @@ jobs:
           path: release
           merge-multiple: true
 
-      - name: Release anlegen
+      - name: Tag und Release anlegen
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
+          PR: ${{ github.event.pull_request.number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Keine finale Version: $VERSION"; exit 1; }
           cd release
           ls -l
           count=$(ls -1 | wc -l)
-          [ "$count" -eq 3 ] || { echo "Erwartet drei Dateien, gefunden: $count"; exit 1; }
+          [ "$count" -eq 5 ] || { echo "Erwartet fünf Dateien, gefunden: $count"; exit 1; }
           sums=$(sha256sum -- *)
           {
             echo "Unsignierter Prototyp-Build (Signieren erst ab Pilot)."
             echo
             echo "- Version: $VERSION"
+            echo "- Pull Request: #$PR"
             echo "- Build (run_id): $RUN_ID"
             echo "- Commit: $SHA"
             echo "- Lauf: $RUN_URL"
+            echo
+            echo "Linux: .deb (mit root), AppImage oder tar.gz mit install.sh (ohne root, siehe README)."
             echo
             echo "SHA-256:"
             echo '```'
             echo "$sums"
             echo '```'
           } > ../notes.md
-          gh release create "v$VERSION" \
+          # Legt den Tag X.Y.Z auf dem Merge-Commit an (ohne Push aus dem Runner).
+          gh release create "$VERSION" \
             --repo "$REPO" \
             --target "$SHA" \
             --title "Secure Mailclient $VERSION" \
             --notes-file ../notes.md \
             --prerelease \
             -- *
+          echo "### Release $VERSION angelegt" >> "$GITHUB_STEP_SUMMARY"
