@@ -98,6 +98,11 @@ pub struct Mailstore {
     pub searches: Vec<String>,
     /// Abonnierte Postfächer (SUBSCRIBE).
     pub subscribed: Vec<String>,
+    /// Server ohne eigene Schlüsselwörter (PERMANENTFLAGS ohne `\*`):
+    /// STORE mit Schlüsselwort scheitert mit NO.
+    pub no_keywords: bool,
+    /// Jedes STORE scheitert mit NO.
+    pub store_fails: bool,
 }
 
 impl Default for Mailstore {
@@ -119,6 +124,8 @@ impl Default for Mailstore {
             arrive_on_done: Vec::new(),
             searches: Vec::new(),
             subscribed: Vec::new(),
+            no_keywords: false,
+            store_fails: false,
         };
         s.create("INBOX", &[]);
         s
@@ -820,10 +827,19 @@ fn uid_write(
                 .map(|f| f.trim_matches(|c| c == '(' || c == ')').to_owned())
                 .filter(|f| !f.is_empty())
                 .collect();
+            if st.store_fails || (st.no_keywords && flags.iter().any(|f| !f.starts_with('\\'))) {
+                return None;
+            }
             let mb = st.mailbox(selected);
             mb.highest_modseq += 1;
             let modseq = mb.highest_modseq;
-            for m in mb.messages.iter_mut().filter(|m| in_set(set, m.uid, max)) {
+            let silent = op.contains(".SILENT");
+            for (i, m) in mb
+                .messages
+                .iter_mut()
+                .enumerate()
+                .filter(|(_, m)| in_set(set, m.uid, max))
+            {
                 m.modseq = modseq;
                 for f in &flags {
                     if op.starts_with('+') && !m.flags.contains(f) {
@@ -831,6 +847,15 @@ fn uid_write(
                     } else if op.starts_with('-') {
                         m.flags.retain(|x| x != f);
                     }
+                }
+                // Ohne .SILENT meldet der Server die neuen Markierungen.
+                if !silent {
+                    out.push_str(&format!(
+                        "* {} FETCH (UID {} FLAGS ({}))\r\n",
+                        i + 1,
+                        m.uid,
+                        m.flags.join(" ")
+                    ));
                 }
             }
         }

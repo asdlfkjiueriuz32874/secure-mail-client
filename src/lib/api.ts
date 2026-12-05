@@ -154,7 +154,21 @@ export interface MessageRow {
   /** Einzeilige Vorschau; leer bei verschlüsselten Nachrichten. */
   preview: string;
   encrypted: boolean;
+  /** Labels als Schlüsselwörter des Servers (Anzeige über labelName). */
+  labels: string[];
 }
+
+export interface Label {
+  name: string;
+  keyword: string;
+}
+
+export const labelsList = () => invoke<Label[]>("labels_list");
+export const labelCreate = (name: string) => invoke<Label>("label_create", { name });
+export const labelRename = (keyword: string, name: string) => invoke<Label>("label_rename", { keyword, name });
+export const labelDelete = (keyword: string) => invoke<void>("label_delete", { keyword });
+export const setMessageLabel = (accountId: string, folderId: number, messageIds: number[], keyword: string, on: boolean) =>
+  invoke<number>("set_message_label", { accountId, folderId, messageIds, keyword, on });
 
 export interface AttachmentInfo {
   index: number;
