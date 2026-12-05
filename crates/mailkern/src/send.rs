@@ -586,11 +586,27 @@ pub fn enqueue_draft(
     Ok(ids)
 }
 
+/// Alle Sendeaufträge des Kontos (auch erledigte).
 pub fn list(conn: &Connection, account: &str) -> Result<Vec<OutboxItem>> {
-    let mut st = conn.prepare(
+    list_where(conn, account, "")
+}
+
+/// Sendeaufträge für den Postausgang: ohne erledigte (vom Server
+/// angenommen und in „Gesendet“ abgelegt). Unklare und abgelehnte bleiben
+/// sichtbar, bis der Nutzer entscheidet.
+pub fn list_open(conn: &Connection, account: &str) -> Result<Vec<OutboxItem>> {
+    list_where(
+        conn,
+        account,
+        " AND NOT (status = 'accepted' AND sent_copy = 1)",
+    )
+}
+
+fn list_where(conn: &Connection, account: &str, extra: &'static str) -> Result<Vec<OutboxItem>> {
+    let mut st = conn.prepare(&format!(
         "SELECT id, subject, env_to, status, sent_copy, error, created FROM outbox
-         WHERE account_id = ?1 ORDER BY created DESC, id DESC",
-    )?;
+         WHERE account_id = ?1{extra} ORDER BY created DESC, id DESC"
+    ))?;
     let rows = st.query_map([account], |r| {
         let to: String = r.get(2)?;
         let status: String = r.get(3)?;
