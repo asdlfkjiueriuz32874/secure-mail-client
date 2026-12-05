@@ -777,6 +777,9 @@
   .mailbox {
     display: grid;
     grid-template-columns: var(--col-sidebar) var(--col-list) auto minmax(0, 1fr);
+    /* Zeile nie höher als das Fenster: Inhalt (z. B. HTML-Rahmen) scrollt
+     * in seiner Spalte, nicht die ganze App. */
+    grid-template-rows: minmax(0, 1fr);
     height: 100%;
     min-height: 0;
     background: var(--bg-content);
@@ -814,7 +817,9 @@
   }
   .content {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: var(--sp-5) var(--sp-6);
   }
   .empty {
