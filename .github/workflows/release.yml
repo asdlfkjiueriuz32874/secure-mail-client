@@ -12,6 +12,10 @@ name: Release
 #   ein Release gelangt. Vor dem Bauen laufen alle Prüfungen und Tests.
 # - Schreibrecht (contents: write) hat nur der letzte Job, der das Release
 #   anlegt; er führt keinen Projektcode aus.
+# - Windows: Strawberry Perl (C:\Strawberry) wird vor PATH gesetzt und PERL
+#   gesetzt, damit openssl-src (vendored OpenSSL) nicht das MSYS2-perl aus
+#   Git Bash nutzt (fehlendes Locale::Maketext::Simple, Configure exit code 2,
+#   siehe Lauf 47400620328).
 
 on:
   workflow_dispatch:
@@ -72,6 +76,18 @@ jobs:
           toolchain: stable
           components: clippy, rustfmt
           targets: ${{ matrix.rust_targets }}
+
+      - name: Strawberry Perl für vendored OpenSSL bereitstellen (nur Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = 'C:\Strawberry\perl\bin'
+          if (-not (Test-Path "$perlBin\perl.exe")) {
+            Write-Error "Strawberry Perl nicht gefunden: $perlBin"
+            exit 1
+          }
+          "$perlBin" >> $env:GITHUB_PATH
+          "PERL=$perlBin\perl.exe" >> $env:GITHUB_ENV
 
       - name: Node.js installieren
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

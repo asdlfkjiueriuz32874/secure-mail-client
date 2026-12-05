@@ -58,6 +58,18 @@ jobs:
           components: clippy, rustfmt
           targets: ${{ matrix.rust_targets }}
 
+      - name: Strawberry Perl für vendored OpenSSL bereitstellen (nur Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = 'C:\Strawberry\perl\bin'
+          if (-not (Test-Path "$perlBin\perl.exe")) {
+            Write-Error "Strawberry Perl nicht gefunden: $perlBin"
+            exit 1
+          }
+          "$perlBin" >> $env:GITHUB_PATH
+          "PERL=$perlBin\perl.exe" >> $env:GITHUB_ENV
+
       - name: Rust-Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
