@@ -4,7 +4,7 @@
   // wählen, Eingabe oder Tab übernimmt, Escape schließt. Gesucht wird nur im
   // Tresor (Kern), nichts verlässt das Gerät.
   import * as api from "./api";
-  import { applyRecipient, lastRecipientToken } from "./format";
+  import { applyRecipient, enteredRecipients, lastRecipientToken } from "./format";
 
   let {
     label,
@@ -31,7 +31,9 @@
     const mine = ++n;
     timer = setTimeout(async () => {
       try {
-        const r = await api.suggestAddresses(q);
+        // Schon eingetragene Adressen nicht noch einmal vorschlagen.
+        const have = enteredRecipients(value);
+        const r = (await api.suggestAddresses(q)).filter((s) => !have.has(s.email.toLowerCase()));
         if (mine !== n) return;
         items = r;
         active = r.length ? 0 : -1;

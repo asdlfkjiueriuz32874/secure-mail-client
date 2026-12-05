@@ -575,11 +575,24 @@ export interface DavAccount {
   url: string;
   username: string;
   lastSync: number | null;
-  /** Abgleich-Takt in Minuten (1, 5, 10, 30, 60). */
+  /** Abgleich-Takt in Minuten (1, 5, 10, 30, 60; Abos: REFRESH_MINUTES). */
   syncMinutes: number;
+  /** Abonnierter Kalender (iCal-Adresse, nur lesbar). */
+  subscription: boolean;
 }
 
 export const SYNC_MINUTES = [1, 5, 10, 30, 60] as const;
+/** Aktualisierungs-Takte für abonnierte Kalender. */
+export const REFRESH_MINUTES = [15, 30, 60, 180, 360, 1440] as const;
+
+/** Text zu einem Takt in Minuten. */
+export function intervalLabel(m: number): string {
+  if (m === 1) return "jede Minute";
+  if (m < 60) return `alle ${m} Minuten`;
+  if (m === 60) return "jede Stunde";
+  if (m === 1440) return "einmal am Tag";
+  return `alle ${m / 60} Stunden`;
+}
 
 /** Ergebnis einer lokalen Änderung. */
 export type Outcome = "sent" | "merged" | "queued" | "saved";
@@ -602,6 +615,8 @@ export interface DavCollection {
   count: number;
   /** Nur auf diesem Gerät (kein Server). */
   local: boolean;
+  /** Nur lesbar (abonnierter Kalender). */
+  readonly: boolean;
 }
 
 export interface EventOccurrence {
@@ -796,6 +811,8 @@ export const localZone = (): string => Intl.DateTimeFormat().resolvedOptions().t
 export const davListAccounts = () => invoke<DavAccount[]>("dav_list_accounts");
 export const davAddAccount = (name: string, url: string, username: string, password: string) =>
   invoke<DavAddResult>("dav_add_account", { name, url, username, password });
+export const davSubscribe = (name: string, url: string, minutes: number) =>
+  invoke<{ account: DavAccount; events: number; skipped: number }>("dav_subscribe", { name, url, minutes });
 export const davDeleteAccount = (id: string) => invoke<void>("dav_delete_account", { id });
 export const davSync = (id: string) => invoke<{ collections: number; changed: number; removed: number; sent: number; conflicts: number }>("dav_sync", { id });
 export const davListCollections = () => invoke<DavCollection[]>("dav_list_collections");

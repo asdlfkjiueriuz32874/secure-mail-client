@@ -59,7 +59,12 @@ impl Line {
 
 /// Zerlegt ein Objekt in Zeilen (entfaltet, ungültige Zeilen übersprungen).
 pub fn parse(text: &str) -> Result<Vec<Line>> {
-    if text.len() > MAX_OBJECT {
+    parse_limited(text, MAX_OBJECT, MAX_LINES)
+}
+
+/// Wie [`parse`], mit eigenen Grenzen (z. B. für abonnierte Kalender).
+pub fn parse_limited(text: &str, max_bytes: usize, max_lines: usize) -> Result<Vec<Line>> {
+    if text.len() > max_bytes {
         return Err(Error::MessageTooLarge);
     }
     let mut out: Vec<String> = Vec::new();
@@ -74,12 +79,27 @@ pub fn parse(text: &str) -> Result<Vec<Line>> {
         if raw.is_empty() {
             continue;
         }
-        if out.len() >= MAX_LINES {
+        if out.len() >= max_lines {
             return Err(Error::Unparsable);
         }
         out.push(raw.to_owned());
     }
-    Ok(out.iter().filter_map(|l| parse_line(l)).collect())
+    // Steuerzeichen (außer Tab) innerhalb einer Zeile entfernen: Ein
+    // einzelnes CR würde beim erneuten Schreiben sonst eine neue Zeile
+    // einschleusen können.
+    Ok(out
+        .iter()
+        .map(|l| {
+            if l.chars().any(|c| c.is_control() && c != '\t') {
+                l.chars()
+                    .filter(|c| !c.is_control() || *c == '\t')
+                    .collect()
+            } else {
+                l.clone()
+            }
+        })
+        .filter_map(|l: String| parse_line(&l))
+        .collect())
 }
 
 fn parse_line(s: &str) -> Option<Line> {
@@ -416,6 +436,21 @@ pub struct Event {
     pub exdates: Vec<When>,
     /// Einzelne geänderte Wiederholungen (RECURRENCE-ID).
     pub overrides: bool,
+    /// Die geänderten Wiederholungen selbst (verschoben, umbenannt, abgesagt).
+    pub moved: Vec<Moved>,
+}
+
+/// Geänderte einzelne Wiederholung (`VEVENT` mit `RECURRENCE-ID`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Moved {
+    /// Ursprünglicher Beginn der ersetzten Wiederholung.
+    pub recurrence_id: When,
+    pub start: When,
+    pub end: When,
+    pub summary: String,
+    pub location: String,
+    /// `STATUS:CANCELLED`: diese Wiederholung entfällt.
+    pub cancelled: bool,
 }
 
 impl Event {
@@ -435,34 +470,33 @@ pub fn event(text: &str) -> Result<Event> {
     let ranges = component_ranges(&lines, "VEVENT");
     let mut overrides = false;
     let mut master = None;
+    let mut moved = Vec::new();
     for r in &ranges {
         let own = own_lines(&lines, *r);
-        if get(&own, "RECURRENCE-ID").is_some() {
+        if let Some(rid) = get(&own, "RECURRENCE-ID") {
             overrides = true;
+            // Höchstens 1000 geänderte Wiederholungen je Termin.
+            if moved.len() < 1000
+                && let (Some(rid), Some((start, end))) = (When::parse(rid), span(&own))
+            {
+                let text_of =
+                    |n: &str| get(&own, n).map(|l| unescape(&l.value)).unwrap_or_default();
+                moved.push(Moved {
+                    recurrence_id: rid,
+                    start,
+                    end,
+                    summary: text_of("SUMMARY"),
+                    location: text_of("LOCATION"),
+                    cancelled: get(&own, "STATUS")
+                        .is_some_and(|l| l.value.trim().eq_ignore_ascii_case("CANCELLED")),
+                });
+            }
         } else if master.is_none() {
             master = Some(own);
         }
     }
     let own = master.ok_or(Error::Unparsable)?;
-    let start = get(&own, "DTSTART")
-        .and_then(When::parse)
-        .ok_or(Error::Unparsable)?;
-    let end = match get(&own, "DTEND").and_then(When::parse) {
-        Some(e) => e,
-        None => match get(&own, "DURATION").and_then(|l| duration(&l.value)) {
-            Some(d) => start
-                .civil()
-                .checked_add(d)
-                .map(|n| start.with_civil(n))
-                .unwrap_or_else(|_| start.clone()),
-            None => match &start {
-                When::Date(d) => add_days(*d, 1)
-                    .map(When::Date)
-                    .unwrap_or_else(|| start.clone()),
-                other => other.clone(),
-            },
-        },
-    };
+    let (start, end) = span(&own).ok_or(Error::Unparsable)?;
     let text_of = |n: &str| get(&own, n).map(|l| unescape(&l.value)).unwrap_or_default();
     let mut exdates = Vec::new();
     for (_, l) in own.iter().filter(|(_, l)| l.name == "EXDATE") {
@@ -486,7 +520,31 @@ pub fn event(text: &str) -> Result<Event> {
         rrule: get(&own, "RRULE").map(|l| l.value.clone()),
         exdates,
         overrides,
+        moved,
     })
+}
+
+/// Beginn und Ende (exklusiv) eines `VEVENT`. Ohne Ende: `DURATION`, sonst
+/// ganztägig ein Tag bzw. gleich Beginn.
+fn span(own: &[(usize, &Line)]) -> Option<(When, When)> {
+    let start = get(own, "DTSTART").and_then(When::parse)?;
+    let end = match get(own, "DTEND").and_then(When::parse) {
+        Some(e) => e,
+        None => match get(own, "DURATION").and_then(|l| duration(&l.value)) {
+            Some(d) => start
+                .civil()
+                .checked_add(d)
+                .map(|n| start.with_civil(n))
+                .unwrap_or_else(|_| start.clone()),
+            None => match &start {
+                When::Date(d) => add_days(*d, 1)
+                    .map(When::Date)
+                    .unwrap_or_else(|| start.clone()),
+                other => other.clone(),
+            },
+        },
+    };
+    Some((start, end))
 }
 
 /// ISO-8601-Dauer (`P1D`, `PT1H30M`, `P1W`), höchstens zehn Jahre.
@@ -525,10 +583,13 @@ fn duration(v: &str) -> Option<SignedDuration> {
 }
 
 /// Ein Vorkommen eines Termins (Sekunden seit 1970).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Occurrence {
     pub start: i64,
     pub end: i64,
+    /// Bei geänderter Wiederholung: eigener Titel und Ort.
+    pub summary: Option<String>,
+    pub location: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -600,7 +661,41 @@ fn add_months(d: Date, months: i64) -> Option<Date> {
 
 /// Vorkommen im Bereich `[from, to)`. Zweiter Wert: Wiederholung nur
 /// teilweise darstellbar (nicht unterstützte Regelteile).
+/// Vorkommen im Bereich `[from, to)`. Geänderte Wiederholungen
+/// (`RECURRENCE-ID`) ersetzen ihr ursprüngliches Vorkommen: verschoben mit
+/// eigenem Titel und Ort, abgesagte entfallen.
 pub fn occurrences(e: &Event, from: i64, to: i64, local: &TimeZone) -> (Vec<Occurrence>, bool) {
+    let (mut out, partial) = series(e, from, to, local);
+    if e.moved.is_empty() {
+        return (out, partial);
+    }
+    let replaced: Vec<i64> = e
+        .moved
+        .iter()
+        .map(|m| m.recurrence_id.epoch(local))
+        .collect();
+    out.retain(|o| !replaced.contains(&o.start));
+    for m in &e.moved {
+        if m.cancelled {
+            continue;
+        }
+        let (s, end) = (m.start.epoch(local), m.end.epoch(local));
+        if s < to && s + (end - s).max(1) > from {
+            out.push(Occurrence {
+                start: s,
+                end: end.max(s),
+                summary: Some(m.summary.clone()),
+                location: Some(m.location.clone()),
+            });
+        }
+    }
+    out.sort_by_key(|o| o.start);
+    out.truncate(MAX_OCCURRENCES);
+    (out, partial)
+}
+
+/// Vorkommen der Serie ohne Rücksicht auf geänderte Wiederholungen.
+fn series(e: &Event, from: i64, to: i64, local: &TimeZone) -> (Vec<Occurrence>, bool) {
     let s0 = e.start.epoch(local);
     let len = (e.end.epoch(local) - s0).max(0);
     let hit = |s: i64| s < to && s + len.max(1) > from;
@@ -610,6 +705,8 @@ pub fn occurrences(e: &Event, from: i64, to: i64, local: &TimeZone) -> (Vec<Occu
                 vec![Occurrence {
                     start: s0,
                     end: s0 + len,
+                    summary: None,
+                    location: None,
                 }]
             } else {
                 vec![]
@@ -623,6 +720,8 @@ pub fn occurrences(e: &Event, from: i64, to: i64, local: &TimeZone) -> (Vec<Occu
             vec![Occurrence {
                 start: s0,
                 end: s0 + len,
+                summary: None,
+                location: None,
             }]
         } else {
             vec![]
@@ -700,6 +799,8 @@ pub fn occurrences(e: &Event, from: i64, to: i64, local: &TimeZone) -> (Vec<Occu
                 out.push(Occurrence {
                     start: s,
                     end: s + len,
+                    summary: None,
+                    location: None,
                 });
                 if out.len() >= MAX_OCCURRENCES {
                     break 'outer;

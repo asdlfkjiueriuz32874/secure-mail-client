@@ -127,44 +127,15 @@ pub fn parse_ics(data: &[u8], local: &TimeZone) -> Result<Calendar> {
         .map(|l| ical::clean_text(&l.value).to_ascii_uppercase())
         .filter(|m| !m.is_empty() && m.len() <= 20);
 
-    // Zeitzonen werden in jedes Objekt übernommen.
-    let mut zones: Vec<Line> = Vec::new();
-    for (s, e) in ical::component_ranges(inner, "VTIMEZONE") {
-        zones.extend_from_slice(&inner[s..=e]);
-    }
-
-    // Termine nach UID gruppieren, Reihenfolge der Datei.
-    let mut groups: Vec<(String, Vec<Vec<Line>>)> = Vec::new();
-    for (s, e) in ical::component_ranges(inner, "VEVENT") {
-        let mut ev: Vec<Line> = inner[s..=e].to_vec();
-        strip_component(&mut ev, "VALARM");
-        let own = ical::own_lines(&ev, (0, ev.len() - 1));
-        let uid: String = ical::get(&own, "UID")
-            .map(|l| ical::clean_text(&l.value))
-            .unwrap_or_default()
-            .chars()
-            .take(255)
-            .collect();
-        let uid = if uid.is_empty() {
-            // Ohne UID: eigene vergeben (jeder Termin für sich).
-            let u = format!("{}@secure-mail-client", super::new_uid());
-            ev.insert(1, Line::new("UID", &u));
-            u
-        } else {
-            uid
-        };
-        match groups.iter_mut().find(|(u, _)| *u == uid) {
-            Some((_, v)) => v.push(ev),
-            None => {
-                if groups.len() >= MAX_EVENTS {
-                    return Err(invalid(
-                        "Die Kalenderdatei enthält zu viele Termine (höchstens 100).",
-                    ));
-                }
-                groups.push((uid, vec![ev]));
-            }
+    let zones = zones_of(inner);
+    let groups = match group_by_uid(inner, MAX_EVENTS) {
+        Some(g) => g,
+        None => {
+            return Err(invalid(
+                "Die Kalenderdatei enthält zu viele Termine (höchstens 100).",
+            ));
         }
-    }
+    };
     if groups.is_empty() {
         return Err(invalid("Die Kalenderdatei enthält keine Termine."));
     }
@@ -173,17 +144,7 @@ pub fn parse_ics(data: &[u8], local: &TimeZone) -> Result<Calendar> {
     let mut objects = Vec::new();
     let mut skipped = 0;
     for (uid, evs) in groups {
-        let mut out = vec![
-            Line::new("BEGIN", "VCALENDAR"),
-            Line::new("VERSION", "2.0"),
-            Line::new("PRODID", "-//secure-mail-client//Kalender//DE"),
-        ];
-        out.extend(zones.iter().cloned());
-        for ev in &evs {
-            out.extend(ev.iter().cloned());
-        }
-        out.push(Line::new("END", "VCALENDAR"));
-        let object = ical::write(&out);
+        let object = object_of(&zones, &evs);
         if object.len() > ical::MAX_OBJECT {
             skipped += 1;
             continue;
@@ -236,11 +197,84 @@ pub fn parse_ics(data: &[u8], local: &TimeZone) -> Result<Calendar> {
     })
 }
 
+/// Alle Zeitzonen (`VTIMEZONE`) eines Kalenders; sie kommen in jedes Objekt.
+pub(crate) fn zones_of(inner: &[Line]) -> Vec<Line> {
+    let mut zones: Vec<Line> = Vec::new();
+    for (s, e) in ical::component_ranges(inner, "VTIMEZONE") {
+        zones.extend_from_slice(&inner[s..=e]);
+    }
+    zones
+}
+
+/// Termine nach UID gruppiert, in der Reihenfolge der Datei. Ausnahmen
+/// wiederkehrender Termine (`RECURRENCE-ID`) bleiben bei ihrem Haupttermin;
+/// fremde Erinnerungen (`VALARM`) werden entfernt; ohne UID wird eine
+/// vergeben. `None`, wenn es mehr als `max` Termine sind.
+pub(crate) fn group_by_uid(inner: &[Line], max: usize) -> Option<Vec<(String, Vec<Vec<Line>>)>> {
+    let mut groups: Vec<(String, Vec<Vec<Line>>)> = Vec::new();
+    for (s, e) in ical::component_ranges(inner, "VEVENT") {
+        let mut ev: Vec<Line> = inner[s..=e].to_vec();
+        strip_component(&mut ev, "VALARM");
+        let own = ical::own_lines(&ev, (0, ev.len() - 1));
+        let uid: String = ical::get(&own, "UID")
+            .map(|l| ical::clean_text(&l.value))
+            .unwrap_or_default()
+            .chars()
+            .take(255)
+            .collect();
+        let uid = if uid.is_empty() {
+            // Ohne UID: eigene vergeben (jeder Termin für sich).
+            let u = format!("{}@secure-mail-client", super::new_uid());
+            ev.insert(1, Line::new("UID", &u));
+            u
+        } else {
+            uid
+        };
+        match groups.iter_mut().find(|(u, _)| *u == uid) {
+            Some((_, v)) => v.push(ev),
+            None => {
+                if groups.len() >= max {
+                    return None;
+                }
+                groups.push((uid, vec![ev]));
+            }
+        }
+    }
+    Some(groups)
+}
+
+/// Ein Kalenderobjekt aus Zeitzonen und den Teilen eines Termins.
+pub(crate) fn object_of(zones: &[Line], evs: &[Vec<Line>]) -> String {
+    let mut out = vec![
+        Line::new("BEGIN", "VCALENDAR"),
+        Line::new("VERSION", "2.0"),
+        Line::new("PRODID", "-//secure-mail-client//Kalender//DE"),
+    ];
+    out.extend(zones.iter().cloned());
+    for ev in evs {
+        out.extend(ev.iter().cloned());
+    }
+    out.push(Line::new("END", "VCALENDAR"));
+    ical::write(&out)
+}
+
 /// Entfernt alle Unterkomponenten `comp` (z. B. `VALARM`).
 fn strip_component(lines: &mut Vec<Line>, comp: &str) {
     while let Some(&(s, e)) = ical::component_ranges(lines, comp).first() {
         lines.drain(s..=e);
     }
+    // Unvollständige Unterkomponente (BEGIN ohne END): bis vor das Ende der
+    // umgebenden Komponente entfernen, damit nichts davon übrig bleibt.
+    let is = |l: &Line, kw: &str| l.name == kw && l.value.trim().eq_ignore_ascii_case(comp);
+    while let Some(i) = lines.iter().position(|l| is(l, "BEGIN")) {
+        let stop = lines[i + 1..]
+            .iter()
+            .position(|l| is(l, "END"))
+            .map(|p| i + 1 + p + 1)
+            .unwrap_or_else(|| lines.len().saturating_sub(1).max(i + 1));
+        lines.drain(i..stop.min(lines.len()));
+    }
+    lines.retain(|l| !is(l, "END"));
 }
 
 // ---------------------------------------------------------------------------
