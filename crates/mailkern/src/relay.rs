@@ -68,15 +68,33 @@ impl fmt::Debug for RelayConfig {
     }
 }
 
-/// Prüft eine Relay-Adresse: nur `wss://`, ohne Benutzerdaten, Abfrage oder
-/// Fragment; ohne Pfad gilt `/v1/tunnel`.
+/// Prüft eine Relay-Adresse: `wss://`, ohne Benutzerdaten, Abfrage oder
+/// Fragment; ohne Pfad gilt `/v1/tunnel`. Ohne Schema wird `wss://`
+/// ergänzt. `ws://` (ohne TLS) nur für Loopback (`127.0.0.0/8`, `::1`,
+/// `localhost`), z. B. für einen lokalen Relay zum Testen: Token und
+/// Tunnel verlassen dann den Rechner nicht.
 pub fn parse_url(s: &str) -> Result<url::Url> {
-    let mut u =
-        url::Url::parse(s.trim()).map_err(|_| Error::InvalidInput("Relay-Adresse ist ungültig"))?;
-    if u.scheme() != "wss" {
-        return Err(Error::InvalidInput(
-            "Relay-Adresse muss mit wss:// beginnen",
-        ));
+    let s = s.trim();
+    let with_scheme = if s.contains("://") {
+        s.to_owned()
+    } else {
+        format!("wss://{s}")
+    };
+    let mut u = url::Url::parse(&with_scheme)
+        .map_err(|_| Error::InvalidInput("Relay-Adresse ist ungültig"))?;
+    match u.scheme() {
+        "wss" => {}
+        "ws" if is_loopback(&u) => {}
+        "ws" => {
+            return Err(Error::InvalidInput(
+                "ws:// ohne TLS nur für 127.0.0.1, ::1 oder localhost; sonst wss://",
+            ));
+        }
+        _ => {
+            return Err(Error::InvalidInput(
+                "Relay-Adresse muss mit wss:// beginnen",
+            ));
+        }
     }
     if u.host_str().is_none_or(str::is_empty)
         || !u.username().is_empty()
@@ -90,6 +108,15 @@ pub fn parse_url(s: &str) -> Result<url::Url> {
         u.set_path("/v1/tunnel");
     }
     Ok(u)
+}
+
+fn is_loopback(u: &url::Url) -> bool {
+    match u.host() {
+        Some(url::Host::Ipv4(a)) => a.is_loopback(),
+        Some(url::Host::Ipv6(a)) => a.is_loopback(),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
 }
 
 /// Pin als 64 Hex-Zeichen oder Base64 (optional mit Präfix `sha256/`).
@@ -114,7 +141,9 @@ pub fn check_token(t: &str) -> Result<()> {
     if (20..=512).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_graphic()) {
         Ok(())
     } else {
-        Err(Error::InvalidInput("Relay-Token ist ungültig"))
+        Err(Error::InvalidInput(
+            "Relay-Token ist ungültig (20 bis 512 Zeichen, ohne Leerzeichen)",
+        ))
     }
 }
 
@@ -261,27 +290,37 @@ fn record(r: &Result<()>) {
 
 // ----------------------------------------------------------------- Tunnel
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
+type Ws = tokio_tungstenite::WebSocketStream<Conn>;
 
 async fn handshake(cfg: &RelayConfig) -> Result<Ws> {
     let host = cfg.url.host_str().ok_or(Error::Protocol)?.to_owned();
-    let port = cfg.url.port_or_known_default().unwrap_or(443);
-    let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect((host.as_str(), port)))
-        .await
-        .map_err(|_| Error::RelayUnavailable("Zeitüberschreitung".into()))?
-        .map_err(|_| Error::RelayUnavailable("nicht erreichbar".into()))?;
-    let _ = tcp.set_nodelay(true);
-    let connector = TlsConnector::from(tls::relay_client_config(&cfg.trust, cfg.pin)?);
-    let tls_stream = timeout(
+    let port = cfg
+        .url
+        .port_or_known_default()
+        .ok_or(Error::InvalidInput("Relay-Adresse ist ungültig"))?;
+    // IPv6-Literale stehen in der URL in Klammern.
+    let dial_host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
+    let tcp = timeout(
         CONNECT_TIMEOUT,
-        connector.connect(tls::server_name(&host)?, tcp),
+        TcpStream::connect((dial_host.as_str(), port)),
     )
     .await
     .map_err(|_| Error::RelayUnavailable("Zeitüberschreitung".into()))?
-    .map_err(|e| match tls::classify(&e) {
-        Error::Certificate => Error::RelayUnavailable("Zertifikat oder Pin passt nicht".into()),
-        _ => Error::RelayUnavailable("TLS fehlgeschlagen".into()),
-    })?;
+    .map_err(|_| Error::RelayUnavailable("nicht erreichbar".into()))?;
+    let _ = tcp.set_nodelay(true);
+    let stream: Conn = if cfg.url.scheme() == "ws" {
+        // Nur Loopback (parse_url); zusätzlich die tatsächliche Gegenstelle prüfen.
+        let peer = tcp.peer_addr().map_err(|_| Error::Connect)?;
+        if !peer.ip().is_loopback() {
+            return Err(Error::RelayUnavailable("ws:// nur auf Loopback".into()));
+        }
+        Box::new(tcp)
+    } else {
+        Box::new(tls_to_relay(cfg, &dial_host, tcp).await?)
+    };
     let mut req = cfg
         .url
         .as_str()
@@ -297,12 +336,38 @@ async fn handshake(cfg: &RelayConfig) -> Result<Ws> {
         "Sec-WebSocket-Protocol",
         HeaderValue::from_static(SUBPROTOCOL),
     );
+    handshake_ws(req, stream).await
+}
+
+async fn tls_to_relay(
+    cfg: &RelayConfig,
+    host: &str,
+    tcp: TcpStream,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    let connector = TlsConnector::from(tls::relay_client_config(&cfg.trust, cfg.pin)?);
+    let tls_stream = timeout(
+        CONNECT_TIMEOUT,
+        connector.connect(tls::server_name(host)?, tcp),
+    )
+    .await
+    .map_err(|_| Error::RelayUnavailable("Zeitüberschreitung".into()))?
+    .map_err(|e| match tls::classify(&e) {
+        Error::Certificate => Error::RelayUnavailable("Zertifikat oder Pin passt nicht".into()),
+        _ => Error::RelayUnavailable("TLS fehlgeschlagen".into()),
+    })?;
+    Ok(tls_stream)
+}
+
+async fn handshake_ws(
+    req: tokio_tungstenite::tungstenite::handshake::client::Request,
+    stream: Conn,
+) -> Result<Ws> {
     let ws_cfg = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME * 4))
         .max_frame_size(Some(MAX_FRAME * 4));
     let (ws, resp) = timeout(
         CONNECT_TIMEOUT,
-        tokio_tungstenite::client_async_with_config(req, tls_stream, Some(ws_cfg)),
+        tokio_tungstenite::client_async_with_config(req, stream, Some(ws_cfg)),
     )
     .await
     .map_err(|_| Error::RelayUnavailable("Zeitüberschreitung".into()))?
@@ -724,13 +789,32 @@ mod tests {
                 .as_str(),
             "wss://relay.example.org:8443/x"
         );
+        assert_eq!(
+            parse_url("relay.example.org").unwrap().as_str(),
+            "wss://relay.example.org/v1/tunnel"
+        );
+        for ok in [
+            "ws://127.0.0.1:8080",
+            "ws://localhost:8080",
+            "ws://[::1]:8080",
+            "ws://127.0.0.2",
+        ] {
+            assert_eq!(parse_url(ok).unwrap().scheme(), "ws", "{ok}");
+        }
+        for bad in [
+            "ws://relay.example.org",
+            "ws://10.0.0.1:8080",
+            "ws://192.168.1.2",
+            "ws://localhost.example.org",
+        ] {
+            assert!(parse_url(bad).is_err(), "{bad}");
+        }
         for bad in [
             "ws://relay.example.org",
             "https://relay.example.org",
             "wss://u:p@relay.example.org",
             "wss://relay.example.org/?a=1",
             "wss://relay.example.org/#x",
-            "relay.example.org",
             "",
         ] {
             assert!(parse_url(bad).is_err(), "{bad}");

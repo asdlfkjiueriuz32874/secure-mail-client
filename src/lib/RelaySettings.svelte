@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Einstellungen → Sicherheit: Relay (WSS-Tunnel) für alle Verbindungen.
+  // Einstellungen → Relay: WSS-Tunnel für alle Verbindungen (Standard aus).
   // Das Token geht nur zum Kern (Schlüsselbund) und kommt nie zurück.
   // Ist der Relay eingeschaltet und nicht erreichbar, verbindet die App
   // gar nicht – auch nicht direkt.
@@ -41,12 +41,14 @@
   }
 
   onMount(async () => {
+    // Das Formular erscheint auch, wenn das Laden scheitert: Eingabe bleibt möglich.
     try {
       await load();
       status = await api.relayStatus();
-      loaded = true;
     } catch (e) {
       error = api.errorText(e);
+    } finally {
+      loaded = true;
     }
   });
 
@@ -99,24 +101,33 @@
     </label>
     <label>Adresse
       <input
-        type="url"
+        type="text"
+        inputmode="url"
         bind:value={url}
         placeholder="wss://relay.example.org"
         autocomplete="off"
+        autocapitalize="off"
         spellcheck="false"
-        required={enabled}
+        aria-describedby="relay-url-hint"
         data-testid="relay-url"
       />
     </label>
-    <label>Token
+    <p class="hint" id="relay-url-hint">
+      Ohne Pfad gilt /v1/tunnel. Ohne TLS (ws://) nur für einen Relay auf diesem Rechner (127.0.0.1, ::1, localhost).
+    </p>
+    <label>Token (PIN)
       <input
         type="password"
         bind:value={token}
         autocomplete="off"
         placeholder={keepsToken ? "gespeichert – leer lassen zum Behalten" : ""}
+        aria-describedby="relay-token-hint"
         data-testid="relay-token"
       />
     </label>
+    <p class="hint" id="relay-token-hint">
+      Das Token gibt der Relay-Betreiber aus („smc-relay token -name …“, mindestens 20 Zeichen).
+    </p>
     <label>Schlüssel-Pin (optional, SHA-256 des Serverschlüssels)
       <input type="text" bind:value={pin} autocomplete="off" spellcheck="false" data-testid="relay-pin" />
     </label>

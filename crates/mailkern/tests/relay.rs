@@ -42,7 +42,7 @@ impl U {
 
     async fn relay(&self, forbidden_ports: Vec<u16>) -> RelayServer {
         RelayServer::start(RelayCfg {
-            tls: self.ca.server_config(&[HOST]),
+            tls: Some(self.ca.server_config(&[HOST])),
             token: self.token.clone(),
             forbidden_ports,
         })
@@ -227,6 +227,44 @@ async fn probe_meldet_verbunden_und_getrennt() {
     assert!(st.error.is_some());
 }
 
+#[tokio::test]
+async fn lokaler_relay_ohne_tls_auf_loopback() {
+    let _g = SERIELL.lock().await;
+    let _z = Zurueck;
+    let u = u();
+    let r = RelayServer::start(RelayCfg {
+        tls: None,
+        token: u.token.clone(),
+        forbidden_ports: vec![],
+    })
+    .await;
+    let s = u.imap().await;
+    assert!(r.url().starts_with("ws://"));
+    let c = RelayConfig::new(&r.url(), &u.token, None, u.trust()).unwrap();
+    relay::set_mode(Mode::Relay(Arc::new(c)));
+    assert!(relay::probe_current().await.unwrap());
+    let mut sess = imap::connect(&ziel(s.port()), &u.user, &u.password, &u.trust())
+        .await
+        .expect("IMAP über lokalen ws-Relay");
+    sess.logout().await.unwrap();
+    assert_eq!(r.targets(), vec![format!("{HOST}:{}", s.port())]);
+    // TLS zum IMAP-Server bleibt.
+    assert_eq!(s.log().tls_handshakes, 1);
+}
+
+#[tokio::test]
+async fn ws_ohne_tls_nur_fuer_loopback() {
+    let u = u();
+    for bad in [
+        "ws://relay.example.org",
+        "ws://192.0.2.1:8080",
+        "ws://localhost.example.org",
+    ] {
+        let e = RelayConfig::new(bad, &u.token, None, u.trust());
+        assert!(matches!(e, Err(Error::InvalidInput(_))), "{bad}");
+    }
+}
+
 // ------------------------------------------------- Fehlerfälle (Ausfall)
 
 #[tokio::test]
@@ -311,7 +349,7 @@ async fn pin_passt_oder_bricht_ab() {
     let u = u();
     let (cfg, cert) = u.ca.server_config_with_cert(&[HOST]);
     let r = RelayServer::start(RelayCfg {
-        tls: cfg,
+        tls: Some(cfg),
         token: u.token.clone(),
         forbidden_ports: vec![],
     })
