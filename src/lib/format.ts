@@ -382,3 +382,35 @@ export function insertSignature(body: string, signature: string): string {
   const block = `\n\n-- \n${sig}`;
   return body.trim() === "" ? block : `${block}${body.startsWith("\n\n") ? body : `\n\n${body}`}`;
 }
+
+/** Modifiziertes UTF-7 (IMAP) dekodieren; ungültige Folgen bleiben stehen. */
+export function decodeMutf7(s: string): string {
+  const T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
+  return s.replace(/&([^-]*)-/g, (whole, enc: string) => {
+    if (enc === "") return "&";
+    let acc = 0;
+    let bits = 0;
+    const bytes: number[] = [];
+    for (const c of enc) {
+      const v = T.indexOf(c);
+      if (v < 0) return whole;
+      acc = (acc << 6) | v;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        bytes.push((acc >> bits) & 0xff);
+      }
+    }
+    if (bytes.length % 2) return whole;
+    const units: number[] = [];
+    for (let i = 0; i < bytes.length; i += 2) units.push((bytes[i]! << 8) | bytes[i + 1]!);
+    return String.fromCharCode(...units);
+  });
+}
+
+/** Anzeigename eines Labels: bekannter Name, sonst aus dem Schlüsselwort. */
+export function labelName(keyword: string, labels: { name: string; keyword: string }[]): string {
+  const l = labels.find((x) => x.keyword === keyword);
+  // eslint-disable-next-line no-control-regex
+  return l ? l.name : decodeMutf7(keyword).replace(/_/g, " ").replace(/[\u0000-\u001f]/g, "");
+}

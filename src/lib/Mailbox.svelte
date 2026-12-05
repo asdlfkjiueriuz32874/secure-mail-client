@@ -284,6 +284,40 @@
     at ? (folders[at.accountId] ?? []).filter((f) => f.selectable && f.id !== at.folderId) : [],
   );
   let moveOpen = $state(false);
+
+  // Labels (IMAP-Schlüsselwörter) der geöffneten Nachricht.
+  let labels = $state<api.Label[]>([]);
+  let labelOpen = $state(false);
+  let newLabel = $state("");
+
+  async function loadLabels() {
+    labels = await api.labelsList().catch(() => []);
+  }
+
+  async function toggleLabel(keyword: string) {
+    const a = at;
+    const row = openRow;
+    if (!a || !row || openId === null) return;
+    const on = !(row.labels ?? []).includes(keyword);
+    acting = true;
+    await guard(async () => {
+      await api.setMessageLabel(a.accountId, a.folderId, [openId!], keyword, on);
+      await loadMessages();
+    });
+    acting = false;
+  }
+
+  async function createLabel(e: SubmitEvent) {
+    e.preventDefault();
+    const name = newLabel.trim();
+    if (!name) return;
+    await guard(async () => {
+      const l = await api.labelCreate(name);
+      labels = [...labels, l];
+      newLabel = "";
+      await toggleLabel(l.keyword);
+    });
+  }
   let acting = $state(false);
 
   async function afterMove(accountId: string) {
@@ -517,6 +551,7 @@
   onMount(() => {
     void guard(async () => {
       await loadAccounts();
+      await loadLabels();
       const to = composeTo?.address;
       const first = selected?.accountId ?? accounts[0]?.id;
       if (to && first) void signed(first, { ...emptyDraft(), to }).then((draft) => showPane({ kind: "compose", accountId: first, draft }));
@@ -575,6 +610,7 @@
 
   <MessageList
     bind:this={listRef}
+    {labels}
     title={listTitle}
     subtitle={listSubtitle}
     messages={rows}
@@ -667,6 +703,37 @@
                 </li>
               {/each}
             </ul>
+          {/if}
+        </span>
+        <span class="movewrap">
+          <button
+            type="button"
+            class="iconbtn"
+            aria-label="Labels …"
+            title="Labels"
+            aria-haspopup="true"
+            aria-expanded={labelOpen}
+            disabled={acting || !openRow || pane.kind !== "read"}
+            onclick={() => { labelOpen = !labelOpen; moveOpen = false; }}
+            data-testid="labels"
+          >
+            <Icon name="tag" />
+          </button>
+          {#if labelOpen && openRow}
+            <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+            <div class="movelist menu labelmenu" role="group" aria-label="Labels" tabindex="-1" onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); labelOpen = false; } }}>
+              {#each labels as l (l.keyword)}
+                <label class="labelitem">
+                  <input type="checkbox" checked={(openRow.labels ?? []).includes(l.keyword)} disabled={acting} onchange={() => toggleLabel(l.keyword)} data-testid="label-option" />
+                  {l.name}
+                </label>
+              {/each}
+              {#if labels.length === 0}<p class="hint">Noch keine Labels.</p>{/if}
+              <form class="newlabel" onsubmit={createLabel}>
+                <input bind:value={newLabel} maxlength="40" placeholder="Neues Label" aria-label="Neues Label" data-testid="label-neu" />
+                <button type="submit" class="small" disabled={acting || !newLabel.trim()}>Anlegen</button>
+              </form>
+            </div>
           {/if}
         </span>
         <button
@@ -872,7 +939,35 @@
     border-radius: var(--radius-m);
     box-shadow: var(--shadow-dialog);
   }
-  .movelist button {
+  .labelmenu {
+    min-width: 220px;
+    display: grid;
+    gap: 2px;
+  }
+  .labelitem {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 4px 10px;
+    border-radius: 5px;
+    color: var(--text);
+    font-size: var(--fs-base);
+  }
+  .labelitem:hover {
+    background: var(--bg-hover);
+  }
+  .newlabel {
+    display: flex;
+    gap: var(--sp-1);
+    padding: var(--sp-1) 6px 2px;
+    border-top: 1px solid var(--line);
+    margin-top: 2px;
+  }
+  .newlabel input {
+    flex: 1;
+    min-width: 0;
+  }
+  .movelist li > button {
     all: unset;
     box-sizing: border-box;
     display: block;
@@ -882,8 +977,8 @@
     cursor: pointer;
     color: var(--text);
   }
-  .movelist button:hover,
-  .movelist button:focus-visible {
+  .movelist li > button:hover,
+  .movelist li > button:focus-visible {
     background: var(--sel-bg);
     color: var(--on-accent);
     outline: none;

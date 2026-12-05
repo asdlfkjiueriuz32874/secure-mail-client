@@ -5,7 +5,7 @@
   // Mit Suchbegriff zeigt die Liste Treffer der lokalen Suche (Mailbox
   // führt die Suche aus) mit Fundort und Ausschnitt.
   import type * as api from "./api";
-  import { listDate, listSubject, senderName, snippetParts } from "./format";
+  import { labelName, listDate, listSubject, senderName, snippetParts } from "./format";
   import { tick } from "svelte";
   import Icon from "./Icon.svelte";
 
@@ -30,6 +30,7 @@
     serverTarget = null,
     serverInfo = null,
     onserversearch,
+    labels = [],
   }: {
     title: string;
     subtitle: string;
@@ -48,6 +49,8 @@
     /** Gesetzt, wenn die Treffer von der Server-Suche stammen. */
     serverInfo?: string | null;
     onserversearch?: () => void;
+    /** Bekannte Labels (Namen zu Schlüsselwörtern). */
+    labels?: api.Label[];
   } = $props();
 
   const inSearch = $derived(query.trim() !== "");
@@ -193,7 +196,7 @@
         {/if}
       </p>
       <p class="filters" id="suchfilter-hilfe">
-        Filter: <code>from:</code> <code>to:</code> <code>subject:</code> <code>has:attachment</code>
+        Filter: <code>from:</code> <code>to:</code> <code>subject:</code> <code>label:</code> <code>has:attachment</code>
         <code>is:unread</code> <code>is:flagged</code> <code>after:JJJJ-MM-TT</code> <code>before:JJJJ-MM-TT</code>
       </p>
       {#if serverTarget && onserversearch && !serverInfo}
@@ -245,6 +248,11 @@
           {#if m.hasAttachments}<Icon name="clip" size="s" label="Anhang" />{/if}
           <span class="subj-text">{listSubject(m.subject)}</span>
         </span>
+        {#if m.labels?.length}
+          <span class="labels">
+            {#each m.labels as k (k)}<span class="lab">{labelName(k, labels)}</span>{/each}
+          </span>
+        {/if}
         {#if m.place}<span class="place"><Icon name="folder" size="s" />{m.place}</span>{/if}
         {#if m.snippet}
           <span class="prev snip">
@@ -470,6 +478,26 @@
     gap: 4px;
     font-size: var(--fs-s);
     min-width: 0;
+  }
+  .labels {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+  }
+  .lab {
+    font-size: var(--fs-xs);
+    line-height: 16px;
+    padding: 0 6px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-subtle);
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+  .sel .lab {
+    background: color-mix(in srgb, var(--on-accent) 22%, transparent);
+    color: var(--on-accent);
   }
   .subj-text {
     white-space: nowrap;

@@ -53,6 +53,25 @@ pub struct Query {
     pub after: Option<jiff::civil::Date>,
     /// Vor diesem Tag.
     pub before: Option<jiff::civil::Date>,
+    /// Labelnamen (`label:Name`, höchstens [`MAX_LABEL_TERMS`]).
+    pub labels: Vec<String>,
+    /// Schlüsselwörter zu `labels` (nach [`resolve_labels`]).
+    pub keywords: Vec<String>,
+}
+
+/// Höchstzahl Label-Bedingungen je Suche.
+pub const MAX_LABEL_TERMS: usize = 3;
+
+/// Ordnet Labelnamen ihre Schlüsselwörter zu (bekannte Labels, sonst
+/// abgeleitet). Unbekannt und nicht ableitbar: Fehler.
+pub fn resolve_labels(conn: &Connection, q: &mut Query) -> Result<()> {
+    q.keywords.clear();
+    for name in &q.labels {
+        let k = crate::labels::resolve(conn, name)?
+            .ok_or(Error::InvalidInput("Unbekanntes Label in der Suche"))?;
+        q.keywords.push(k);
+    }
+    Ok(())
 }
 
 impl Query {
@@ -156,6 +175,16 @@ pub fn parse(input: &str) -> Result<Query> {
             "is" | "ist" if matches!(value.to_lowercase().as_str(), "flagged" | "markiert") => {
                 q.flagged = true
             }
+            "label" | "labels" => {
+                let v = value.trim();
+                if !v.is_empty() {
+                    if q.labels.len() >= MAX_LABEL_TERMS {
+                        return Err(Error::InvalidInput("Höchstens 3 Labels je Suche"));
+                    }
+                    crate::labels::validate_name(v)?;
+                    q.labels.push(v.to_owned());
+                }
+            }
             "after" | "nach" => q.after = Some(date(value)?),
             "before" | "vor" => q.before = Some(date(value)?),
             _ => {
@@ -214,6 +243,12 @@ pub fn imap_criteria(q: &Query) -> Option<String> {
     }
     if q.flagged {
         c.push("FLAGGED".into());
+    }
+    for k in &q.keywords {
+        // Atom (geprüft in labels::valid_keyword), ohne Anführungszeichen.
+        if crate::labels::valid_keyword(k) {
+            c.push(format!("KEYWORD {k}"));
+        }
     }
     if c.is_empty() {
         return None;
@@ -359,10 +394,12 @@ pub fn search_in_zone(
     if scope.folder.is_some() && scope.account.is_none() {
         return Err(Error::InvalidInput("Ordner ohne Konto"));
     }
-    let q = parse(input)?;
+    let mut q = parse(input)?;
     if q.is_empty() {
         return Ok(Vec::new());
     }
+    resolve_labels(conn, &mut q)?;
+    let kw = |i: usize| q.keywords.get(i).map(|k| format!(" {k} "));
     let fts = q.fts();
     let after = q.after.and_then(|d| day_start(d, tz));
     let before = q.before.and_then(|d| day_start(d, tz));
@@ -372,7 +409,10 @@ pub fn search_in_zone(
            AND (?6 IS NULL OR m.date >= ?6)
            AND (?7 IS NULL OR m.date < ?7)
            AND (?8 = 0 OR instr(m.flags, '\\Seen') = 0)
-           AND (?9 = 0 OR instr(m.flags, '\\Flagged') > 0)";
+           AND (?9 = 0 OR instr(m.flags, '\\Flagged') > 0)
+           AND (?10 IS NULL OR instr(' ' || m.flags || ' ', ?10) > 0)
+           AND (?11 IS NULL OR instr(' ' || m.flags || ' ', ?11) > 0)
+           AND (?12 IS NULL OR instr(' ' || m.flags || ' ', ?12) > 0)";
     let cols = "m.id, m.subject, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.state,
                 coalesce(m.preview, ''), m.encrypted, m.account_id, m.folder_id, f.name";
     let sql = if fts.is_some() {
@@ -406,7 +446,10 @@ pub fn search_in_zone(
             after,
             before,
             q.unread,
-            q.flagged
+            q.flagged,
+            kw(0),
+            kw(1),
+            kw(2)
         ],
         hit_row,
     )?;
@@ -432,6 +475,7 @@ fn hit_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
             state: r.get(7)?,
             preview: r.get(8)?,
             encrypted,
+            labels: crate::labels::user_keywords(&flags),
         },
         account_id: r.get(10)?,
         folder_id: r.get(11)?,
