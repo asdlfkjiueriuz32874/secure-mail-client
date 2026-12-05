@@ -628,7 +628,7 @@ fn clean_color(c: &str) -> Option<String> {
     }
 }
 
-fn classify(e: reqwest::Error) -> Error {
+pub(crate) fn classify(e: reqwest::Error) -> Error {
     if e.is_timeout() {
         return Error::Timeout;
     }

@@ -205,7 +205,8 @@
   .contacts {
     display: grid;
     grid-template-columns: var(--col-sidebar) var(--col-list) auto minmax(0, 1fr);
-    height: 100vh;
+    grid-template-rows: minmax(0, 1fr);
+    height: 100%;
     background: var(--bg-content);
   }
   .list {

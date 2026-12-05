@@ -6,7 +6,7 @@
   // führt die Suche aus) mit Fundort und Ausschnitt.
   import type * as api from "./api";
   import { listDate, listSubject, senderName, snippetParts } from "./format";
-  import { tick } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import Icon from "./Icon.svelte";
 
   export type ListRow = api.MessageRow & { place?: string; snippet?: string };
@@ -30,6 +30,7 @@
     serverTarget = null,
     serverInfo = null,
     onserversearch,
+    body,
   }: {
     title: string;
     subtitle: string;
@@ -48,6 +49,9 @@
     /** Gesetzt, wenn die Treffer von der Server-Suche stammen. */
     serverInfo?: string | null;
     onserversearch?: () => void;
+    /** Statt der Nachrichten eigener Inhalt (Postausgang, lokale Entwürfe);
+     *  dann ohne Suche. */
+    body?: Snippet;
   } = $props();
 
   const inSearch = $derived(query.trim() !== "");
@@ -135,7 +139,7 @@
       <h2>{title}</h2>
       <span>{subtitle}</span>
     </div>
-    <div class="search" role="search" aria-label="Nachrichten durchsuchen">
+    {#if !body}<div class="search" role="search" aria-label="Nachrichten durchsuchen">
       <Icon name="search" size="s" />
       <label class="sr-only" for="nachrichten-suche">Nachrichten durchsuchen</label>
       <input
@@ -149,7 +153,7 @@
         aria-describedby={inSearch ? "suchfilter-hilfe" : undefined}
         data-testid="suche"
       />
-    </div>
+    </div>{/if}
     {#if readerCollapsed}
       <button
         type="button"
@@ -165,6 +169,9 @@
     {/if}
   </div>
 
+  {#if body}
+    <div class="special">{@render body()}</div>
+  {:else}
   {#if inSearch}
     <div class="searchbar">
       <div class="seg" role="radiogroup" aria-label="Suchbereich" tabindex="-1" onkeydown={scopeKey}>
@@ -256,9 +263,16 @@
       </li>
     {/each}
   </ul>
+  {/if}
 </section>
 
 <style>
+  .special {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: var(--sp-3) var(--sp-4);
+  }
   .list {
     display: flex;
     flex-direction: column;
