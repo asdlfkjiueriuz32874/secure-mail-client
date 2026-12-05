@@ -43,7 +43,6 @@
 </script>
 
 <section class="drafts">
-  <h2>Entwürfe</h2>
   <p class="hint">Entwürfe liegen nur verschlüsselt im Tresor auf diesem Gerät, nicht auf dem Server.</p>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if items.length === 0}

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Secure Mailclient
+Comment=Verschlüsselter Mail-, Kalender- und Kontakte-Client
+Exec=secure-mail-client
+Icon=secure-mail-client
+Terminal=false
+Categories=Office;Network;Email;
+StartupWMClass=secure-mail-client

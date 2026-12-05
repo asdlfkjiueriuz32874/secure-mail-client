@@ -470,6 +470,8 @@
     display: grid;
     grid-template-columns: 220px 1fr;
     min-height: 460px;
+    /* Füllt die Resthöhe des Einstellungsdialogs (Liste bis unten grau). */
+    flex: 1 0 auto;
   }
   .md-list {
     border-right: 1px solid var(--line);
