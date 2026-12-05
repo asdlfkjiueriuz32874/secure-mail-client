@@ -174,8 +174,13 @@ async fn versand_angenommen_und_kopie_in_gesendet() {
         assert!(!String::from_utf8_lossy(&m.data).contains("geheim@example.org"));
     }
     assert!(!e.item(id).sent_copy);
+    // Angenommen, Kopie fehlt noch: weiter im Postausgang sichtbar.
+    let open = |e: &Env| e.db().run(|c| send::list_open(c, &e.account.id)).unwrap();
+    assert!(open(&e).iter().any(|i| i.id == id));
     assert_eq!(e.copies().await.unwrap(), 1);
     assert!(e.item(id).sent_copy);
+    // Erledigt (angenommen und in „Gesendet“): nicht mehr im Postausgang.
+    assert!(!open(&e).iter().any(|i| i.id == id));
     let mut st = e.imap_store.lock().unwrap();
     let sent = &st.mailbox("Gesendet").messages;
     assert_eq!(sent.len(), 1);
