@@ -66,15 +66,15 @@ describe("Ordnerwechsel", () => {
   it("hin und her: Posteingang, Postausgang, Posteingang", async () => {
     render(Mailbox);
     await waitFor(() => expect(screen.getByRole("button", { name: "Postausgang" })).toBeTruthy());
-    await fireEvent.click(screen.getByRole("button", { name: /^INBOX|Posteingang/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /^(?:INBOX|Posteingang)/ }));
     expect(await within(liste()).findByText("Im Posteingang")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Postausgang" }));
     await waitFor(() => expect(within(liste()).queryByText("Im Posteingang")).toBeNull());
     expect(within(liste()).getByText("Test 123")).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: /^INBOX|Posteingang/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /^(?:INBOX|Posteingang)/ }));
     expect(await within(liste()).findByText("Im Posteingang")).toBeTruthy();
     expect(within(liste()).queryByText("Test 123")).toBeNull();
-    expect(screen.getByRole("button", { name: /^INBOX|Posteingang/ }).getAttribute("aria-current")).toBe("true");
+    expect(screen.getByRole("button", { name: /^(?:INBOX|Posteingang)/ }).getAttribute("aria-current")).toBe("true");
   });
 
   it("lokale Entwürfe ebenfalls in der Liste", async () => {
