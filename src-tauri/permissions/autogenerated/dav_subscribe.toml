@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dav-subscribe"
+description = "Enables the dav_subscribe command without any pre-configured scope."
+commands.allow = ["dav_subscribe"]
+
+[[permission]]
+identifier = "deny-dav-subscribe"
+description = "Denies the dav_subscribe command without any pre-configured scope."
+commands.deny = ["dav_subscribe"]

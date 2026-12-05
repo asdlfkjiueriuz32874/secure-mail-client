@@ -16,7 +16,7 @@ use mailkern::dav::ical::{self, ContactInput, EventInput, Timing};
 use mailkern::dav::store::{
     self as dstore, CollectionView, ContactRow, DavAccount, EventOccurrence,
 };
-use mailkern::dav::{self, DavReport, ItemView, Outcome};
+use mailkern::dav::{self, DavReport, ItemView, Outcome, subscription};
 use mailkern::store::{Db, VaultDb};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -118,6 +118,43 @@ pub async fn dav_add_account(
     })
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscribeResult {
+    account: DavAccount,
+    events: usize,
+    skipped: usize,
+}
+
+/// Kalender abonnieren: Adresse prüfen, Datei laden und lesen, dann
+/// speichern (nichts wird gespeichert, wenn die Datei kein Kalender ist).
+#[tauri::command]
+pub async fn dav_subscribe(
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    url: String,
+    minutes: u32,
+) -> CmdResult<SubscribeResult> {
+    subscription::validate_name(&name).map_err(kern)?;
+    if !subscription::REFRESH_MINUTES.contains(&minutes) {
+        return Err(kern(mailkern::Error::InvalidInput(
+            "Aktualisierungs-Takt ist ungültig",
+        )));
+    }
+    let url = subscription::normalize_url(&url).map_err(kern)?;
+    let db = db(&state)?;
+    let data = crate::cancellable(&state, subscription::fetch(&state.trust, &url)).await?;
+    let feed = subscription::split_feed(&data).map_err(kern)?;
+    let (account, events) = db
+        .run(|c| subscription::store_new(c, &name, &url, minutes, &feed, now()))
+        .map_err(kern)?;
+    Ok(SubscribeResult {
+        account,
+        events,
+        skipped: feed.skipped,
+    })
+}
+
 #[tauri::command]
 pub fn dav_delete_account(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
     let key = format!("dav:{id}");
@@ -129,7 +166,9 @@ pub fn dav_delete_account(state: State<'_, Arc<AppState>>, id: String) -> CmdRes
     let r = (|| {
         let db = db(&state)?;
         let acc = db.run(|c| dstore::get_account(c, &id)).map_err(kern)?;
-        if let Ok(base) = client::parse_base(&acc.url) {
+        if acc.subscription {
+            // Abos haben keine Zugangsdaten im Schlüsselbund.
+        } else if let Ok(base) = client::parse_base(&acc.url) {
             state
                 .creds
                 .remove(&CredentialKey::dav(&acc.id, &base, &acc.username))
@@ -169,6 +208,16 @@ pub(crate) async fn run_sync(app: &AppHandle, state: &AppState, id: &str) -> Cmd
     let r = async {
         let db = db(state)?;
         let acc = db.run(|c| dstore::get_account(c, id)).map_err(kern)?;
+        if acc.subscription {
+            // Abo: Datei neu laden und Termine ersetzen (nur lesbar).
+            let r = crate::cancellable(state, subscription::refresh(&state.trust, &db, id)).await?;
+            return Ok(DavReport {
+                collections: 1,
+                changed: r.events,
+                removed: r.removed,
+                ..DavReport::default()
+            });
+        }
         let client = client_for(state, &acc)?;
         crate::cancellable(state, dav::sync_account(&client, &db, id)).await
     }
@@ -302,12 +351,14 @@ fn item_and_client(
 }
 
 /// Zugang zum Server nur für Sammlungen mit Server; lokale Sammlungen
-/// (nur auf diesem Gerät) brauchen keinen.
+/// (nur auf diesem Gerät) brauchen keinen. Alle Änderungen laufen hier
+/// durch; abonnierte Kalender sind nur lesbar.
 fn client_if_remote(
     state: &AppState,
     db: &VaultDb,
     coll: &dstore::Collection,
 ) -> CmdResult<Option<DavClient>> {
+    coll.require_writable().map_err(kern)?;
     if coll.local {
         return Ok(None);
     }

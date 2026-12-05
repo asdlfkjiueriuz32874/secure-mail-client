@@ -16,6 +16,41 @@
   let confirmDelete = $state<string | null>(null);
 
   let form = $state({ name: "", url: "", username: "" });
+  // Abonnierter Kalender (iCal-Adresse, nur lesbar).
+  let showSub = $state(false);
+  let sub = $state({ name: "", url: "", minutes: 60 });
+
+  function closeSub() {
+    showSub = false;
+    sub = { name: "", url: "", minutes: 60 };
+  }
+
+  async function subscribe() {
+    busy = true;
+    error = "";
+    info = "";
+    try {
+      const r = await api.davSubscribe(sub.name, sub.url, sub.minutes);
+      info = `Kalender abonniert: ${r.events} ${r.events === 1 ? "Termin" : "Termine"} übernommen.`;
+      if (r.skipped > 0) info += ` ${r.skipped} unlesbare Termine übersprungen.`;
+      selectedId = r.account.id;
+      closeSub();
+      await load();
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** Nur der Servername; der Pfad kann ein Geheimnis enthalten. */
+  function hostOf(url: string): string {
+    try {
+      return new URL(url).host;
+    } catch {
+      return "–";
+    }
+  }
   let notify = $state<api.NotifyPrefs | null>(null);
 
   async function setDefaultAlarm(v: string) {
@@ -34,7 +69,7 @@
   let localOn = $state(false);
   let mailAccounts = $state<api.Account[]>([]);
   let inviteCal = $state<Record<string, number | null>>({});
-  const calendarsAll = $derived(collections.filter((c) => c.kind === "calendar"));
+  const calendarsAll = $derived(collections.filter((c) => c.kind === "calendar" && !c.readonly));
 
   async function setLocal(on: boolean) {
     error = "";
@@ -111,6 +146,11 @@
     info = "";
     try {
       const r = await api.davSync(a.id);
+      if (a.subscription) {
+        info = `Aktualisiert: ${r.changed} ${r.changed === 1 ? "Termin" : "Termine"}, ${r.removed} entfernt.`;
+        await load();
+        return;
+      }
       info = `Abgeglichen: ${r.changed} vom Server übernommen, ${r.removed} entfernt, ${r.sent} eigene Änderungen gesendet.`;
       if (r.conflicts > 0) info += ` ${r.conflicts} Konflikt(e): Beide Fassungen werden beim Eintrag angezeigt.`;
       await load();
@@ -215,28 +255,63 @@
           <button
             type="button"
             class="acc"
-            class:sel={current?.id === a.id && !showForm}
+            class:sel={current?.id === a.id && !showForm && !showSub}
             aria-current={current?.id === a.id ? "true" : undefined}
-            onclick={() => { if (!showForm) { selectedId = a.id; confirmDelete = null; } }}
+            onclick={() => { if (!showForm && !showSub) { selectedId = a.id; confirmDelete = null; } }}
           >
-            <span class="av" aria-hidden="true"><Icon name="calendar" size="s" /></span>
-            <span class="txt"><b>{a.name}</b><small>{a.username}</small></span>
+            <span class="av" aria-hidden="true"><Icon name={a.subscription ? "sync" : "calendar"} size="s" /></span>
+            <span class="txt"><b>{a.name}</b><small>{a.subscription ? "Abonnierter Kalender" : a.username}</small></span>
           </button>
         </li>
       {/each}
     </ul>
-    {#if accounts.length === 0 && !showForm}
+    {#if accounts.length === 0 && !showForm && !showSub}
       <p class="hint pad">Noch kein Kalender- oder Kontaktkonto.</p>
     {/if}
     <div class="md-foot">
-      <button type="button" class="iconbtn" onclick={() => { closeForm(); showForm = true; }} disabled={busy || showForm} aria-label="Konto hinzufügen" title="Konto hinzufügen" data-testid="dav-neu">
+      <button type="button" class="iconbtn" onclick={() => { closeSub(); closeForm(); showForm = true; }} disabled={busy || showForm} aria-label="Konto hinzufügen" title="Konto hinzufügen" data-testid="dav-neu">
         <Icon name="plus" />
+      </button>
+      <button type="button" class="iconbtn" onclick={() => { closeForm(); closeSub(); showSub = true; }} disabled={busy || showSub} aria-label="Kalender abonnieren" title="Kalender abonnieren (iCal-Adresse)" data-testid="abo-neu">
+        <Icon name="sync" />
       </button>
     </div>
   </div>
 
   <div class="md-detail">
-    {#if !showForm && current}
+    {#if !showForm && !showSub && current?.subscription}
+      {@const a = current}
+      <div class="detail">
+        <h3>{a.name}</h3>
+        <dl>
+          <dt>Art</dt><dd>Abonnierter Kalender (nur lesbar)</dd>
+          <dt>Server</dt><dd>{hostOf(a.url)}</dd>
+          <dt>Letzte Aktualisierung</dt><dd>{a.lastSync ? listDate(a.lastSync) : "noch nicht"}</dd>
+          <dt><label for="abo-takt">Automatisch aktualisieren</label></dt>
+          <dd>
+            <select id="abo-takt" value={a.syncMinutes} onchange={(e) => setTakt(a, Number((e.currentTarget as HTMLSelectElement).value))} data-testid="abo-takt">
+              {#each api.REFRESH_MINUTES as m (m)}
+                <option value={m}>{api.intervalLabel(m)}</option>
+              {/each}
+            </select>
+          </dd>
+          <dt>Termine</dt><dd>{mine[0]?.count ?? 0}</dd>
+        </dl>
+        <p class="hint">
+          Termine kommen nur aus der abonnierten Datei. Sie lassen sich ansehen, aber nicht ändern; jede
+          Aktualisierung ersetzt sie vollständig.
+        </p>
+        <div class="actions">
+          <button type="button" class="secondary" onclick={() => sync(a)} disabled={busy} data-testid="abo-aktualisieren">Jetzt aktualisieren</button>
+          {#if confirmDelete === a.id}
+            <button type="button" class="danger" onclick={() => remove(a)} disabled={busy} data-testid="dav-loeschen-bestaetigen">Abo und Termine löschen</button>
+            <button type="button" class="secondary" onclick={() => (confirmDelete = null)}>Abbrechen</button>
+          {:else}
+            <button type="button" class="danger" onclick={() => (confirmDelete = a.id)} disabled={busy}>Abo löschen …</button>
+          {/if}
+        </div>
+      </div>
+    {:else if !showForm && !showSub && current}
       {@const a = current}
       <div class="detail">
         <h3>{a.name}</h3>
@@ -286,6 +361,39 @@
           </p>
         {/if}
       </div>
+    {/if}
+
+    {#if showSub}
+      <form onsubmit={(e) => { e.preventDefault(); void subscribe(); }}>
+        <h3>Kalender abonnieren</h3>
+        <label>Name <input bind:value={sub.name} required maxlength="100" data-testid="abo-name" /></label>
+        <label>Adresse (iCal)
+          <input
+            bind:value={sub.url}
+            required
+            placeholder="https://kalender.example.org/intern.ics oder webcal://…"
+            autocomplete="off"
+            spellcheck="false"
+            data-testid="abo-url"
+          />
+        </label>
+        <label>Automatisch aktualisieren
+          <select bind:value={sub.minutes} data-testid="abo-takt-neu">
+            {#each api.REFRESH_MINUTES as m (m)}
+              <option value={m}>{api.intervalLabel(m)}</option>
+            {/each}
+          </select>
+        </label>
+        <p class="hint">
+          Nur verschlüsselte Adressen (https:// oder webcal://). Der Kalender ist nur lesbar; Termine
+          lassen sich ansehen, aber nicht ändern. Die Adresse kann ein Geheimnis enthalten und wird nur
+          verschlüsselt im Tresor gespeichert. Ist ein Relay eingestellt, läuft der Abruf darüber.
+        </p>
+        <div class="actions">
+          <button type="submit" disabled={busy}>{busy ? "Kalender wird geladen …" : "Laden und abonnieren"}</button>
+          <button type="button" class="secondary" onclick={closeSub} disabled={busy}>Abbrechen</button>
+        </div>
+      </form>
     {/if}
 
     {#if showForm}

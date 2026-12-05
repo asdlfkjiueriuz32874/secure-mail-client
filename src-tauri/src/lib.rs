@@ -600,6 +600,7 @@ pub fn run() {
             drafts::pick_attachments,
             drafts::remove_attachment,
             dav::suggest_addresses,
+            dav::dav_subscribe,
             tray::autostart_get,
             tray::autostart_set,
             tray::tray_available,
