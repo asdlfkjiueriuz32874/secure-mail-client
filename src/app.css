@@ -212,6 +212,52 @@ textarea {
   min-height: 28px;
 }
 
+/* Auswahllisten als Pop-up-Knopf im macOS-Stil (Vorbild Apple Mail):
+ * Fläche wie ein Knopf mit leichtem Schatten, rechts ▲▼ in Sekundärfarbe.
+ * Die Pfeile entstehen aus Verläufen, damit nur Tokens verwendet werden
+ * (hell und dunkel). Die aufgeklappte Liste zeichnet das System selbst. */
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  min-height: 26px;
+  padding: 3px 28px 3px 10px;
+  background-color: var(--bg-content);
+  box-shadow: var(--shadow-s);
+  cursor: default;
+  background-image:
+    linear-gradient(135deg, transparent 50%, var(--text-2) 50%),
+    linear-gradient(45deg, var(--text-2) 50%, transparent 50%),
+    linear-gradient(45deg, transparent 50%, var(--text-2) 50%),
+    linear-gradient(135deg, var(--text-2) 50%, transparent 50%);
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+  background-position:
+    right 14px top calc(50% - 3px),
+    right 10px top calc(50% - 3px),
+    right 14px top calc(50% + 3px),
+    right 10px top calc(50% + 3px);
+}
+
+select:disabled {
+  opacity: 0.5;
+}
+
+/* Aufklappmenüs der App (Ordner wählen, Adressvorschläge): wie macOS-Menüs –
+ * abgerundet, Schatten, Einträge mit Akzentfläche bei Auswahl. */
+.menu {
+  margin: 4px 0 0;
+  padding: 5px;
+  list-style: none;
+  background: var(--bg-content);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-m);
+  box-shadow: var(--shadow-dialog);
+  font-size: var(--fs-base);
+}
+
+/* Einträge darin: 4px 10px Innenabstand, Radius 5px, Auswahl als
+ * Akzentfläche (--sel-bg/--on-accent); umgesetzt in den Komponenten. */
+
 input[type="checkbox"],
 input[type="radio"] {
   min-height: 0;
