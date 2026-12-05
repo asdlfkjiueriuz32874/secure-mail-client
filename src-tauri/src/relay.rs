@@ -148,8 +148,13 @@ fn require_unlocked(state: &AppState) -> CmdResult<()> {
     }
 }
 
+/// Asynchron: Der Schlüsselbund kann blockieren (Systemabfrage) und darf
+/// den Hauptthread nicht anhalten.
 #[tauri::command]
-pub fn relay_get(app: AppHandle, state: State<'_, Arc<AppState>>) -> CmdResult<RelaySettings> {
+pub async fn relay_get(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> CmdResult<RelaySettings> {
     require_unlocked(&state)?;
     let f = load(&config_dir(&app)?).ok().flatten().unwrap_or_default();
     let in_use = match relay::mode() {
@@ -239,7 +244,7 @@ pub async fn relay_set(
 /// Entfernt das Token dieser Adresse aus dem Schlüsselbund. Ist der Relay
 /// eingeschaltet, sind danach alle Verbindungen gesperrt.
 #[tauri::command]
-pub fn relay_forget_token(
+pub async fn relay_forget_token(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> CmdResult<RelayStatus> {
