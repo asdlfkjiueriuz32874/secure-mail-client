@@ -305,6 +305,20 @@
     acting = false;
   }
 
+  // Nachricht aus der Liste auf einen Ordner gezogen (nur im gewählten
+  // Ordner, nicht in Suchtreffern anderer Ordner).
+  async function dropMove(accountId: string, target: number, messageId: number) {
+    const sel = selected;
+    if (!sel || sel.accountId !== accountId || query.trim()) return;
+    if (!messages.some((m) => m.id === messageId)) return;
+    acting = true;
+    await guard(async () => {
+      await api.moveMessages(sel.accountId, sel.folderId, [messageId], target);
+      await afterMove(sel.accountId);
+    });
+    acting = false;
+  }
+
   async function archiveOpen() {
     const a = at;
     if (!a || openId === null) return;
@@ -558,6 +572,12 @@
     mode="mail"
     {onmode}
     {lastSync}
+    ondropmessage={(accountId, target, messageId) => void dropMove(accountId, target, messageId)}
+    oncreatefolder={async (accountId, parentId, name) => {
+      const id = await api.createFolder(accountId, parentId, name);
+      await loadFolders(accountId);
+      return id;
+    }}
   />
 
   {#snippet specialBody()}

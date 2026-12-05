@@ -605,6 +605,7 @@ pub fn run() {
             tray::autostart_set,
             tray::tray_available,
             mail::move_messages,
+            mail::create_folder,
             mail::archive_messages,
             mail::set_message_flag,
             accounts::account_signature_get,

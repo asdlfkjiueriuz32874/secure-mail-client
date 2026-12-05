@@ -402,6 +402,9 @@ export const autostartSet = (on: boolean) => invoke<boolean>("autostart_set", { 
 export const trayAvailable = () => invoke<boolean>("tray_available");
 
 // Etappe 15: Verschieben, Archivieren, Markieren, Signatur
+/** Ordner anlegen (IMAP CREATE); `parentFolderId` null = oberste Ebene. */
+export const createFolder = (accountId: string, parentFolderId: number | null, name: string) =>
+  invoke<number>("create_folder", { accountId, parentFolderId, name });
 export const moveMessages = (accountId: string, folderId: number, messageIds: number[], targetFolderId: number) =>
   invoke<number>("move_messages", { accountId, folderId, messageIds, targetFolderId });
 export const archiveMessages = (accountId: string, folderId: number, messageIds: number[]) =>

@@ -11,6 +11,8 @@
 
   export type ListRow = api.MessageRow & { place?: string; snippet?: string };
   export type SearchScope = "folder" | "account" | "all";
+  /** Datentyp beim Ziehen einer Nachricht (nur ihre lokale ID). */
+  export const DRAG_TYPE = "application/x-smc-message";
 
   let {
     title,
@@ -227,6 +229,12 @@
         class="row"
         class:sel
         class:unread={!m.seen}
+        draggable={!inSearch}
+        ondragstart={(e) => {
+          // Ziehen auf einen Ordner der Seitenleiste verschiebt (gleiches Konto).
+          e.dataTransfer?.setData(DRAG_TYPE, String(m.id));
+          if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        }}
         onclick={() => onopen(m)}
         onkeydown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
