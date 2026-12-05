@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -537,6 +537,14 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE dav_collections ADD COLUMN sync_token TEXT;",
     // 16: Signatur je Mailkonto (reiner Text).
     "ALTER TABLE accounts ADD COLUMN signature TEXT NOT NULL DEFAULT '';",
+    // 17: Abo-Kalender (iCal-Adresse, nur lesbar). `url` hält die
+    // https-Adresse des Kalenders; Termine werden bei jeder Aktualisierung
+    // vollständig ersetzt. Eigener Takt `refresh_minutes` (andere Werte als
+    // beim DAV-Abgleich).
+    "ALTER TABLE dav_accounts ADD COLUMN subscription INTEGER NOT NULL DEFAULT 0
+         CHECK (subscription IN (0, 1));
+     ALTER TABLE dav_accounts ADD COLUMN refresh_minutes INTEGER NOT NULL DEFAULT 60
+         CHECK (refresh_minutes IN (15, 30, 60, 180, 360, 1440));",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

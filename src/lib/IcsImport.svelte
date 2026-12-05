@@ -28,7 +28,7 @@
     try {
       const [p, all] = await Promise.all([api.icsPreview(accountId, messageId, index), api.davListCollections()]);
       preview = p;
-      calendars = all.filter((c) => c.kind === "calendar" && c.enabled);
+      calendars = all.filter((c) => c.kind === "calendar" && c.enabled && !c.readonly);
       calendarId =
         p.inviteCalendar !== null && calendars.some((c) => c.id === p.inviteCalendar)
           ? p.inviteCalendar
