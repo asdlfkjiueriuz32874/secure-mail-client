@@ -12,6 +12,7 @@ mod keys;
 mod mail;
 mod notify;
 mod outbox;
+mod relay;
 mod tray;
 mod ui;
 
@@ -469,6 +470,8 @@ pub fn run() {
             };
             let creds_cache = Arc::new(CachedStore::new(base));
             let creds: Arc<dyn CredentialStore> = creds_cache.clone();
+            // Relay vor jeder Verbindung setzen (gilt auch gesperrt).
+            relay::init(app.handle(), &Trust::Platform);
             let state = Arc::new(AppState {
                 dir,
                 vault: RwLock::new(vault),
@@ -492,6 +495,7 @@ pub fn run() {
             spawn_lock_watcher(app.handle().clone(), Arc::clone(&state));
             spawn_sync_timer(app.handle().clone(), Arc::clone(&state));
             spawn_dav_timer(app.handle().clone(), Arc::clone(&state));
+            relay::spawn_monitor(app.handle().clone());
             app.manage(state);
             notify::init(app.handle());
             tray::init(app.handle());
@@ -534,6 +538,11 @@ pub fn run() {
             backup::backup_restore,
             backup::vault_reset,
             html::html_view,
+            relay::relay_get,
+            relay::relay_set,
+            relay::relay_forget_token,
+            relay::relay_status,
+            relay::relay_probe,
             html::open_link,
             accounts::list_accounts,
             accounts::add_account,

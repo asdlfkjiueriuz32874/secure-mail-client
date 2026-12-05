@@ -8,6 +8,7 @@
 
 pub mod http;
 pub mod imap;
+pub mod relay;
 pub mod smtp;
 
 use std::sync::Arc;
@@ -22,6 +23,7 @@ pub const HOST: &str = "localhost";
 /// Eine nur für einen Testlauf erzeugte Zertifizierungsstelle.
 pub struct TestCa {
     cert: CertificateDer<'static>,
+    cert_pem: String,
     issuer: Issuer<'static, KeyPair>,
 }
 
@@ -31,9 +33,10 @@ impl TestCa {
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params.distinguished_name.push(DnType::CommonName, name);
         let key = KeyPair::generate().unwrap();
-        let cert = params.self_signed(&key).unwrap().der().clone();
+        let ca = params.self_signed(&key).unwrap();
         TestCa {
-            cert,
+            cert: ca.der().clone(),
+            cert_pem: ca.pem(),
             issuer: Issuer::new(params, key),
         }
     }
@@ -45,6 +48,27 @@ impl TestCa {
 
     /// TLS-Konfiguration für einen Server mit den angegebenen Namen.
     pub fn server_config(&self, names: &[&str]) -> Arc<ServerConfig> {
+        self.server_config_with_cert(names).0
+    }
+
+    /// Serverzertifikat (mit Kette) und Schlüssel als PEM, z. B. für einen
+    /// externen Prozess im Test. Nur für Testläufe erzeugt.
+    pub fn server_pem(&self, names: &[&str]) -> (String, String) {
+        let params =
+            CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
+                .unwrap();
+        let key = KeyPair::generate().unwrap();
+        let cert = params.signed_by(&key, &self.issuer).unwrap();
+        let chain = format!("{}{}", cert.pem(), self.cert_pem);
+        (chain, key.serialize_pem())
+    }
+
+    /// Wie [`TestCa::server_config`], zusätzlich mit dem Serverzertifikat
+    /// (z. B. für Pin-Tests).
+    pub fn server_config_with_cert(
+        &self,
+        names: &[&str],
+    ) -> (Arc<ServerConfig>, CertificateDer<'static>) {
         let params =
             CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
                 .unwrap();
@@ -52,14 +76,15 @@ impl TestCa {
         let cert = params.signed_by(&key, &self.issuer).unwrap().der().clone();
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        Arc::new(
+        let config = Arc::new(
             ServerConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_no_client_auth()
-                .with_single_cert(vec![cert, self.cert.clone()], key)
+                .with_single_cert(vec![cert.clone(), self.cert.clone()], key)
                 .unwrap(),
-        )
+        );
+        (config, cert)
     }
 }
 

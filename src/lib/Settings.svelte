@@ -1,6 +1,7 @@
 <script lang="ts">
   import CryptoSettings from "./CryptoSettings.svelte";
   import BackupSettings from "./BackupSettings.svelte";
+  import RelaySettings from "./RelaySettings.svelte";
   import StartSettings from "./StartSettings.svelte";
   // Einstellungen als Dialog mit Reitern: Konten, Schlüssel, Sicherheit, Darstellung.
   import { onMount } from "svelte";
@@ -130,6 +131,7 @@
       {:else if tab === "sicherheit"}
         <div class="cards">
           <section class="card" aria-labelledby="krypto-titel"><CryptoSettings /></section>
+          <section class="card" aria-labelledby="relay-titel"><RelaySettings /></section>
           <section class="card" aria-labelledby="start-titel"><StartSettings /></section>
           <section class="card" aria-labelledby="sicherung-titel"><BackupSettings /></section>
           <section class="card">

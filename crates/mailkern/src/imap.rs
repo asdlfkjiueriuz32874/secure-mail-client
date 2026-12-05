@@ -8,8 +8,8 @@
 
 use std::time::Duration;
 
+use crate::relay::Conn;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -18,7 +18,7 @@ use crate::account::{Security, Server};
 use crate::error::{Error, Result};
 use crate::tls::{self, Trust};
 
-pub type ImapSession = async_imap::Session<TlsStream<TcpStream>>;
+pub type ImapSession = async_imap::Session<TlsStream<Conn>>;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -35,14 +35,9 @@ pub async fn connect(
     password: &str,
     trust: &Trust,
 ) -> Result<ImapSession> {
-    let tcp = timeout(
-        CONNECT_TIMEOUT,
-        TcpStream::connect((server.host.as_str(), server.port)),
-    )
-    .await
-    .map_err(|_| Error::Timeout)?
-    .map_err(|_| Error::Connect)?;
-    let _ = tcp.set_nodelay(true);
+    // Direkt oder durch den Relay (Einstellung des Kerns); TLS beginnt in
+    // beiden Fällen hier und endet am IMAP-Server.
+    let tcp = crate::relay::connect_tcp(&server.host, server.port, CONNECT_TIMEOUT).await?;
 
     let tls_stream = match server.security {
         Security::Tls => {
@@ -84,7 +79,7 @@ fn greeting_ok(resp: &async_imap::imap_proto::Response<'_>) -> bool {
     )
 }
 
-async fn handshake(tcp: TcpStream, host: &str, trust: &Trust) -> Result<TlsStream<TcpStream>> {
+async fn handshake(tcp: Conn, host: &str, trust: &Trust) -> Result<TlsStream<Conn>> {
     let connector = TlsConnector::from(tls::client_config(trust)?);
     let name = tls::server_name(host)?;
     step(connector.connect(name, tcp))
@@ -93,7 +88,7 @@ async fn handshake(tcp: TcpStream, host: &str, trust: &Trust) -> Result<TlsStrea
 }
 
 /// Klartextphase bis zur STARTTLS-Bestätigung.
-async fn starttls(mut tcp: TcpStream) -> Result<TcpStream> {
+async fn starttls(mut tcp: Conn) -> Result<Conn> {
     let greeting = read_line(&mut tcp).await?;
     // PREAUTH ohne TLS hieße: Sitzung ohne Verschlüsselung. Abbruch.
     if !greeting.starts_with("* OK") {
@@ -118,7 +113,7 @@ async fn starttls(mut tcp: TcpStream) -> Result<TcpStream> {
 }
 
 /// Liest eine Zeile byteweise, ohne darüber hinaus zu lesen.
-async fn read_line(tcp: &mut TcpStream) -> Result<String> {
+async fn read_line(tcp: &mut Conn) -> Result<String> {
     let mut buf = Vec::with_capacity(128);
     loop {
         let mut b = [0u8; 1];

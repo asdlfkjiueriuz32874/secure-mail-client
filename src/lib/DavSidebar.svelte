@@ -2,6 +2,7 @@
   // Seitenleiste für Kalender und Kontakte: Sammlungen je DAV-Konto mit
   // Auswahlkästchen (ein- und ausblenden), Abgleich, Neu-Knopf.
   import type * as api from "./api";
+  import RelayStatus from "./RelayStatus.svelte";
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
 
@@ -106,7 +107,7 @@
     <button type="button" class="iconbtn" onclick={onlock} title="Tresor sperren" aria-label="Tresor sperren">
       <Icon name="lock" />
     </button>
-    <span class="grow">Tresor entsperrt</span>
+    <RelayStatus />
     <button type="button" class="iconbtn" onclick={onsettings} title="Einstellungen öffnen (Strg/⌘ + ,)" aria-label="Einstellungen öffnen">
       <Icon name="gear" />
     </button>
@@ -210,8 +211,5 @@
     padding: var(--sp-2) var(--sp-3);
     font-size: var(--fs-s);
     color: var(--text-2);
-  }
-  .grow {
-    flex: 1;
   }
 </style>

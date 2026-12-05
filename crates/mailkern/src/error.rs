@@ -140,6 +140,15 @@ pub enum Error {
     #[error("Die Datei ist keine gültige Sicherung dieses Programms.")]
     BackupFormat,
 
+    #[error("Relay nicht erreichbar: {0}. Ohne Relay wird nicht direkt verbunden.")]
+    RelayUnavailable(String),
+
+    #[error("Der Relay hat das Token abgelehnt.")]
+    RelayAuth,
+
+    #[error("{0}.")]
+    RelayRejected(&'static str),
+
     #[error("Datenbankfehler: {0}")]
     Database(#[from] rusqlite::Error),
 }

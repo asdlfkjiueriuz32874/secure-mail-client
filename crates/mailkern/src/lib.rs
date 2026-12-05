@@ -17,6 +17,7 @@ pub mod html_view;
 pub mod imap;
 pub mod mime;
 pub mod openpgp;
+pub mod relay;
 pub mod remove;
 pub mod search;
 pub mod send;
