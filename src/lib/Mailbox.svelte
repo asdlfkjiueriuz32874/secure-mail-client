@@ -640,7 +640,7 @@
           </button>
           {#if moveOpen}
             <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-            <ul class="movelist" role="listbox" aria-label="Zielordner" tabindex="-1" onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); moveOpen = false; } }}>
+            <ul class="movelist menu" role="listbox" aria-label="Zielordner" tabindex="-1" onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); moveOpen = false; } }}>
               {#each moveTargets as f (f.id)}
                 <li role="option" aria-selected="false">
                   <button type="button" onclick={() => moveOpenTo(f.id)} data-testid="ziel-ordner">{folderLabel(f)}</button>
@@ -836,6 +836,7 @@
     position: relative;
     display: inline-flex;
   }
+  /* Aussehen aus .menu (app.css); hier nur Lage und Größe. */
   .movelist {
     position: absolute;
     top: 100%;
@@ -844,21 +845,14 @@
     min-width: 200px;
     max-height: 320px;
     overflow: auto;
-    margin: 4px 0 0;
-    padding: var(--sp-1);
-    list-style: none;
-    background: var(--bg-content);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-m);
-    box-shadow: var(--shadow-dialog);
   }
   .movelist button {
     all: unset;
     box-sizing: border-box;
     display: block;
     width: 100%;
-    padding: var(--sp-1) var(--sp-2);
-    border-radius: var(--radius-s);
+    padding: 4px 10px;
+    border-radius: 5px;
     cursor: pointer;
     color: var(--text);
   }
