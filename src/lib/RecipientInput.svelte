@@ -86,7 +86,7 @@
     data-testid={testid}
   />
   {#if open}
-    <ul id={`${uid}-list`} class="list" role="listbox" aria-label={`Vorschläge für ${label}`}>
+    <ul id={`${uid}-list`} class="list menu" role="listbox" aria-label={`Vorschläge für ${label}`}>
       {#each items as s, i (s.email)}
         <li
           id={`${uid}-opt-${i}`}
@@ -116,19 +116,13 @@
     font-size: var(--fs-s);
     color: var(--text-2);
   }
+  /* Aussehen aus .menu (app.css); hier nur Lage und Größe. */
   .list {
     position: absolute;
     top: 100%;
     left: 0;
     right: 0;
     z-index: 15;
-    margin: 2px 0 0;
-    padding: var(--sp-1);
-    list-style: none;
-    background: var(--bg-content);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-m);
-    box-shadow: var(--shadow-dialog);
     max-height: 240px;
     overflow: auto;
   }
@@ -136,9 +130,12 @@
     display: flex;
     gap: var(--sp-2);
     align-items: baseline;
-    padding: var(--sp-1) var(--sp-2);
-    border-radius: var(--radius-s);
-    cursor: pointer;
+    padding: 4px 10px;
+    border-radius: 5px;
+    cursor: default;
+  }
+  li:hover:not(.active) {
+    background: var(--bg-hover);
   }
   li.active {
     background: var(--sel-bg);
