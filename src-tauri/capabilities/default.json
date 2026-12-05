@@ -88,6 +88,7 @@
     "allow-autostart-set",
     "allow-tray-available",
     "allow-move-messages",
+    "allow-create-folder",
     "allow-archive-messages",
     "allow-set-message-flag",
     "allow-account-signature-get",

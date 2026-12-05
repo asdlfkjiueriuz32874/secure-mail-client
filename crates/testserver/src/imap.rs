@@ -96,6 +96,8 @@ pub struct Mailstore {
     pub arrive_on_done: Vec<Vec<u8>>,
     /// Empfangene Suchkriterien (`UID SEARCH …`, ohne „ALL“).
     pub searches: Vec<String>,
+    /// Abonnierte Postfächer (SUBSCRIBE).
+    pub subscribed: Vec<String>,
 }
 
 impl Default for Mailstore {
@@ -116,6 +118,7 @@ impl Default for Mailstore {
             full_flag_fetches: 0,
             arrive_on_done: Vec::new(),
             searches: Vec::new(),
+            subscribed: Vec::new(),
         };
         s.create("INBOX", &[]);
         s
@@ -438,7 +441,33 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                     append(s, cfg, &tag, &line).await?;
                     continue;
                 }
-                "STORE" | "EXPUNGE" | "COPY" | "MOVE" | "DELETE" | "RENAME" | "CREATE" => {
+                "CREATE" => {
+                    let name = parse_args(&line).into_iter().next().unwrap_or_default();
+                    let ok = {
+                        let mut st = cfg.store.lock().unwrap();
+                        st.write_commands += 1;
+                        let ok = !name.is_empty() && !st.mailboxes.iter().any(|m| m.name == name);
+                        if ok {
+                            st.create(&name, &[]);
+                        }
+                        ok
+                    };
+                    let reply = if ok {
+                        "OK CREATE erledigt"
+                    } else {
+                        "NO [ALREADYEXISTS] gibt es schon"
+                    };
+                    s.write_all(format!("{tag} {reply}\r\n").as_bytes()).await?;
+                    continue;
+                }
+                "SUBSCRIBE" => {
+                    let name = parse_args(&line).into_iter().next().unwrap_or_default();
+                    cfg.store.lock().unwrap().subscribed.push(name);
+                    s.write_all(format!("{tag} OK SUBSCRIBE erledigt\r\n").as_bytes())
+                        .await?;
+                    continue;
+                }
+                "STORE" | "EXPUNGE" | "COPY" | "MOVE" | "DELETE" | "RENAME" => {
                     {
                         let mut st = cfg.store.lock().unwrap();
                         st.write_commands += 1;

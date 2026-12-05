@@ -604,6 +604,28 @@ pub async fn move_messages(
     .await
 }
 
+/// Ordner anlegen (auf oberster Ebene oder unter `parent_folder_id`):
+/// IMAP CREATE + SUBSCRIBE, danach lokal eingetragen. Gibt die Ordner-ID zurück.
+#[tauri::command]
+pub async fn create_folder(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    parent_folder_id: Option<i64>,
+    name: String,
+) -> CmdResult<i64> {
+    let db = db(&state)?;
+    let (full, delimiter) = db
+        .run(|c| mailkern::folders::plan_create(c, &account_id, parent_folder_id, &name))
+        .map_err(kern)?;
+    with_session(&app, &state, &account_id, move |db, s, acc| {
+        Box::pin(
+            async move { mailkern::folders::create(db, s, acc, &full, delimiter.as_deref()).await },
+        )
+    })
+    .await
+}
+
 /// Nachrichten in den Archivordner des Kontos verschieben.
 #[tauri::command]
 pub async fn archive_messages(
