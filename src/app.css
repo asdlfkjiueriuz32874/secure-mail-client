@@ -143,10 +143,19 @@
   box-sizing: border-box;
 }
 
+/* Die App ist ein festes Fenster: Das Dokument selbst scrollt nie (auch
+ * nicht per Mausrad am Ende einer Liste, per scrollIntoView oder durch
+ * Fokus im HTML-Rahmen). Scrollen dürfen nur Liste, Nachricht und Dialoge. */
 html,
-body,
-#app {
+body {
   height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+#app {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
 }
 
 body {
