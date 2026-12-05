@@ -253,6 +253,27 @@ async fn lokaler_relay_ohne_tls_auf_loopback() {
 }
 
 #[tokio::test]
+async fn wss_auf_lokalen_relay_ohne_tls_gibt_hinweis() {
+    let _g = SERIELL.lock().await;
+    let _z = Zurueck;
+    let u = u();
+    let r = RelayServer::start(RelayCfg {
+        tls: None,
+        token: u.token.clone(),
+        forbidden_ports: vec![],
+    })
+    .await;
+    let wss = r.url().replacen("ws://", "wss://", 1);
+    let c = RelayConfig::new(&wss, &u.token, None, u.trust()).unwrap();
+    relay::set_mode(Mode::Relay(Arc::new(c)));
+    match relay::probe_current().await {
+        Err(Error::RelayUnavailable(m)) => assert!(m.contains("ws://"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(r.sessions(), 0);
+}
+
+#[tokio::test]
 async fn ws_ohne_tls_nur_fuer_loopback() {
     let u = u();
     for bad in [

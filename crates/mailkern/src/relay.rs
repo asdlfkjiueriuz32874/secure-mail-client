@@ -353,7 +353,13 @@ async fn tls_to_relay(
     .map_err(|_| Error::RelayUnavailable("Zeitüberschreitung".into()))?
     .map_err(|e| match tls::classify(&e) {
         Error::Certificate => Error::RelayUnavailable("Zertifikat oder Pin passt nicht".into()),
-        _ => Error::RelayUnavailable("TLS fehlgeschlagen".into()),
+        _ if is_loopback(&cfg.url) => Error::RelayUnavailable(
+            "TLS fehlgeschlagen; ein lokaler Relay ohne Zertifikat braucht ws:// statt wss://"
+                .into(),
+        ),
+        _ => Error::RelayUnavailable(
+            "TLS fehlgeschlagen; spricht die Adresse wirklich wss:// (TLS)?".into(),
+        ),
     })?;
     Ok(tls_stream)
 }
