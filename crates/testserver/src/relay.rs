@@ -19,7 +19,8 @@ use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
 pub const SUBPROTOCOL: &str = "smc-relay.v1";
 
 pub struct Config {
-    pub tls: Arc<ServerConfig>,
+    /// `None`: ohne TLS (`ws://`, wie der Go-Relay auf Loopback).
+    pub tls: Option<Arc<ServerConfig>>,
     pub token: String,
     /// Ziele mit diesen Ports werden mit `forbidden_target` abgelehnt.
     pub forbidden_ports: Vec<u16>,
@@ -37,16 +38,18 @@ pub struct Log {
 
 pub struct RelayServer {
     port: u16,
+    scheme: &'static str,
     log: Arc<Mutex<Log>>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl RelayServer {
     pub async fn start(cfg: Config) -> RelayServer {
+        let plain = cfg.tls.is_none();
         let l = TcpListener::bind((crate::HOST, 0)).await.unwrap();
         let port = l.local_addr().unwrap().port();
         let log = Arc::new(Mutex::new(Log::default()));
-        let acceptor = TlsAcceptor::from(cfg.tls.clone());
+        let acceptor = cfg.tls.clone().map(TlsAcceptor::from);
         let cfg = Arc::new(cfg);
         let log2 = log.clone();
         let task = tokio::spawn(async move {
@@ -56,13 +59,23 @@ impl RelayServer {
                 };
                 let (acceptor, cfg, log) = (acceptor.clone(), cfg.clone(), log2.clone());
                 tokio::spawn(async move {
-                    if let Ok(tls) = acceptor.accept(tcp).await {
-                        handle(tls, &cfg, &log).await;
+                    match acceptor {
+                        Some(a) => {
+                            if let Ok(tls) = a.accept(tcp).await {
+                                handle(tls, &cfg, &log).await;
+                            }
+                        }
+                        None => handle(tcp, &cfg, &log).await,
                     }
                 });
             }
         });
-        RelayServer { port, log, task }
+        RelayServer {
+            port,
+            log,
+            task,
+            scheme: if plain { "ws" } else { "wss" },
+        }
     }
 
     pub fn port(&self) -> u16 {
@@ -70,7 +83,7 @@ impl RelayServer {
     }
 
     pub fn url(&self) -> String {
-        format!("wss://{}:{}/v1/tunnel", crate::HOST, self.port)
+        format!("{}://{}:{}/v1/tunnel", self.scheme, crate::HOST, self.port)
     }
 
     pub fn targets(&self) -> Vec<String> {
@@ -101,7 +114,10 @@ fn reply(ok: bool, error: Option<&str>) -> Message {
     Message::text(v.to_string())
 }
 
-async fn handle(tls: tokio_rustls::server::TlsStream<TcpStream>, cfg: &Config, log: &Mutex<Log>) {
+async fn handle<S>(stream: S, cfg: &Config, log: &Mutex<Log>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let expected = format!("Bearer {}", cfg.token);
     let check = |req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
         let auth = req
@@ -129,7 +145,7 @@ async fn handle(tls: tokio_rustls::server::TlsStream<TcpStream>, cfg: &Config, l
         );
         Ok(resp)
     };
-    let mut ws = match tokio_tungstenite::accept_hdr_async(tls, check).await {
+    let mut ws = match tokio_tungstenite::accept_hdr_async(stream, check).await {
         Ok(ws) => ws,
         Err(_) => {
             log.lock().unwrap().rejected += 1;
