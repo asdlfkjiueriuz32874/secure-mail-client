@@ -36,9 +36,8 @@
   });
 </script>
 
-<h2>Postausgang</h2>
 {#if items.length === 0}
-  <p class="hint">Keine Einträge.</p>
+  <p class="hint">Keine Nachrichten, die auf den Versand warten.</p>
 {/if}
 <ul class="outbox">
   {#each items as i (i.id)}

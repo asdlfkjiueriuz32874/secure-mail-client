@@ -15,6 +15,7 @@ pub mod client;
 pub mod ical;
 pub mod invite;
 pub mod store;
+pub mod subscription;
 pub mod xml;
 
 use serde::Serialize;
