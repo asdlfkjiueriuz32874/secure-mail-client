@@ -112,6 +112,27 @@ describe("Relay-Einstellungen", () => {
     vi.mocked(api.relayGet).mockResolvedValue({ enabled: false, url: "", pin: null, hasToken: false, tokenStored: false });
   });
 
+  it("Laden scheitert: Formular bleibt bedienbar und zeigt den Fehler", async () => {
+    vi.mocked(api.relayGet).mockRejectedValueOnce("Gesperrt");
+    render(RelaySettings);
+    const url = (await screen.findByTestId("relay-url")) as HTMLInputElement;
+    expect(url.disabled).toBe(false);
+    expect(url.type).toBe("text");
+    expect((await screen.findByRole("alert")).textContent).toContain("Gesperrt");
+  });
+
+  it("Adresse ohne Schema und lokaler ws-Relay gehen unverändert an den Kern", async () => {
+    render(RelaySettings);
+    const token = crypto.randomUUID() + crypto.randomUUID();
+    await fireEvent.click(await screen.findByTestId("relay-enabled"));
+    await fireEvent.input(screen.getByTestId("relay-url"), { target: { value: "ws://127.0.0.1:8080" } });
+    await fireEvent.input(screen.getByTestId("relay-token"), { target: { value: token } });
+    await fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+    await waitFor(() =>
+      expect(api.relaySet).toHaveBeenCalledWith(expect.objectContaining({ url: "ws://127.0.0.1:8080" })),
+    );
+  });
+
   it("getrennt zeigt den Grund und dass nicht direkt verbunden wird", async () => {
     vi.mocked(api.relayStatus).mockResolvedValueOnce({
       state: "disconnected",

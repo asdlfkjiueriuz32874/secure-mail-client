@@ -26,6 +26,8 @@ use testserver::http::{HttpServer, Reply};
 use testserver::{HOST, TestCa, random_secret};
 use zeroize::Zeroizing;
 
+static SERIELL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Relay(Child);
 impl Drop for Relay {
     fn drop(&mut self) {
@@ -52,6 +54,7 @@ async fn echter_relay_imap_smtp_dav_und_keepalive() {
         eprintln!("SMC_RELAY_BIN nicht gesetzt: übersprungen");
         return;
     };
+    let _g = SERIELL.lock().await;
     let ca = TestCa::new("Test-CA E2E");
     let user = "alice@example.org".to_owned();
     let password = random_secret();
@@ -190,5 +193,76 @@ async fn echter_relay_imap_smtp_dav_und_keepalive() {
             .expect("Sitzung nach 55 s ohne Daten noch offen");
     }
     sess.logout().await.unwrap();
+    relay::set_mode(Mode::Direct);
+}
+
+/// Lokaler Relay ohne TLS (`ws://127.0.0.1`), wie in der Anleitung zum
+/// lokalen Testen. Läuft nach dem ersten Test (prozessweite Einstellung).
+#[tokio::test]
+async fn echter_relay_lokal_ohne_tls() {
+    let Ok(bin) = std::env::var("SMC_RELAY_BIN") else {
+        eprintln!("SMC_RELAY_BIN nicht gesetzt: übersprungen");
+        return;
+    };
+    let _g = SERIELL.lock().await;
+    let ca = TestCa::new("Test-CA E2E lokal");
+    let user = "bob@example.org".to_owned();
+    let password = random_secret();
+    let token = format!("{}{}", random_secret(), random_secret());
+    let imap_srv = testserver::imap::ImapServer::start(testserver::imap::Config {
+        mode: testserver::imap::Mode::ImplicitTls,
+        tls: ca.server_config(&[HOST]),
+        user: user.clone(),
+        password: password.clone(),
+        misbehavior: testserver::imap::Misbehavior::None,
+        store: Default::default(),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let cfg = serde_json::json!({
+        "listen": format!("127.0.0.1:{port}"),
+        "tokens": [{ "name": "lokal", "sha256": hex(&Sha256::digest(token.as_bytes())) }],
+        "allowed_ports": [imap_srv.port()],
+        "allow_private": true
+    });
+    std::fs::write(dir.path().join("relay.json"), cfg.to_string()).unwrap();
+    let _relay = Relay(
+        Command::new(bin)
+            .args(["serve", "-config"])
+            .arg(dir.path().join("relay.json"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("Relay starten"),
+    );
+    let trust = Trust::Roots(vec![ca.root()]);
+    let c = RelayConfig::new(
+        &format!("ws://127.0.0.1:{port}"),
+        &token,
+        None,
+        trust.clone(),
+    )
+    .unwrap();
+    relay::set_mode(Mode::Relay(Arc::new(c)));
+    let mut up = false;
+    for _ in 0..50 {
+        if relay::probe_current().await.is_ok() {
+            up = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(up, "Relay nicht erreichbar: {:?}", relay::status());
+    let server = Server {
+        host: HOST.into(),
+        port: imap_srv.port(),
+        security: Security::Tls,
+    };
+    let mut sess = imap::connect(&server, &user, &password, &trust)
+        .await
+        .expect("IMAP");
+    sess.logout().await.unwrap();
+    assert_eq!(imap_srv.log().logins, 1);
     relay::set_mode(Mode::Direct);
 }
