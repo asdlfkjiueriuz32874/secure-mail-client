@@ -25,6 +25,8 @@
     mode = "mail",
     onmode = () => {},
     lastSync = {},
+    oncreatefolder,
+    ondropmessage,
   }: {
     accounts: api.Account[];
     folders: Record<string, api.Folder[]>;
@@ -39,7 +41,52 @@
     onmode?: (m: Mode) => void;
     /** Letzter erfolgreicher Abgleich je Konto (Sekunden). */
     lastSync?: Record<string, number | null>;
+    /** Ordner anlegen (Server); fehlt die Funktion, gibt es den Knopf nicht. */
+    oncreatefolder?: (accountId: string, parentId: number | null, name: string) => Promise<unknown>;
+    /** Gezogene Nachricht auf einen Ordner fallen gelassen. */
+    ondropmessage?: (accountId: string, folderId: number, messageId: number) => void;
   } = $props();
+
+  const DRAG_TYPE = "application/x-smc-message";
+  let dropTarget = $state<number | null>(null);
+  const canDrop = (accountId: string, f: api.Folder) =>
+    !!ondropmessage &&
+    f.selectable &&
+    current?.kind === "folder" &&
+    current.accountId === accountId &&
+    current.folderId !== f.id;
+
+  // Neuer Ordner: Formular je Konto unter dem Kontonamen.
+  let newFolderFor = $state<string | null>(null);
+  let newFolderName = $state("");
+  let newFolderParent = $state<string>("");
+  let newFolderBusy = $state(false);
+  let newFolderError = $state("");
+
+  function openNewFolder(accountId: string) {
+    newFolderFor = accountId;
+    newFolderName = "";
+    newFolderError = "";
+    // Vorschlag: der gerade gewählte Ordner dieses Kontos als Oberordner.
+    const cur = current?.kind === "folder" && current.accountId === accountId ? current.folderId : null;
+    const parent = cur !== null ? (folders[accountId] ?? []).find((f) => f.id === cur && f.delimiter) : undefined;
+    newFolderParent = parent ? String(parent.id) : "";
+  }
+
+  async function submitNewFolder(e: SubmitEvent) {
+    e.preventDefault();
+    if (!newFolderFor || !oncreatefolder) return;
+    newFolderBusy = true;
+    newFolderError = "";
+    try {
+      await oncreatefolder(newFolderFor, newFolderParent === "" ? null : Number(newFolderParent), newFolderName);
+      newFolderFor = null;
+    } catch (err) {
+      newFolderError = typeof err === "string" ? err : err instanceof Error ? err.message : "Ordner konnte nicht angelegt werden.";
+    } finally {
+      newFolderBusy = false;
+    }
+  }
 
   // Auf-/Zuklappen nur für diese Sitzung.
   let closedAccounts = $state<Set<string>>(new Set());
@@ -163,19 +210,78 @@
             <Icon name={open ? "chevronDown" : "chevronRight"} size="s" />
             <span class="acc-name">{a.name}</span>
           </button>
+          {#if oncreatefolder}
+            <button
+              type="button"
+              class="iconbtn small-icon"
+              aria-label={`Neuer Ordner in ${a.name}`}
+              title="Neuer Ordner"
+              aria-expanded={newFolderFor === a.id}
+              onclick={() => (newFolderFor === a.id ? (newFolderFor = null) : openNewFolder(a.id))}
+              data-testid="ordner-neu"
+            >
+              <Icon name="plus" size="s" />
+            </button>
+          {/if}
           {#if syncing.has(a.id)}
             <span class="busy spin" role="status" title="Abgleich läuft"><Icon name="sync" size="s" label="Abgleich läuft" /></span>
           {:else if lastSync[a.id]}
             <span class="busy" title={`Zuletzt abgeglichen: ${listDate(lastSync[a.id]!)}`} data-testid="zuletzt">{listDate(lastSync[a.id]!)}</span>
           {/if}
         </div>
+        {#if newFolderFor === a.id}
+          <form class="newfolder" onsubmit={submitNewFolder} aria-label={`Neuer Ordner in ${a.name}`}>
+            <label>Name
+              <!-- svelte-ignore a11y_autofocus -->
+              <input bind:value={newFolderName} maxlength="100" required autofocus data-testid="ordner-name" />
+            </label>
+            <label>In
+              <select bind:value={newFolderParent} data-testid="ordner-ober">
+                <option value="">Oberste Ebene</option>
+                {#each tree(a.id, folders[a.id] ?? []) as n (n.f.id)}
+                  {#if n.f.delimiter}
+                    <option value={String(n.f.id)}>{"  ".repeat(n.depth)}{n.label}</option>
+                  {/if}
+                {/each}
+              </select>
+            </label>
+            <div class="nf-actions">
+              <button type="submit" class="small" disabled={newFolderBusy}>{newFolderBusy ? "Wird angelegt …" : "Anlegen"}</button>
+              <button type="button" class="small secondary" onclick={() => (newFolderFor = null)} disabled={newFolderBusy}>Abbrechen</button>
+            </div>
+            {#if newFolderError}<p class="error" role="alert">{newFolderError}</p>{/if}
+          </form>
+        {/if}
         {#if open}
           <ul aria-label={`Ordner von ${a.name}`}>
             {#each tree(a.id, folders[a.id] ?? []) as n (n.f.id)}
               {#if !n.hidden}
                 {@const place = { kind: "folder", accountId: a.id, folderId: n.f.id } as const}
                 <li>
-                  <div class="item" class:active={isCurrent(place)} style:--depth={n.depth}>
+                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                  <div
+                    class="item"
+                    class:active={isCurrent(place)}
+                    class:droptarget={dropTarget === n.f.id}
+                    style:--depth={n.depth}
+                    ondragover={(e) => {
+                      if (canDrop(a.id, n.f) && e.dataTransfer?.types.includes(DRAG_TYPE)) {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        dropTarget = n.f.id;
+                      }
+                    }}
+                    ondragleave={() => {
+                      if (dropTarget === n.f.id) dropTarget = null;
+                    }}
+                    ondrop={(e) => {
+                      dropTarget = null;
+                      const id = Number(e.dataTransfer?.getData(DRAG_TYPE));
+                      if (!canDrop(a.id, n.f) || !Number.isInteger(id) || id <= 0) return;
+                      e.preventDefault();
+                      ondropmessage?.(a.id, n.f.id, id);
+                    }}
+                  >
                     {#if n.hasChildren}
                       <button
                         type="button"
@@ -238,6 +344,33 @@
 </aside>
 
 <style>
+  .item.droptarget {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    border-radius: var(--radius-s);
+  }
+  .newfolder {
+    display: grid;
+    gap: var(--sp-2);
+    margin: var(--sp-1) var(--sp-3) var(--sp-2);
+    padding: var(--sp-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-m);
+    background: var(--bg-content);
+  }
+  .newfolder input,
+  .newfolder select {
+    width: 100%;
+  }
+  .nf-actions {
+    display: flex;
+    gap: var(--sp-2);
+  }
+  .small-icon {
+    width: 22px;
+    height: 22px;
+    min-height: 0;
+  }
   .sidebar {
     display: flex;
     flex-direction: column;

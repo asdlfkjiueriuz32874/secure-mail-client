@@ -82,6 +82,7 @@ const COMMANDS: &[&str] = &[
     "autostart_set",
     "tray_available",
     "move_messages",
+    "create_folder",
     "archive_messages",
     "set_message_flag",
     "account_signature_get",
