@@ -78,6 +78,7 @@ const COMMANDS: &[&str] = &[
     "pick_attachments",
     "remove_attachment",
     "suggest_addresses",
+    "dav_subscribe",
     "autostart_get",
     "autostart_set",
     "tray_available",
