@@ -11,7 +11,7 @@ const ordner = [
 ];
 const zeile = (id: number, subject: string) => ({
   id, subject, from: "bob@example.org", date: null, seen: true, flagged: false, answered: false,
-  hasAttachments: false, size: 10, state: "ok", preview: "", encrypted: false,
+  hasAttachments: false, size: 10, state: "ok" as const, preview: "", encrypted: false, labels: [] as string[],
 });
 const zeilen = [zeile(10, "Eins"), zeile(11, "Zwei"), zeile(12, "Drei"), zeile(13, "Vier")];
 
