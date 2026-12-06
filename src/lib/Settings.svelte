@@ -295,6 +295,13 @@
   }
   /* Spalte, damit Master-Detail-Seiten (Konten, Kalender & Kontakte) die
    * volle Höhe füllen: die graue Liste reicht bis zum Fuß. */
+  /* Auswahllisten in allen Reitern: unter ihrer Beschriftung, einheitlich
+   * breit, nie direkt hinter dem Text (Feature 20). */
+  .panel :global(label > select) {
+    display: block;
+    width: 100%;
+    max-width: var(--field-w);
+  }
   .panel {
     flex: 1 1 auto;
     min-height: 0;
