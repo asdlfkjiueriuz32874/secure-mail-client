@@ -112,6 +112,10 @@ impl HttpServer {
     }
 
     /// Basis-URL, z. B. `https://localhost:1234`.
+    pub fn port(&self) -> u16 {
+        self.addr.port()
+    }
+
     pub fn base(&self) -> String {
         format!("https://{}:{}", super::HOST, self.addr.port())
     }

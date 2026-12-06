@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-relay-config-apply"
+description = "Enables the relay_config_apply command without any pre-configured scope."
+commands.allow = ["relay_config_apply"]
+
+[[permission]]
+identifier = "deny-relay-config-apply"
+description = "Denies the relay_config_apply command without any pre-configured scope."
+commands.deny = ["relay_config_apply"]

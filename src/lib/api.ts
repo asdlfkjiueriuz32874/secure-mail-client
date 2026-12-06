@@ -600,6 +600,20 @@ export const lookupKeys = (email: string) => invoke<FoundKey[]>("lookup_keys", {
 export const importFoundKey = (fingerprint: string) => invoke<ImportOutcome>("import_found_key", { fingerprint });
 /** Veröffentlicht den eigenen öffentlichen Schlüssel eines Kontos bei keys.openpgp.org. */
 export const publishKey = (accountId: string) => invoke<PublishStatus>("publish_key", { accountId });
+/** Konto des offenen Verfassen-Fensters: abgelegte Dateien werden Anhänge. */
+export const setComposeDrop = (accountId: string | null) => invoke<void>("set_compose_drop", { accountId });
+export const onAttachmentsDropped = (
+  cb: (e: { accountId: string; attachments: AttachmentRef[]; errors: string[] }) => void,
+): Promise<UnlistenFn> =>
+  listen<{ accountId: string; attachments: AttachmentRef[]; errors: string[] }>("anhaenge-abgelegt", (e) => cb(e.payload));
+/** Dateien werden über das Fenster gezogen (true) oder nicht mehr (false). */
+export const onFileDrag = (cb: (over: boolean) => void): Promise<UnlistenFn> =>
+  Promise.all([
+    listen("tauri://drag-enter", () => cb(true)),
+    listen("tauri://drag-over", () => cb(true)),
+    listen("tauri://drag-leave", () => cb(false)),
+    listen("tauri://drag-drop", () => cb(false)),
+  ]).then((fs) => () => fs.forEach((f) => f()));
 export const setKeyDrop = (enabled: boolean) => invoke<void>("set_key_drop", { enabled });
 export const onKeysDropped = (cb: (e: { results: ImportResult[]; errors: string[] }) => void): Promise<UnlistenFn> =>
   listen<{ results: ImportResult[]; errors: string[] }>("schluessel-abgelegt", (e) => cb(e.payload));
@@ -730,6 +744,18 @@ export interface ContactView {
   emails: ContactEntry[];
   phones: ContactEntry[];
   note: string;
+  keys: ContactKeyView[];
+}
+
+/** OpenPGP-Schlüssel eines Kontakts (vCard KEY). */
+export interface ContactKeyView {
+  index: number;
+  openpgp: boolean;
+  fingerprint: string | null;
+  userIds: string[];
+  emails: string[];
+  uri: string | null;
+  secret: boolean;
 }
 
 interface ItemCommon {
@@ -855,6 +881,9 @@ export interface ContactInput {
   emails: ContactEntry[];
   phones: ContactEntry[];
   note: string;
+  /** Schlüssel: null = unverändert; sonst vorhandene behalten (`keep`) oder
+   *  aus dem Schlüsselbund (`fingerprint`). */
+  keys?: { keep?: number; fingerprint?: string }[] | null;
 }
 
 export interface DavSyncEvent {
@@ -884,6 +913,9 @@ export const davSaveEvent = (collectionId: number, id: number | null, event: Eve
   invoke<SaveResult>("dav_save_event", { collectionId, id, event });
 export const davSaveContact = (collectionId: number, id: number | null, contact: ContactInput) =>
   invoke<SaveResult>("dav_save_contact", { collectionId, id, contact });
+/** Eingebetteten öffentlichen Schlüssel eines Kontakts in den Schlüsselbund übernehmen. */
+export const davContactKeyImport = (id: number, index: number) =>
+  invoke<ImportOutcome>("dav_contact_key_import", { id, index });
 export const davDeleteItem = (id: number) => invoke<Outcome>("dav_delete_item", { id });
 export const davResolveConflict = (id: number, keepMine: boolean) =>
   invoke<Outcome>("dav_resolve_conflict", { id, keepMine });
@@ -976,5 +1008,20 @@ export const relaySet = (input: RelayInput) => invoke<RelayStatus>("relay_set", 
 export const relayForgetToken = () => invoke<RelayStatus>("relay_forget_token");
 export const relayStatus = () => invoke<RelayStatus>("relay_status");
 export const relayProbe = () => invoke<RelayStatus>("relay_probe");
+/** Konfiguration vom Relay (Schema smc-config.v1), Vorschau ohne Passwörter. */
+export interface RelayConfigPreview {
+  accounts: { id: string; name: string; email: string; imap: string; smtp: string; exists: boolean }[];
+  dav: { id: string; name: string; url: string; exists: boolean }[];
+  released: number;
+}
+export interface RelayConfigReport {
+  entries: { kind: "account" | "dav"; id: string; name: string; ok: boolean; error: string | null }[];
+  released: number;
+}
+export const relayConfigFetch = () => invoke<RelayConfigPreview>("relay_config_fetch");
+export const relayConfigApply = () => invoke<RelayConfigReport>("relay_config_apply");
+/** Lokale Kennungen der vom Relay eingerichteten (schreibgeschützten) Einträge. */
+export const relayManaged = () => invoke<{ accounts: string[]; dav: string[] }>("relay_managed");
+export const appRestart = () => invoke<void>("app_restart");
 export const onRelayStatus = (cb: (s: RelayStatus) => void): Promise<UnlistenFn> =>
   listen<RelayStatus>("relay-status", (e) => cb(e.payload));

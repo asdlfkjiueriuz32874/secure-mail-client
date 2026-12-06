@@ -53,7 +53,7 @@ fn db(state: &AppState) -> CmdResult<VaultDb> {
         .ok_or_else(|| tresor::Error::Locked.to_string())
 }
 
-fn run_import(
+pub(crate) fn run_import(
     state: &AppState,
     data: Zeroizing<Vec<u8>>,
     passphrase: Option<&str>,
