@@ -266,7 +266,7 @@
             aria-current={current?.id === a.id ? "true" : undefined}
             onclick={() => { if (!showForm && !showSub) { selectedId = a.id; confirmDelete = null; } }}
           >
-            <span class="av" aria-hidden="true"><Icon name={a.subscription ? "sync" : "calendar"} size="s" /></span>
+            <span class="av" aria-hidden="true"><Icon name={a.subscription ? "globe" : "calendar"} size="s" /></span>
             <span class="txt"><b>{a.name}</b><small>{a.subscription ? "Abonnierter Kalender" : a.username}</small></span>
           </button>
         </li>
@@ -280,7 +280,7 @@
         <Icon name="plus" />
       </button>
       <button type="button" class="iconbtn" onclick={() => { closeForm(); closeSub(); showSub = true; }} disabled={busy || showSub} aria-label="Kalender abonnieren" title="Kalender abonnieren (iCal-Adresse)" data-testid="abo-neu">
-        <Icon name="sync" />
+        <Icon name="globe" />
       </button>
     </div>
   </div>
@@ -491,21 +491,27 @@
   .md {
     display: grid;
     grid-template-columns: 220px 1fr;
-    min-height: 460px;
-    /* Füllt die Resthöhe des Einstellungsdialogs (Liste bis unten grau). */
-    flex: 1 0 auto;
+    grid-template-rows: minmax(0, 1fr);
+    /* Füllt genau die Resthöhe des Einstellungsdialogs; Liste und Detail
+     * scrollen innen, die Knopfleiste unter der Liste bleibt sichtbar
+     * (Issue #93). Nur bei sehr kleinem Fenster scrollt der ganze Reiter. */
+    flex: 1 1 0;
+    min-height: 260px;
   }
   .md-list {
     border-right: 1px solid var(--line);
     background: var(--bg-sidebar);
     display: flex;
     flex-direction: column;
+    min-height: 0;
   }
   ul.accounts {
     list-style: none;
     margin: 0;
     padding: var(--sp-2);
     flex: 1;
+    min-height: 0;
+    overflow-y: auto;
     display: grid;
     align-content: start;
     gap: 2px;
@@ -569,6 +575,7 @@
     white-space: nowrap;
   }
   .md-foot {
+    flex: none;
     border-top: 1px solid var(--line);
     padding: 4px;
   }
@@ -576,6 +583,8 @@
     padding: 0 var(--sp-3);
   }
   .md-detail {
+    min-height: 0;
+    overflow-y: auto;
     padding: var(--sp-4) var(--sp-5) var(--sp-5);
     display: grid;
     gap: var(--sp-3);
