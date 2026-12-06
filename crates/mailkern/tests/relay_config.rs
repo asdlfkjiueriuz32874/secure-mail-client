@@ -198,3 +198,27 @@ fn verwaltete_eintraege_sind_schreibgeschuetzt() {
     db.run(|c| autoconfig::ensure_not_managed_dav(c, "dav-2"))
         .unwrap();
 }
+
+/// Regressionstest (Issue #95): Der Relay schreibt eine nicht angegebene
+/// Liste als `null`; das ist gültig und gilt als leer. Andere falsche Typen
+/// bleiben ungültig.
+#[test]
+fn liste_null_gilt_als_leer() {
+    let dav_only = br#"{"version":1,"accounts":null,"dav":[{"id":"wartungsfenster","name":"Wartungsfenster","url":"https://dav.example.org/calendars/cal01/1/","username":"cal01","password":"pw-zur-laufzeit"}]}"#;
+    let c = autoconfig::parse(dav_only).unwrap();
+    assert_eq!((c.accounts.len(), c.dav.len()), (0, 1));
+    assert_eq!(c.dav[0].id, "wartungsfenster");
+    let fehlt = br#"{"version":1,"dav":[{"id":"w","name":"W","url":"https://dav.example.org/","username":"u","password":"p"}]}"#;
+    assert_eq!(autoconfig::parse(fehlt).unwrap().dav.len(), 1);
+    for kaputt in [
+        &br#"{"version":1,"accounts":{},"dav":[]}"#[..],
+        br#"{"version":1,"accounts":"x"}"#,
+        br#"{"version":1,"dav":[null]}"#,
+    ] {
+        assert!(
+            autoconfig::parse(kaputt).is_err(),
+            "{}",
+            String::from_utf8_lossy(kaputt)
+        );
+    }
+}
