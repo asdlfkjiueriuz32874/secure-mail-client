@@ -214,7 +214,99 @@ impl Vault {
         check_password(new)?;
         let header = Header::load(&self.dir)?;
         let dek = header.open(old.as_bytes())?;
-        Header::seal(new.as_bytes(), &dek, self.kdf)?.store(&self.dir)
+        let mut next = Header::seal(new.as_bytes(), &dek, self.kdf)?;
+        // Hardware-Token-Faktoren verpacken denselben DEK und bleiben gültig.
+        next.factors = header.factors;
+        next.store(&self.dir)
+    }
+
+    // ------------------------------------------------ Hardware-Token-Faktoren
+
+    /// Eingerichtete Faktoren (ohne Schlüsselmaterial). Auch gesperrt lesbar,
+    /// damit der Entsperr-Dialog die Wahl anbieten kann.
+    pub fn factors(&self) -> Result<Vec<crate::factor::Info>> {
+        Ok(Header::load(&self.dir)?
+            .factors
+            .iter()
+            .map(crate::factor::Factor::info)
+            .collect())
+    }
+
+    /// Challenge eines Faktors für den Entsperr-Vorgang.
+    pub fn factor_request(&self, id: &str) -> Result<crate::factor::Request> {
+        Header::load(&self.dir)?
+            .factors
+            .iter()
+            .find(|f| f.id == id)
+            .ok_or(Error::WrongToken)?
+            .request()
+    }
+
+    /// Richtet einen Faktor ein. Nur entsperrt und mit Master-Passwort.
+    /// `respond` fragt das Gerät nach der Antwort auf die Challenge.
+    pub fn add_factor(
+        &self,
+        password: &str,
+        req: &crate::factor::Request,
+        label: &str,
+        response: &[u8],
+    ) -> Result<crate::factor::Info> {
+        if !self.is_unlocked() {
+            return Err(Error::Locked);
+        }
+        let mut header = Header::load(&self.dir)?;
+        let dek = header.open(password.as_bytes())?;
+        if header.factors.len() >= crate::factor::MAX_FACTORS {
+            return Err(Error::InvalidValue("Höchstens 8 Hardware-Token"));
+        }
+        if header
+            .factors
+            .iter()
+            .any(|f| f.device == req.device && f.slot == req.slot && f.kind == req.kind)
+        {
+            return Err(Error::InvalidValue("Dieser Token ist bereits eingerichtet"));
+        }
+        let f = crate::factor::Factor::seal(req, label, response, &dek)?;
+        // Probe: die Antwort entpackt den DEK wieder.
+        f.open(response)?;
+        let info = f.info();
+        header.factors.push(f);
+        header.store(&self.dir)?;
+        Ok(info)
+    }
+
+    /// Entfernt einen Faktor. Nur entsperrt und mit Master-Passwort.
+    pub fn remove_factor(&self, password: &str, id: &str) -> Result<()> {
+        if !self.is_unlocked() {
+            return Err(Error::Locked);
+        }
+        let mut header = Header::load(&self.dir)?;
+        header.open(password.as_bytes())?;
+        let before = header.factors.len();
+        header.factors.retain(|f| f.id != id);
+        if header.factors.len() == before {
+            return Err(Error::WrongToken);
+        }
+        header.store(&self.dir)
+    }
+
+    /// Entsperrt mit der Antwort eines Hardware-Tokens.
+    pub fn unlock_with_factor(&self, id: &str, response: &[u8]) -> Result<()> {
+        let header = Header::load(&self.dir)?;
+        let f = header
+            .factors
+            .iter()
+            .find(|f| f.id == id)
+            .ok_or(Error::WrongToken)?;
+        let dek = f.open(response)?;
+        let conn = open_db(&self.dir.join(DB_FILE), &dek, false)?;
+        drop(dek);
+        let mut st = self.state();
+        if st.is_none() {
+            *st = Some(conn);
+            self.session.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     /// Sperrzeit bei Inaktivität in Minuten (Standard 15).
