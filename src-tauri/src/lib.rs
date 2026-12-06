@@ -54,6 +54,8 @@ pub(crate) struct AppState {
     pub(crate) found_keys: keys::FoundKeys,
     /// Ablegen von Schlüsseldateien aktiv (Schlüsselverwaltung offen).
     pub(crate) key_drop: std::sync::atomic::AtomicBool,
+    /// Konto des offenen Verfassen-Fensters: abgelegte Dateien werden Anhänge.
+    pub(crate) compose_drop: std::sync::Mutex<Option<String>>,
     /// Benachrichtigungen (neue Mails, Erinnerungen).
     pub(crate) notify: notify::Notifier,
     /// Abgeschottete HTML-Ansichten (nur Arbeitsspeicher, bis zur Sperre).
@@ -485,6 +487,7 @@ pub fn run() {
                 pending_keys: Default::default(),
                 found_keys: Default::default(),
                 key_drop: Default::default(),
+                compose_drop: Default::default(),
                 notify: Default::default(),
                 html_views: Default::default(),
             });
@@ -518,7 +521,9 @@ pub fn run() {
             }
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 let app = window.app_handle();
-                if let Some(state) = app.try_state::<Arc<AppState>>() {
+                if let Some(state) = app.try_state::<Arc<AppState>>()
+                    && !drafts::attach_dropped(app, &state, paths)
+                {
                     keys::import_dropped(app, &state, paths);
                 }
             }
@@ -568,6 +573,7 @@ pub fn run() {
             keys::import_found_key,
             keys::publish_key,
             keys::set_key_drop,
+            drafts::set_compose_drop,
             mail::delete_messages,
             mail::search_messages,
             mail::server_search,

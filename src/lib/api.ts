@@ -545,6 +545,20 @@ export const lookupKeys = (email: string) => invoke<FoundKey[]>("lookup_keys", {
 export const importFoundKey = (fingerprint: string) => invoke<ImportOutcome>("import_found_key", { fingerprint });
 /** Veröffentlicht den eigenen öffentlichen Schlüssel eines Kontos bei keys.openpgp.org. */
 export const publishKey = (accountId: string) => invoke<PublishStatus>("publish_key", { accountId });
+/** Konto des offenen Verfassen-Fensters: abgelegte Dateien werden Anhänge. */
+export const setComposeDrop = (accountId: string | null) => invoke<void>("set_compose_drop", { accountId });
+export const onAttachmentsDropped = (
+  cb: (e: { accountId: string; attachments: AttachmentRef[]; errors: string[] }) => void,
+): Promise<UnlistenFn> =>
+  listen<{ accountId: string; attachments: AttachmentRef[]; errors: string[] }>("anhaenge-abgelegt", (e) => cb(e.payload));
+/** Dateien werden über das Fenster gezogen (true) oder nicht mehr (false). */
+export const onFileDrag = (cb: (over: boolean) => void): Promise<UnlistenFn> =>
+  Promise.all([
+    listen("tauri://drag-enter", () => cb(true)),
+    listen("tauri://drag-over", () => cb(true)),
+    listen("tauri://drag-leave", () => cb(false)),
+    listen("tauri://drag-drop", () => cb(false)),
+  ]).then((fs) => () => fs.forEach((f) => f()));
 export const setKeyDrop = (enabled: boolean) => invoke<void>("set_key_drop", { enabled });
 export const onKeysDropped = (cb: (e: { results: ImportResult[]; errors: string[] }) => void): Promise<UnlistenFn> =>
   listen<{ results: ImportResult[]; errors: string[] }>("schluessel-abgelegt", (e) => cb(e.payload));
