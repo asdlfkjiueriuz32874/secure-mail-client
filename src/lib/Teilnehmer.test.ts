@@ -97,9 +97,10 @@ describe("Teilnehmer", () => {
     await screen.findByTestId("teilnehmer-liste");
     await waitFor(() => expect(api.listAccounts).toHaveBeenCalled());
     await fireEvent.click(screen.getByTestId("termin-bearbeiten"));
-    const feld = screen.getByRole("combobox", { name: "Teilnehmer" }) as HTMLInputElement;
-    expect(feld.value).toBe("bob@example.org, carl@example.org");
-    await fireEvent.input(feld, { target: { value: "bob@example.org" } });
+    // Vorhandene Teilnehmer als Chips; Carl entfernen.
+    const chips = [...document.querySelectorAll("[data-testid=teilnehmer-chips] .chip span")].map((e) => e.textContent);
+    expect(chips).toEqual(["bob@example.org", "carl@example.org"]);
+    await fireEvent.click(screen.getByRole("button", { name: "Empfänger carl@example.org entfernen" }));
     expect(screen.getByTestId("einladung-hinweis").textContent).toContain("Entfernte Teilnehmer erhalten eine Absage");
     await fireEvent.submit(screen.getByTestId("titel").closest("form")!);
     await waitFor(() => expect(api.davSaveEvent).toHaveBeenCalled());

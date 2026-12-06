@@ -4,7 +4,7 @@
   // Fassungen, bis der Nutzer entscheidet.
   import * as api from "./api";
   import { addDays, fromInputs, isoDate, isoTime, whenLabel } from "./caldates";
-  import { splitRecipients } from "./format";
+  import { recipientChip, recipientParts } from "./format";
   import Icon from "./Icon.svelte";
   import RecipientInput from "./RecipientInput.svelte";
 
@@ -55,12 +55,13 @@
     .then((a) => (accounts = a ?? []))
     .catch(() => {});
   const ownEmails = $derived(accounts.map((a) => a.email.toLowerCase()));
-  // Adresse aus „Name <a@example.org>“ oder „a@example.org“; geprüft wird im Kern.
-  const attendeeList = $derived(
-    splitRecipients(attendeesText)
-      .map((e) => (e.match(/<([^<>]+)>\s*$/)?.[1] ?? e).trim().toLowerCase())
-      .filter((a) => a.length > 0),
-  );
+  // Adressen aus den Chips und dem angefangenen Eintrag; geprüft wird im Kern.
+  const attendeeList = $derived.by(() => {
+    const p = recipientParts(attendeesText);
+    return [...p.done, p.rest]
+      .map((e) => recipientChip(e).address.toLowerCase())
+      .filter((a) => a.length > 0);
+  });
   /** Teilnehmer ändert nur der Organisator (eigene Adresse) bzw. bei
    *  Terminen ohne Organisator jeder. */
   const canInvite = $derived(!item?.server?.organizer || ownEmails.includes(item.server.organizer.email));
@@ -345,7 +346,7 @@
         <label>Notiz <textarea bind:value={description} rows="5" maxlength="10000"></textarea></label>
         {#if canInvite}
           <div class="invitees" data-testid="teilnehmer-feld">
-            <RecipientInput label="Teilnehmer" bind:value={attendeesText} placeholder="name@example.org, …" testid="teilnehmer" />
+            <RecipientInput label="Teilnehmer" bind:value={attendeesText} placeholder="name@example.org" testid="teilnehmer" chips />
             {#if attendeeList.length > 0 || removedAttendees > 0}
               <p class="hint" data-testid="einladung-hinweis">
                 Beim Speichern erhält jeder Teilnehmer eine Einladung per E-Mail{item ? " (alle bei Änderungen an Zeit, Titel, Ort oder Notiz, sonst nur neue)" : ""}.{removedAttendees > 0 ? " Entfernte Teilnehmer erhalten eine Absage." : ""}
