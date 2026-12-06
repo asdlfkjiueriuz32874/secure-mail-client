@@ -82,7 +82,7 @@ pub fn mode_for(
     }
 }
 
-fn keyring_token(url: &relay::Url) -> Option<Zeroizing<String>> {
+pub(crate) fn keyring_token(url: &relay::Url) -> Option<Zeroizing<String>> {
     if !SystemKeyring::available() {
         return None;
     }
@@ -134,7 +134,7 @@ pub struct RelaySettings {
     pub token_stored: bool,
 }
 
-fn config_dir(app: &AppHandle) -> CmdResult<std::path::PathBuf> {
+pub(crate) fn config_dir(app: &AppHandle) -> CmdResult<std::path::PathBuf> {
     app.path()
         .app_config_dir()
         .map_err(|_| "Konfigurationsordner nicht verfügbar".to_owned())

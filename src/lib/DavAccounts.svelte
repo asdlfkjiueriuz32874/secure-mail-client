@@ -186,8 +186,15 @@
     }
   }
 
+  // Vom Relay eingerichtete DAV-Konten: schreibgeschützt.
+  let managed = $state<string[]>([]);
+
   onMount(() => {
     void load();
+    api.relayManaged().then(
+      (m) => (managed = m.dav),
+      () => {},
+    );
     void loadInvites();
     api.davLocalGet().then(
       (v) => (localOn = v),
@@ -315,6 +322,11 @@
       {@const a = current}
       <div class="detail">
         <h3>{a.name}</h3>
+        {#if managed.includes(a.id)}
+          <p class="managed" data-testid="vom-relay">
+            <Icon name="lock" size="s" /> Vom Relay eingerichtet. Server, Zugangsdaten und Löschen verwaltet der Relay-Betreiber.
+          </p>
+        {/if}
         <dl>
           <dt>Server</dt><dd>{a.url}</dd>
           <dt>Benutzername</dt><dd>{a.username}</dd>
@@ -347,7 +359,9 @@
         </dl>
         <div class="actions">
           <button type="button" class="secondary" onclick={() => sync(a)} disabled={busy}>Jetzt abgleichen</button>
-          {#if confirmDelete === a.id}
+          {#if managed.includes(a.id)}
+            <!-- vom Relay eingerichtet: kein Löschen -->
+          {:else if confirmDelete === a.id}
             <button type="button" class="danger" onclick={() => remove(a)} disabled={busy} data-testid="dav-loeschen-bestaetigen">Konto und lokale Daten löschen</button>
             <button type="button" class="secondary" onclick={() => (confirmDelete = null)}>Abbrechen</button>
           {:else}
@@ -465,6 +479,14 @@
   .invites li label {
     color: var(--text-2);
     font-size: var(--fs-s);
+  }
+  .managed {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0;
+    font-size: var(--fs-s);
+    color: var(--text-2);
   }
   .md {
     display: grid;

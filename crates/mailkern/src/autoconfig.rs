@@ -1,0 +1,379 @@
+//! Konfiguration vom Relay (Schema `smc-config.v1`, `GET /v1/config`).
+//!
+//! Vertrauensgrenze: Die Antwort kommt vom Relay des Nutzers, wird aber wie
+//! jede fremde Eingabe geprüft (gleiche Regeln wie bei manueller
+//! Einrichtung). Passwörter bleiben im Arbeitsspeicher (`Zeroizing`) und
+//! gehen nur in den Schlüsselbund. Welche Einträge vom Relay stammen, steht
+//! im Tresor (`settings`, Schlüssel `relay_managed`); diese Einträge sind
+//! schreibgeschützt.
+
+use std::collections::BTreeMap;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use crate::account::{NewAccount, Security, Server};
+use crate::error::{Error, Result};
+
+/// Schema-Version.
+pub const VERSION: u32 = 1;
+const MAX_ENTRIES: usize = 20;
+const MAX_PASSWORD: usize = 1024;
+const MANAGED_KEY: &str = "relay_managed";
+
+/// Passwort, das nach dem Einlesen überschrieben wird.
+struct Secret(Zeroizing<String>);
+
+impl<'de> Deserialize<'de> for Secret {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        String::deserialize(d).map(|s| Secret(Zeroizing::new(s)))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawServer {
+    host: String,
+    port: u16,
+    security: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAccount {
+    id: String,
+    name: String,
+    email: String,
+    username: String,
+    password: Secret,
+    imap: RawServer,
+    smtp: RawServer,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDav {
+    id: String,
+    name: String,
+    url: String,
+    username: String,
+    password: Secret,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Raw {
+    version: u32,
+    #[serde(default)]
+    accounts: Vec<RawAccount>,
+    #[serde(default)]
+    dav: Vec<RawDav>,
+}
+
+/// Geprüftes Mailkonto aus der Konfiguration.
+pub struct ManagedAccount {
+    pub id: String,
+    pub account: NewAccount,
+    pub password: Zeroizing<String>,
+}
+
+/// Geprüfter DAV-Server aus der Konfiguration.
+pub struct ManagedDav {
+    pub id: String,
+    pub name: String,
+    pub url: url::Url,
+    pub username: String,
+    pub password: Zeroizing<String>,
+}
+
+/// Geprüfte Konfiguration.
+pub struct ClientConfig {
+    pub accounts: Vec<ManagedAccount>,
+    pub dav: Vec<ManagedDav>,
+}
+
+impl std::fmt::Debug for ClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientConfig")
+            .field("accounts", &self.accounts.len())
+            .field("dav", &self.dav.len())
+            .finish()
+    }
+}
+
+fn check_id(id: &str, seen: &mut Vec<String>) -> Result<()> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(Error::InvalidInput("Relay-Konfiguration: ungültige id"));
+    }
+    if seen.iter().any(|s| s == id) {
+        return Err(Error::InvalidInput("Relay-Konfiguration: id doppelt"));
+    }
+    seen.push(id.to_owned());
+    Ok(())
+}
+
+fn check_password(p: &str) -> Result<()> {
+    if p.is_empty() || p.len() > MAX_PASSWORD || p.chars().any(char::is_control) {
+        return Err(Error::InvalidInput(
+            "Relay-Konfiguration: Passwort fehlt oder ist ungültig",
+        ));
+    }
+    Ok(())
+}
+
+fn server(s: RawServer) -> Result<Server> {
+    Ok(Server {
+        host: s.host,
+        port: s.port,
+        security: Security::parse(&s.security)?,
+    })
+}
+
+/// Liest und prüft die Antwort des Relays.
+pub fn parse(data: &[u8]) -> Result<ClientConfig> {
+    if data.len() > 256 * 1024 {
+        return Err(Error::InvalidInput("Relay-Konfiguration ist zu groß"));
+    }
+    let raw: Raw = serde_json::from_slice(data)
+        .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
+    if raw.version != VERSION {
+        return Err(Error::InvalidInput(
+            "Relay-Konfiguration hat eine unbekannte Version",
+        ));
+    }
+    if raw.accounts.is_empty() && raw.dav.is_empty() {
+        return Err(Error::InvalidInput("Relay-Konfiguration ist leer"));
+    }
+    if raw.accounts.len() > MAX_ENTRIES || raw.dav.len() > MAX_ENTRIES {
+        return Err(Error::InvalidInput(
+            "Relay-Konfiguration hat zu viele Einträge",
+        ));
+    }
+    let mut seen = Vec::new();
+    let mut accounts = Vec::new();
+    for a in raw.accounts {
+        check_id(&a.id, &mut seen)?;
+        check_password(&a.password.0)?;
+        let account = NewAccount {
+            name: a.name,
+            email: a.email,
+            username: a.username,
+            imap: server(a.imap)?,
+            smtp: server(a.smtp)?,
+        }
+        .validate()?;
+        accounts.push(ManagedAccount {
+            id: a.id,
+            account,
+            password: a.password.0,
+        });
+    }
+    let mut dav = Vec::new();
+    for d in raw.dav {
+        check_id(&d.id, &mut seen)?;
+        check_password(&d.password.0)?;
+        crate::dav::store::validate(&d.name, &d.username)?;
+        let url = crate::dav::client::parse_base(&d.url)?;
+        dav.push(ManagedDav {
+            id: d.id,
+            name: d.name.trim().to_owned(),
+            url,
+            username: d.username.trim().to_owned(),
+            password: d.password.0,
+        });
+    }
+    Ok(ClientConfig { accounts, dav })
+}
+
+// ------------------------------------------------------- Verwaltete Einträge
+
+/// Zuordnung Relay-`id` → lokale Kennung (Mailkonto bzw. DAV-Konto).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Managed {
+    #[serde(default)]
+    pub accounts: BTreeMap<String, String>,
+    #[serde(default)]
+    pub dav: BTreeMap<String, String>,
+}
+
+impl Managed {
+    pub fn has_account(&self, id: &str) -> bool {
+        self.accounts.values().any(|v| v == id)
+    }
+    pub fn has_dav(&self, id: &str) -> bool {
+        self.dav.values().any(|v| v == id)
+    }
+}
+
+pub fn managed(conn: &Connection) -> Result<Managed> {
+    let v: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [MANAGED_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    // Unlesbar: lieber alles als verwaltet behandeln wäre falsch (nichts
+    // bekannt); leer zurückgeben, die Einträge bleiben dann bearbeitbar.
+    Ok(v.and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default())
+}
+
+pub fn save_managed(conn: &Connection, m: &Managed) -> Result<()> {
+    let v =
+        serde_json::to_string(m).map_err(|_| Error::InvalidInput("Speichern fehlgeschlagen"))?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![MANAGED_KEY, v],
+    )?;
+    Ok(())
+}
+
+/// Fehler für Änderungen an vom Relay eingerichteten Einträgen.
+pub fn ensure_not_managed_account(conn: &Connection, id: &str) -> Result<()> {
+    if managed(conn)?.has_account(id) {
+        return Err(Error::InvalidInput(
+            "Vom Relay eingerichtet: Dieses Konto kann nicht geändert oder gelöscht werden",
+        ));
+    }
+    Ok(())
+}
+
+pub fn ensure_not_managed_dav(conn: &Connection, id: &str) -> Result<()> {
+    if managed(conn)?.has_dav(id) {
+        return Err(Error::InvalidInput(
+            "Vom Relay eingerichtet: Dieses Konto kann nicht geändert oder gelöscht werden",
+        ));
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------- Vorschau
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewAccount {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub imap: String,
+    pub smtp: String,
+    /// Schon vom Relay eingerichtet (wird aktualisiert).
+    pub exists: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewDav {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub exists: bool,
+}
+
+/// Was angewendet würde, ohne Passwörter.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    pub accounts: Vec<PreviewAccount>,
+    pub dav: Vec<PreviewDav>,
+    /// Bisher vom Relay eingerichtet, aber nicht mehr enthalten (werden
+    /// wieder normal bearbeitbar, nichts wird gelöscht).
+    pub released: usize,
+}
+
+pub fn preview(cfg: &ClientConfig, m: &Managed) -> Preview {
+    let srv = |s: &Server| format!("{}:{}", s.host, s.port);
+    let released = m
+        .accounts
+        .keys()
+        .filter(|k| !cfg.accounts.iter().any(|a| &a.id == *k))
+        .count()
+        + m.dav
+            .keys()
+            .filter(|k| !cfg.dav.iter().any(|d| &d.id == *k))
+            .count();
+    Preview {
+        accounts: cfg
+            .accounts
+            .iter()
+            .map(|a| PreviewAccount {
+                id: a.id.clone(),
+                name: a.account.name.clone(),
+                email: a.account.email.clone(),
+                imap: srv(&a.account.imap),
+                smtp: srv(&a.account.smtp),
+                exists: m.accounts.contains_key(&a.id),
+            })
+            .collect(),
+        dav: cfg
+            .dav
+            .iter()
+            .map(|d| PreviewDav {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                url: d.url.to_string(),
+                exists: m.dav.contains_key(&d.id),
+            })
+            .collect(),
+        released,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json(extra: &str) -> String {
+        format!(
+            r#"{{"version":1,{extra}"accounts":[{{"id":"a-mail","name":"Alice","email":"alice@example.org","username":"alice","password":"pw-1",
+ "imap":{{"host":"imap.example.org","port":993,"security":"tls"}},"smtp":{{"host":"smtp.example.org","port":587,"security":"starttls"}}}}],
+ "dav":[{{"id":"a-dav","name":"Kalender","url":"https://dav.example.org/","username":"alice","password":"pw-2"}}]}}"#
+        )
+    }
+
+    #[test]
+    fn gueltig_und_vorschau_ohne_passwort() {
+        let c = parse(json("").as_bytes()).unwrap();
+        assert_eq!(c.accounts.len(), 1);
+        assert_eq!(c.accounts[0].account.smtp.security, Security::StartTls);
+        assert_eq!(c.dav[0].url.as_str(), "https://dav.example.org/");
+        let mut m = Managed::default();
+        m.dav.insert("a-dav".into(), "d1".into());
+        m.accounts.insert("alt".into(), "x".into());
+        let p = preview(&c, &m);
+        assert!(!p.accounts[0].exists && p.dav[0].exists);
+        assert_eq!(p.released, 1);
+        let s = serde_json::to_string(&p).unwrap();
+        assert!(!s.contains("pw-1") && !s.contains("pw-2"));
+        assert!(!format!("{c:?}").contains("pw-"));
+    }
+
+    #[test]
+    fn ungueltig() {
+        let base = json("");
+        for (alt, neu) in [
+            (r#""version":1"#, r#""version":2"#),
+            (r#""version":1,"#, r#""version":1,"x":1,"#),
+            ("a-dav", "a-mail"),
+            ("a-mail", "A Mail"),
+            ("\"tls\"", "\"none\""),
+            ("https://dav.example.org/", "http://dav.example.org/"),
+            ("alice@example.org", "alice"),
+            ("\"pw-1\"", "\"\""),
+            ("imap.example.org", "imap example.org"),
+        ] {
+            let data = base.replacen(alt, neu, 1);
+            assert!(parse(data.as_bytes()).is_err(), "{alt} -> {neu}");
+        }
+        assert!(parse(br#"{"version":1}"#).is_err());
+        assert!(parse(b"kein json").is_err());
+    }
+}

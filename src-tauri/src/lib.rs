@@ -2,6 +2,7 @@
 
 mod accounts;
 mod attachments;
+mod autoconfig;
 mod backup;
 mod crypto;
 mod dav;
@@ -54,6 +55,8 @@ pub(crate) struct AppState {
     pub(crate) found_keys: keys::FoundKeys,
     /// Ablegen von Schlüsseldateien aktiv (Schlüsselverwaltung offen).
     pub(crate) key_drop: std::sync::atomic::AtomicBool,
+    /// Vom Relay geladene, noch nicht angewendete Konfiguration.
+    pub(crate) autoconfig: autoconfig::Pending,
     /// Benachrichtigungen (neue Mails, Erinnerungen).
     pub(crate) notify: notify::Notifier,
     /// Abgeschottete HTML-Ansichten (nur Arbeitsspeicher, bis zur Sperre).
@@ -77,6 +80,7 @@ impl AppState {
         self.pending_keys.clear();
         self.found_keys.clear();
         self.html_views.clear();
+        self.autoconfig.clear();
     }
 
     /// Verwirft den (gesperrten) Tresor und löscht seine Dateien.
@@ -485,6 +489,7 @@ pub fn run() {
                 pending_keys: Default::default(),
                 found_keys: Default::default(),
                 key_drop: Default::default(),
+                autoconfig: Default::default(),
                 notify: Default::default(),
                 html_views: Default::default(),
             });
@@ -543,6 +548,10 @@ pub fn run() {
             relay::relay_forget_token,
             relay::relay_status,
             relay::relay_probe,
+            autoconfig::relay_config_fetch,
+            autoconfig::relay_config_apply,
+            autoconfig::relay_managed,
+            autoconfig::app_restart,
             html::open_link,
             accounts::list_accounts,
             accounts::add_account,

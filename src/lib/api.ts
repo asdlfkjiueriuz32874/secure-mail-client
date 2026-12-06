@@ -970,5 +970,20 @@ export const relaySet = (input: RelayInput) => invoke<RelayStatus>("relay_set", 
 export const relayForgetToken = () => invoke<RelayStatus>("relay_forget_token");
 export const relayStatus = () => invoke<RelayStatus>("relay_status");
 export const relayProbe = () => invoke<RelayStatus>("relay_probe");
+/** Konfiguration vom Relay (Schema smc-config.v1), Vorschau ohne Passwörter. */
+export interface RelayConfigPreview {
+  accounts: { id: string; name: string; email: string; imap: string; smtp: string; exists: boolean }[];
+  dav: { id: string; name: string; url: string; exists: boolean }[];
+  released: number;
+}
+export interface RelayConfigReport {
+  entries: { kind: "account" | "dav"; id: string; name: string; ok: boolean; error: string | null }[];
+  released: number;
+}
+export const relayConfigFetch = () => invoke<RelayConfigPreview>("relay_config_fetch");
+export const relayConfigApply = () => invoke<RelayConfigReport>("relay_config_apply");
+/** Lokale Kennungen der vom Relay eingerichteten (schreibgeschützten) Einträge. */
+export const relayManaged = () => invoke<{ accounts: string[]; dav: string[] }>("relay_managed");
+export const appRestart = () => invoke<void>("app_restart");
 export const onRelayStatus = (cb: (s: RelayStatus) => void): Promise<UnlistenFn> =>
   listen<RelayStatus>("relay-status", (e) => cb(e.payload));
