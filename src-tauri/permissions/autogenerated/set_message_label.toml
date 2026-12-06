@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-message-label"
+description = "Enables the set_message_label command without any pre-configured scope."
+commands.allow = ["set_message_label"]
+
+[[permission]]
+identifier = "deny-set-message-label"
+description = "Denies the set_message_label command without any pre-configured scope."
+commands.deny = ["set_message_label"]

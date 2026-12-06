@@ -2,6 +2,7 @@
   import CryptoSettings from "./CryptoSettings.svelte";
   import BackupSettings from "./BackupSettings.svelte";
   import RelaySettings from "./RelaySettings.svelte";
+  import LabelSettings from "./LabelSettings.svelte";
   import StartSettings from "./StartSettings.svelte";
   // Einstellungen als Dialog mit Reitern: Konten, Schlüssel, Sicherheit, Relay, Darstellung.
   import { onMount } from "svelte";
@@ -196,6 +197,7 @@
               <dd>Vorherige oder nächste Nachricht</dd>
             </dl>
           </section>
+          <section class="card" aria-labelledby="labels-titel"><LabelSettings /></section>
         </div>
       {/if}
     </div>

@@ -394,7 +394,10 @@ pub async fn server_search(
     folder_id: i64,
     query: String,
 ) -> CmdResult<SearchResult> {
-    let q = mailkern::search::parse(&query).map_err(kern)?;
+    let mut q = mailkern::search::parse(&query).map_err(kern)?;
+    db(&state)?
+        .run(|c| mailkern::search::resolve_labels(c, &mut q))
+        .map_err(kern)?;
     let criteria = mailkern::search::imap_criteria(&q).ok_or_else(|| {
         "Für die Server-Suche bitte ein Wort oder einen Filter wie from:, to:, subject:, after: angeben."
             .to_owned()
@@ -622,6 +625,59 @@ pub async fn create_folder(
         Box::pin(
             async move { mailkern::folders::create(db, s, acc, &full, delimiter.as_deref()).await },
         )
+    })
+    .await
+}
+
+/// Labels (Liste im Tresor).
+#[tauri::command]
+pub fn labels_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<mailkern::labels::Label>> {
+    db(&state)?.run(|c| mailkern::labels::list(c)).map_err(kern)
+}
+
+#[tauri::command]
+pub fn label_create(
+    state: State<'_, Arc<AppState>>,
+    name: String,
+) -> CmdResult<mailkern::labels::Label> {
+    db(&state)?
+        .run(|c| mailkern::labels::create(c, &name))
+        .map_err(kern)
+}
+
+#[tauri::command]
+pub fn label_rename(
+    state: State<'_, Arc<AppState>>,
+    keyword: String,
+    name: String,
+) -> CmdResult<mailkern::labels::Label> {
+    db(&state)?
+        .run(|c| mailkern::labels::rename(c, &keyword, &name))
+        .map_err(kern)
+}
+
+#[tauri::command]
+pub fn label_delete(state: State<'_, Arc<AppState>>, keyword: String) -> CmdResult<()> {
+    db(&state)?
+        .run(|c| mailkern::labels::delete(c, &keyword))
+        .map_err(kern)
+}
+
+/// Label an Nachrichten setzen oder entfernen (erst Server, dann lokal).
+#[tauri::command]
+pub async fn set_message_label(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    folder_id: i64,
+    message_ids: Vec<i64>,
+    keyword: String,
+    on: bool,
+) -> CmdResult<usize> {
+    with_session(&app, &state, &account_id, move |db, s, acc| {
+        Box::pin(async move {
+            mailkern::labels::set(db, s, acc, folder_id, &message_ids, &keyword, on).await
+        })
     })
     .await
 }
