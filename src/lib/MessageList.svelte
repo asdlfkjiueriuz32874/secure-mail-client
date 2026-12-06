@@ -711,10 +711,12 @@
     opacity: 0.85;
   }
   /* Auswahlkästchen: beim Überfahren oder während einer Mehrfachauswahl. */
+  /* Auswahlkästchen senkrecht mittig (Issue #91). */
   .pick {
     position: absolute;
     left: 5px;
-    bottom: 10px;
+    top: 50%;
+    transform: translateY(-50%);
     width: 13px;
     height: 13px;
     min-height: 0;
@@ -739,10 +741,11 @@
   .sel .dot {
     background: var(--on-accent);
   }
+  /* Fahne unten links, damit sie das mittige Auswahlkästchen nicht verdeckt. */
   .flag {
     position: absolute;
     left: 6px;
-    top: 34px;
+    bottom: 10px;
     color: var(--flag);
     display: flex;
   }
