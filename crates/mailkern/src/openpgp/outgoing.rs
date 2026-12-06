@@ -8,8 +8,9 @@
 //! `Content-Type` samt Grenze; nur `hp` kommt hinzu. Verfahren, Schlüssel
 //! und Signatur bleiben unverändert.
 //!
-//! - Verschlüsselt: Außen steht als Betreff nur `[...]`; der echte Betreff
-//!   steht im verschlüsselten Teil. `HP-Outer` hält fest, was außen sichtbar
+//! - Verschlüsselt: Der echte Betreff steht immer im verschlüsselten Teil.
+//!   Außen steht er ebenfalls, außer `hide_subject` ist gesetzt (Einstellung
+//!   des Kontos), dann nur `[...]`. `HP-Outer` hält fest, was außen sichtbar
 //!   ist. Signiert wird innerhalb der Verschlüsselung (RFC 3156 Abschn. 6.2).
 //! - Nur signiert: `multipart/signed`; signiert werden genau die Bytes des
 //!   ersten Teils, wie sie übertragen werden (7 bit, CRLF).
@@ -224,15 +225,21 @@ pub fn signed(full: &[u8], signer: &Cert) -> Result<Vec<u8>> {
 
 /// `multipart/encrypted` (RFC 3156 Abschn. 4) mit Header-Schutz.
 /// `recipients` muss den eigenen Schlüssel bereits enthalten.
-pub fn encrypted(full: &[u8], recipients: &[Cert], signer: Option<&Cert>) -> Result<Vec<u8>> {
+/// `hide_subject`: Betreff außen durch `[...]` ersetzen.
+pub fn encrypted(
+    full: &[u8],
+    recipients: &[Cert],
+    signer: Option<&Cert>,
+    hide_subject: bool,
+) -> Result<Vec<u8>> {
     let e = split(full)?;
     check_plain(&e)?;
-    // Außen sichtbare Felder: alle außer Betreff, der durch [...] ersetzt wird.
+    // Außen sichtbare Felder; der Betreff wird auf Wunsch durch [...] ersetzt.
     let mut outer: Vec<String> = Vec::new();
     for f in &e.fields {
         match field_name(f).as_str() {
             n if structural(n) => {}
-            "subject" => outer.push(format!("Subject: {OBSCURED_SUBJECT}")),
+            "subject" if hide_subject => outer.push(format!("Subject: {OBSCURED_SUBJECT}")),
             // RFC 9788 hcp_baseline: Comments und Keywords außen entfernen.
             "comments" | "keywords" => {}
             _ => outer.push(f.clone()),

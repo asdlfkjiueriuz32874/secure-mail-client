@@ -610,6 +610,8 @@ pub fn run() {
             mail::set_message_flag,
             accounts::account_signature_get,
             accounts::account_signature_set,
+            accounts::account_protect_subject_get,
+            accounts::account_protect_subject_set,
             notify::notify_preferences_get,
             mail::mark_read,
             mail::mail_sync_info,

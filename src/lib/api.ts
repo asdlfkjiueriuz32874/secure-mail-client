@@ -415,6 +415,12 @@ export const accountSignatureGet = (accountId: string) => invoke<string>("accoun
 export const accountSignatureSet = (accountId: string, text: string) =>
   invoke<void>("account_signature_set", { accountId, text });
 
+/** Betreff verschlüsselter Nachrichten außen verbergen (je Konto, Standard aus). */
+export const accountProtectSubjectGet = (accountId: string) =>
+  invoke<boolean>("account_protect_subject_get", { accountId });
+export const accountProtectSubjectSet = (accountId: string, on: boolean) =>
+  invoke<void>("account_protect_subject_set", { accountId, on });
+
 export const sendMessage = (accountId: string, draft: DraftInput) =>
   invoke<number>("send_message", { accountId, draft });
 export const listOutbox = (accountId: string) => invoke<OutboxItem[]>("list_outbox", { accountId });

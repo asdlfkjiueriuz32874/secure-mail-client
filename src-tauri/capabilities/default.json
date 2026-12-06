@@ -94,6 +94,8 @@
     "allow-set-message-flag",
     "allow-account-signature-get",
     "allow-account-signature-set",
+    "allow-account-protect-subject-get",
+    "allow-account-protect-subject-set",
     "allow-notify-preferences-get",
     "allow-mark-read",
     "allow-mail-sync-info",
