@@ -78,7 +78,8 @@ Einstellungen → Sicherheit → Hardware-Token. Nötig: FIDO2-Token mit `hmac-s
 Versionen vergibt der Workflow `release.yml` mit [H2-invent/action-compute-tag](https://github.com/H2-invent/action-compute-tag) (kein Upmerge):
 
 - **Pull Request gegen `main`:** Vorschau-Version `<letzter Tag>-<run_id>` in der Zusammenfassung des Laufs; kein Tag, kein Release.
-- **Merge nach `main`:** nächste Patch-Version (aus `release/X.Y`: `X.Y.0`). Gebaut werden `.deb`, AppImage, tar.gz, Windows-Setup und macOS-tar.gz; danach Tag `X.Y.Z` und GitHub-Release (Vorabversion, unsigniert) mit SHA-256-Prüfsummen.
+- **Merge nach `main` mit Label `publish` am PR:** nächste Patch-Version (aus `release/X.Y`: `X.Y.0`). Gebaut werden `.deb`, AppImage, tar.gz, Windows-Setup und macOS-tar.gz; danach Tag `X.Y.Z` und GitHub-Release (Vorabversion, unsigniert) mit SHA-256-Prüfsummen.
+- **Merge ohne Label `publish`:** kein Build, kein Tag, kein Release (Hinweis in der Zusammenfassung). Die Vorschau eines offenen PR zeigt, ob nach dem Merge veröffentlicht wird; Label setzen oder entfernen aktualisiert sie.
 - **Manuell** („Actions“ → „Release“ → „Run workflow“ auf `main`): Vorschau-Build aller Dateien als Artefakte, ohne Tag.
 
 Die App-Version setzt der Build; `tauri.conf.json` bleibt `0.0.0`. Erster Tag: `0.1.0`.

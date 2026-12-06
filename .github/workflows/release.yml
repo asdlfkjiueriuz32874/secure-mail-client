@@ -7,9 +7,12 @@ name: Release
 # - Pull Request gegen main (offen, aktualisiert): nur Vorschau-Version
 #   <letzter Tag>-<run_id> in der Zusammenfassung. Kein Tag, kein Release,
 #   kein Build (die Builds macht build.yml).
-# - Pull Request nach main gemergt: finale Version (Patch-Bump; von
-#   release/X.Y: X.Y.0). Bauen für Linux (.deb, AppImage, tar.gz), Windows
-#   (Setup) und macOS (tar.gz), dann Tag X.Y.Z und GitHub-Release.
+# - Pull Request nach main gemergt UND mit Label „publish“: finale Version
+#   (Patch-Bump; von release/X.Y: X.Y.0). Bauen für Linux (.deb, AppImage,
+#   tar.gz), Windows (Setup) und macOS (tar.gz), dann Tag X.Y.Z und
+#   GitHub-Release. Ohne das Label: kein Build, kein Tag, kein Release
+#   (Vorgabe Andreas 2026-12-06, Issue #85). Die Vorschau eines offenen PR
+#   zeigt, ob nach dem Merge veröffentlicht wird.
 # - Manuell (Actions → Release → „Run workflow“, nur main): Vorschau-Build
 #   mit allen Dateien als Workflow-Artefakte, ohne Tag und Release.
 #
@@ -27,7 +30,7 @@ name: Release
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, edited, closed, ready_for_review]
+    types: [opened, synchronize, reopened, edited, closed, ready_for_review, labeled, unlabeled]
   workflow_dispatch:
 
 permissions:
@@ -78,11 +81,22 @@ jobs:
         env:
           VERSION: ${{ steps.compute.outputs.version }}
           SKIP: ${{ steps.compute.outputs.skip }}
-          FINAL: ${{ github.event.action == 'closed' && github.event.pull_request.merged }}
+          MERGED: ${{ github.event.action == 'closed' && github.event.pull_request.merged }}
+          PUBLISH: ${{ contains(github.event.pull_request.labels.*.name, 'publish') }}
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          # Veröffentlicht wird nur ein gemergter PR mit Label „publish“.
+          FINAL=false
+          if [ "$MERGED" = "true" ] && [ "$PUBLISH" = "true" ]; then FINAL=true; fi
+          if [ "$MERGED" = "true" ] && [ "$PUBLISH" != "true" ]; then
+            echo "Kein Release: Label „publish“ fehlt am PR."
+            echo "::notice title=Release::kein Release (Label publish fehlt)"
+            echo "### Kein Release: Label \`publish\` fehlt am PR" >> "$GITHUB_STEP_SUMMARY"
+            echo "final=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$SKIP" = "true" ]; then
             echo "Berechneter Tag: keiner (skip=true)"
             echo "::notice title=Release-Tag::kein Tag (skip=true)"
@@ -99,7 +113,11 @@ jobs:
             kind="Finale Version (Tag und Release nach dem Build)"
           else
             sha="$SHA"
-            kind="Vorschau (kein Tag, kein Release)"
+            if [ "$PUBLISH" = "true" ]; then
+              kind="Vorschau (Label publish gesetzt: Release nach dem Merge)"
+            else
+              kind="Vorschau (ohne Label publish: kein Release nach dem Merge)"
+            fi
           fi
           {
             echo "final=$FINAL"
