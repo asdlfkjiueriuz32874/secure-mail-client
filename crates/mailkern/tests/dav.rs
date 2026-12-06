@@ -1117,10 +1117,11 @@ async fn digest_abgelaufene_nonce_wird_erneuert() {
 #[tokio::test]
 async fn digest_falsches_passwort_wird_abgelehnt() {
     let e = env().await;
-    e.server.require_digest(testserver::http::Digest::new(
-        "alice@example.org",
-        "anderes-passwort-zur-laufzeit",
-    ));
+    // Anderes, zur Laufzeit erzeugtes Passwort als das des Clients.
+    let anderes = testserver::random_secret();
+    assert_ne!(anderes, e.password);
+    e.server
+        .require_digest(testserver::http::Digest::new("alice@example.org", &anderes));
     assert!(matches!(
         e.client().discover().await,
         Err(Error::LoginRejected)
