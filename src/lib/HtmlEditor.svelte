@@ -208,14 +208,22 @@
   .wrap:focus-within {
     border-color: var(--focus);
   }
+  /* Schwebende, pillenförmige Leiste über dem Text (Variante B). */
   .toolbar {
+    position: sticky;
+    top: var(--sp-1);
+    z-index: 2;
+    justify-self: center;
     display: flex;
     flex-wrap: wrap;
+    justify-content: center;
     gap: 2px;
-    padding: var(--sp-1);
-    border-bottom: 1px solid var(--line);
-    background: var(--bg-toolbar);
-    border-radius: var(--radius-s) var(--radius-s) 0 0;
+    margin: var(--sp-2) var(--sp-2) 0;
+    padding: 2px var(--sp-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+    background: var(--bg-window);
+    box-shadow: var(--shadow-s);
   }
   .tb {
     all: unset;
@@ -225,7 +233,7 @@
     justify-content: center;
     width: 28px;
     height: 28px;
-    border-radius: var(--radius-s);
+    border-radius: var(--radius-pill);
     color: var(--text);
     cursor: pointer;
   }

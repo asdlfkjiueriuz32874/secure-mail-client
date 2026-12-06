@@ -19,7 +19,8 @@
   let bcc = $state("");
   let subject = $state("");
   let body = $state("");
-  let showBcc = $state(false);
+  // Variante B: Cc und Bcc erst auf Wunsch (oder wenn schon belegt).
+  let showCopies = $state(false);
   // Schutz: Vorgabe aus den eigenen Schlüsseln, bis der Nutzer selbst wählt.
   let encrypt = $state(false);
   let sign = $state(false);
@@ -41,7 +42,7 @@
     to = initial.to;
     cc = initial.cc;
     bcc = initial.bcc;
-    showBcc = initial.bcc.trim() !== "";
+    showCopies = initial.bcc.trim() !== "" || initial.cc.trim() !== "";
     subject = initial.subject;
     body = initial.body;
     draftId = initial.draftId;
@@ -345,31 +346,71 @@
 <form class="compose" onsubmit={(e) => { e.preventDefault(); send(); }}>
   <div class="headrow">
     <h2>{initial.replyTo !== null ? "Antwort" : initial.forwardOf !== null ? "Weiterleiten" : "Neue Nachricht"}</h2>
-    <!-- Status, wie die Nachricht gesendet wird (außerhalb des Inhalts). -->
-    <span
-      class="lockpill"
-      class:on={willEncrypt && !blocked}
-      role="status"
-      aria-label={blocked
-        ? "Senden gesperrt: Diese Nachricht darf nur verschlüsselt gesendet werden"
-        : willEncrypt
-          ? "Nachricht wird verschlüsselt gesendet"
-          : "Nachricht wird unverschlüsselt gesendet"}
-      data-testid="schloss-status"
-    >
-      <Icon name={willEncrypt ? "lock" : "unlock"} size="s" />
-      {blocked ? "Gesperrt" : willEncrypt ? "Verschlüsselt" : "Unverschlüsselt"}
-    </span>
+    <div class="headactions">
+      {#if savedAt}
+        <span class="saved" data-testid="gespeichert">Entwurf gespeichert {savedAt.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}</span>
+      {/if}
+      <button type="button" class="secondary small" onclick={discard} disabled={busy} data-testid="verwerfen">
+        {confirmDiscard ? "Entwurf endgültig löschen" : "Verwerfen"}
+      </button>
+      <button type="button" class="secondary small" onclick={saveAndClose} disabled={busy} data-testid="entwurf-schliessen">
+        Als Entwurf speichern
+      </button>
+      <button
+        type="submit"
+        class="sendbtn"
+        disabled={busy || blocked || !check || stale || recipients.length === 0 || attachTotal > MAX_ATTACH}
+        data-testid="senden"
+      >
+        <Icon name="sent" size="s" />
+        {busy ? "Wird übergeben …" : willEncrypt ? "Verschlüsselt senden" : fallback ? "Unverschlüsselt senden" : "Senden"}
+      </button>
+    </div>
   </div>
-  <RecipientInput label="An" bind:value={to} placeholder="name@example.org, …" testid="feld-an" />
-  <RecipientInput label="Cc" bind:value={cc} testid="feld-cc" />
-  {#if showBcc}
-    <RecipientInput label="Bcc" bind:value={bcc} testid="feld-bcc" />
-    <p class="hint">Bcc-Empfänger stehen nicht in der Nachricht und sind für andere Empfänger unsichtbar.</p>
-  {:else}
-    <button type="button" class="link" onclick={() => (showBcc = true)}>Bcc hinzufügen</button>
+  {#if confirmDiscard}
+    <p class="hint">Der Entwurf wird aus dem Tresor gelöscht. Zum Bestätigen erneut auf „Entwurf endgültig löschen“ klicken.</p>
   {/if}
-  <label>Betreff <input bind:value={subject} maxlength="500" /></label>
+
+  <div class="fields">
+    <RecipientInput label="An" bind:value={to} placeholder="name@example.org" testid="feld-an" chips>
+      {#snippet trailing()}
+        <button
+          type="button"
+          class="copies"
+          aria-expanded={showCopies}
+          onclick={() => (showCopies = !showCopies || cc.trim() !== "" || bcc.trim() !== "")}
+          data-testid="cc-bcc"
+        >Cc/Bcc</button>
+      {/snippet}
+    </RecipientInput>
+    {#if showCopies}
+      <RecipientInput label="Cc" bind:value={cc} testid="feld-cc" chips />
+      <RecipientInput label="Bcc" bind:value={bcc} testid="feld-bcc" chips />
+    {/if}
+    <div class="subjectrow">
+      <label for="betreff" class="inline">Betreff</label>
+      <input id="betreff" bind:value={subject} maxlength="500" data-testid="betreff" />
+      <!-- Status, wie die Nachricht gesendet wird (außerhalb des Inhalts). -->
+      <span
+        class="lockpill"
+        class:on={willEncrypt && !blocked}
+        role="status"
+        aria-label={blocked
+          ? "Senden gesperrt: Diese Nachricht darf nur verschlüsselt gesendet werden"
+          : willEncrypt
+            ? "Nachricht wird verschlüsselt gesendet"
+            : "Nachricht wird unverschlüsselt gesendet"}
+        data-testid="schloss-status"
+      >
+        <Icon name={willEncrypt ? "lock" : "unlock"} size="s" />
+        {blocked ? "Gesperrt" : willEncrypt ? "Verschlüsselt" : "Unverschlüsselt"}
+      </span>
+    </div>
+  </div>
+  {#if showCopies && bcc.trim() !== ""}
+    <p class="hint">Bcc-Empfänger stehen nicht in der Nachricht und sind für andere Empfänger unsichtbar.</p>
+  {/if}
+
   <div class="bodyhead">
     <span class="lbl" id="text-label">Text</span>
     <label class="check plainswitch">
@@ -395,38 +436,6 @@
   {:else}
     <textarea bind:value={body} rows="14" aria-labelledby="text-label" data-testid="text-eingabe"></textarea>
   {/if}
-
-  <div class="atts" data-testid="anhaenge">
-    <button
-      type="button"
-      class="dropzone"
-      class:active={dragging}
-      onclick={attach}
-      disabled={attaching || busy}
-      aria-describedby="dropzone-hinweis"
-      data-testid="datei-anhaengen"
-    >
-      <Icon name="clip" size="s" />
-      <span>{attaching ? "Wird angehängt …" : dragging ? "Loslassen zum Anhängen" : "Dateien hierher ziehen oder klicken"}</span>
-    </button>
-    <small class="hint" id="dropzone-hinweis">Mehrere Dateien möglich, je höchstens 20 MB, zusammen höchstens 20 MB.</small>
-    {#if attachNote}<p class="warning" role="status" data-testid="anhang-hinweis">{attachNote}</p>{/if}
-    {#if attachments.length > 0}
-      <ul aria-label="Anhänge">
-        {#each attachments as a (a.id)}
-          <li>
-            <span>{a.name}</span> <small>{fmtSize(a.size)}</small>
-            <button type="button" class="x" aria-label={`Anhang ${a.name} entfernen`} onclick={() => detach(a.id)}>
-              <Icon name="close" size="s" />
-            </button>
-          </li>
-        {/each}
-      </ul>
-      {#if attachTotal > MAX_ATTACH}
-        <p class="error" role="alert">Die Anhänge sind zusammen größer als 20 MB und werden so nicht gesendet.</p>
-      {/if}
-    {/if}
-  </div>
 
   {#if initial.forwardOf !== null}
     <div class="fwd" data-testid="weiterleitung-anhaenge">
@@ -536,23 +545,40 @@
     {/if}
   </fieldset>
 
-  <div class="actions">
-    <button type="submit" disabled={busy || blocked || !check || stale || recipients.length === 0 || attachTotal > MAX_ATTACH}>
-      {busy ? "Wird übergeben …" : willEncrypt ? "Verschlüsselt senden" : fallback ? "Unverschlüsselt senden" : "Senden"}
-    </button>
-    <button type="button" class="secondary" onclick={saveAndClose} disabled={busy} data-testid="entwurf-schliessen">
-      Als Entwurf speichern
-    </button>
-    <button type="button" class="secondary" onclick={discard} disabled={busy} data-testid="verwerfen">
-      {confirmDiscard ? "Entwurf endgültig löschen" : "Verwerfen"}
-    </button>
-    {#if savedAt}
-      <span class="saved" data-testid="gespeichert">Entwurf gespeichert {savedAt.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}</span>
+  <div class="atts" data-testid="anhaenge">
+    {#if attachNote}<p class="warning" role="status" data-testid="anhang-hinweis">{attachNote}</p>{/if}
+    {#if attachments.length > 0}
+      <ul aria-label="Anhänge">
+        {#each attachments as a (a.id)}
+          <li>
+            <span>{a.name}</span> <small>{fmtSize(a.size)}</small>
+            <button type="button" class="x" aria-label={`Anhang ${a.name} entfernen`} onclick={() => detach(a.id)}>
+              <Icon name="close" size="s" />
+            </button>
+          </li>
+        {/each}
+      </ul>
+      {#if attachTotal > MAX_ATTACH}
+        <p class="error" role="alert">Die Anhänge sind zusammen größer als 20 MB und werden so nicht gesendet.</p>
+      {/if}
     {/if}
   </div>
-  {#if confirmDiscard}
-    <p class="hint">Der Entwurf wird aus dem Tresor gelöscht. Zum Bestätigen erneut auf „Entwurf endgültig löschen“ klicken.</p>
-  {/if}
+
+  <div class="dropbar">
+    <button
+      type="button"
+      class="dropzone"
+      class:active={dragging}
+      onclick={attach}
+      disabled={attaching || busy}
+      aria-describedby="dropzone-hinweis"
+      data-testid="datei-anhaengen"
+    >
+      <Icon name="clip" size="s" />
+      <span>{attaching ? "Wird angehängt …" : dragging ? "Loslassen zum Anhängen" : "Dateien hierher ziehen oder klicken"}</span>
+    </button>
+    <small class="hint" id="dropzone-hinweis">Mehrere Dateien möglich, je höchstens 20 MB, zusammen höchstens 20 MB.</small>
+  </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 </form>
 
@@ -563,12 +589,81 @@
   }
   h2 {
     margin: 0;
+    font-size: var(--fs-l);
   }
+  /* Variante B: Kopf mit Titel links, Aktionen und Senden rechts. */
   .headrow {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--sp-3);
+    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-3);
+  }
+  .headactions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  .sendbtn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    border-radius: var(--radius-pill);
+    padding-inline: var(--sp-3);
+  }
+  /* Kompakte Kopfzeilen: An (Chips), Cc, Bcc, Betreff. */
+  .fields {
+    display: grid;
+  }
+  .subjectrow {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 36px;
+    padding: var(--sp-1) 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .subjectrow:focus-within {
+    border-bottom-color: var(--focus);
+    box-shadow: 0 1px 0 var(--focus);
+  }
+  .subjectrow label.inline {
+    flex: none;
+    min-width: 52px;
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+  .subjectrow input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    padding: 2px 0;
+    outline: none;
+    font-weight: 500;
+  }
+  .copies {
+    all: unset;
+    flex: none;
+    padding: 2px var(--sp-2);
+    border-radius: var(--radius-s);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .copies:hover,
+  .copies[aria-expanded="true"] {
+    color: var(--text);
+    background: var(--bg-hover);
+  }
+  .copies:focus-visible {
+    outline: 2px solid var(--focus);
+  }
+  .dropbar {
+    display: grid;
+    gap: 2px;
   }
   .lockpill {
     display: inline-flex;
@@ -596,8 +691,8 @@
     justify-content: center;
     gap: var(--sp-2);
     width: 100%;
-    min-height: 56px;
-    padding: var(--sp-3);
+    min-height: 34px;
+    padding: var(--sp-1) var(--sp-3);
     border: 1.5px dashed var(--line-strong);
     border-radius: var(--radius-m);
     background: var(--bg-field);
@@ -620,8 +715,8 @@
     outline: 2px solid var(--focus);
     outline-offset: 2px;
   }
-  .atts .hint,
-  .atts .warning {
+  .atts .warning,
+  .dropbar .hint {
     margin: 0;
   }
   .atts ul {

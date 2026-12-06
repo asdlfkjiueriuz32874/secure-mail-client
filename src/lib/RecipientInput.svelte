@@ -3,15 +3,78 @@
   // Vorschläge zum letzten Eintrag nach dem letzten Komma; Pfeiltasten
   // wählen, Eingabe oder Tab übernimmt, Escape schließt. Gesucht wird nur im
   // Tresor (Kern), nichts verlässt das Gerät.
+  //
+  // Modus `chips` (Verfassen, Variante B): fertige Einträge erscheinen als
+  // Chips, das Eingabefeld enthält nur den angefangenen Eintrag. Der
+  // gebundene Wert bleibt die vollständige Adresszeile („a, b, angefangen“),
+  // damit Schlüsselprüfung, Entwurf und Senden unverändert arbeiten.
+  import type { Snippet } from "svelte";
   import * as api from "./api";
-  import { applyRecipient, enteredRecipients, lastRecipientToken } from "./format";
+  import { applyRecipient, enteredRecipients, lastRecipientToken, recipientChip, recipientParts } from "./format";
+  import Icon from "./Icon.svelte";
 
   let {
     label,
     value = $bindable(""),
     placeholder = "",
     testid,
-  }: { label: string; value?: string; placeholder?: string; testid?: string } = $props();
+    chips = false,
+    trailing,
+  }: {
+    label: string;
+    value?: string;
+    placeholder?: string;
+    testid?: string;
+    /** Fertige Einträge als Chips anzeigen. */
+    chips?: boolean;
+    /** Element rechts in der Zeile (z. B. Umschalter Cc/Bcc). */
+    trailing?: Snippet;
+  } = $props();
+
+  const parts = $derived(recipientParts(value));
+  let inputEl = $state<HTMLInputElement | null>(null);
+  let focused = $state(false);
+  // Ohne Fokus erscheint auch der letzte Eintrag als Chip (z. B. Entwurf).
+  const shown = $derived(!focused && parts.rest.trim() ? [...parts.done, parts.rest.trim()] : parts.done);
+
+  /** Wert aus Chips und angefangenem Eintrag zusammensetzen. */
+  function compose(done: string[], rest: string): string {
+    return done.length ? `${done.join(", ")}, ${rest}` : rest;
+  }
+
+  function chipInput(e: Event & { currentTarget: HTMLInputElement }) {
+    focused = true;
+    value = compose(parts.done, e.currentTarget.value);
+    // Getippte Trenner machen aus dem Text Chips; im Feld bleibt der Rest.
+    const rest = recipientParts(value).rest;
+    if (e.currentTarget.value !== rest) e.currentTarget.value = rest;
+    query();
+  }
+
+  function commit() {
+    const rest = parts.rest.trim();
+    if (!rest) return;
+    value = `${compose(parts.done, rest)}, `;
+    if (inputEl) inputEl.value = "";
+  }
+
+  function removeChip(i: number) {
+    const keep = shown.filter((_, j) => j !== i);
+    value = focused ? compose(keep, parts.rest) : keep.length ? `${keep.join(", ")}, ` : "";
+    inputEl?.focus();
+  }
+
+  function chipKey(e: KeyboardEvent) {
+    if (open) return key(e);
+    if (e.key === "Enter" && parts.rest.trim()) {
+      // Eintrag übernehmen statt das Formular abzuschicken.
+      e.preventDefault();
+      commit();
+    } else if (e.key === "Backspace" && (e.currentTarget as HTMLInputElement).value === "" && shown.length > 0) {
+      e.preventDefault();
+      removeChip(shown.length - 1);
+    }
+  }
 
   const uid = `rcpt-${Math.random().toString(36).slice(2, 9)}`;
   let items = $state<api.AddressSuggestion[]>([]);
@@ -46,6 +109,7 @@
 
   function pick(s: api.AddressSuggestion) {
     value = applyRecipient(value, s);
+    if (chips && inputEl) inputEl.value = recipientParts(value).rest;
     open = false;
     items = [];
     active = -1;
@@ -70,23 +134,7 @@
   }
 </script>
 
-<div class="field">
-  <label for={uid}>{label}</label>
-  <input
-    id={uid}
-    bind:value
-    {placeholder}
-    autocomplete="off"
-    role="combobox"
-    aria-autocomplete="list"
-    aria-expanded={open}
-    aria-controls={`${uid}-list`}
-    aria-activedescendant={open && active >= 0 ? `${uid}-opt-${active}` : undefined}
-    oninput={query}
-    onkeydown={key}
-    onblur={() => setTimeout(() => (open = false), 120)}
-    data-testid={testid}
-  />
+{#snippet suggestions()}
   {#if open}
     <ul id={`${uid}-list`} class="list menu" role="listbox" aria-label={`Vorschläge für ${label}`}>
       {#each items as s, i (s.email)}
@@ -106,7 +154,72 @@
       {/each}
     </ul>
   {/if}
-</div>
+{/snippet}
+
+{#if chips}
+  <div class="chiprow">
+    <label for={uid} class="inline">{label}</label>
+    <div class="chips">
+      {#if shown.length > 0}
+        <ul class="chiplist" aria-label={`Empfänger ${label}`} data-testid={testid ? `${testid}-chips` : undefined}>
+          {#each shown as entry, i (`${i}-${entry}`)}
+            {@const c = recipientChip(entry)}
+            <li class="chip" class:invalid={!c.valid} title={c.valid ? c.address : `Keine gültige Adresse: ${entry}`}>
+              <span>{c.label}</span>
+              <button type="button" class="chipx" aria-label={`Empfänger ${c.label} entfernen`} onclick={() => removeChip(i)}>
+                <Icon name="close" size="s" />
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <input
+        id={uid}
+        bind:this={inputEl}
+        value={focused ? parts.rest : ""}
+        placeholder={shown.length ? "" : placeholder}
+        autocomplete="off"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={open}
+        aria-controls={`${uid}-list`}
+        aria-activedescendant={open && active >= 0 ? `${uid}-opt-${active}` : undefined}
+        oninput={chipInput}
+        onkeydown={chipKey}
+        onfocus={() => (focused = true)}
+        onblur={() =>
+          setTimeout(() => {
+            open = false;
+            commit();
+            focused = document.activeElement === inputEl;
+          }, 120)}
+        data-testid={testid}
+      />
+    </div>
+    {#if trailing}{@render trailing()}{/if}
+    {@render suggestions()}
+  </div>
+{:else}
+  <div class="field">
+    <label for={uid}>{label}</label>
+    <input
+      id={uid}
+      bind:value
+      {placeholder}
+      autocomplete="off"
+      role="combobox"
+      aria-autocomplete="list"
+      aria-expanded={open}
+      aria-controls={`${uid}-list`}
+      aria-activedescendant={open && active >= 0 ? `${uid}-opt-${active}` : undefined}
+      oninput={query}
+      onkeydown={key}
+      onblur={() => setTimeout(() => (open = false), 120)}
+      data-testid={testid}
+    />
+    {@render suggestions()}
+  </div>
+{/if}
 
 <style>
   .field {
@@ -149,5 +262,80 @@
   .mail {
     color: var(--text-2);
     font-size: var(--fs-s);
+  }
+  /* Variante B: eine Zeile mit Beschriftung, Chips und Eingabe. */
+  .chiprow {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 36px;
+    padding: var(--sp-1) 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .chiprow:focus-within {
+    border-bottom-color: var(--focus);
+    box-shadow: 0 1px 0 var(--focus);
+  }
+  label.inline {
+    flex: none;
+    min-width: 52px;
+  }
+  .chips {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .chiplist {
+    display: contents;
+    list-style: none;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    max-width: 100%;
+    padding: 1px 2px 1px var(--sp-2);
+    border-radius: var(--radius-pill);
+    background: var(--accent-soft);
+    color: var(--text);
+    font-size: var(--fs-s);
+    cursor: default;
+  }
+  .chip span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chip.invalid {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--danger);
+  }
+  .chipx {
+    all: unset;
+    display: inline-flex;
+    padding: 2px;
+    border-radius: var(--radius-pill);
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .chipx:hover {
+    color: var(--text);
+    background: var(--bg-hover);
+  }
+  .chipx:focus-visible {
+    outline: 2px solid var(--focus);
+  }
+  .chips input {
+    flex: 1;
+    min-width: 140px;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    padding: 2px 0;
+    outline: none;
   }
 </style>
