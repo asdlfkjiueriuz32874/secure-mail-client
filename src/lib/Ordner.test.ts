@@ -101,6 +101,33 @@ describe("Ordnerbaum (Issue #79)", () => {
   });
 });
 
+describe("Lokale Einträge nach dem Posteingang (Issue #87)", () => {
+  it("Entwürfe (lokal) und Postausgang folgen erst nach den Unterordnern, auch zugeklappt", async () => {
+    const vorher = ordner;
+    const f = (id: number, name: string, specialUse: string | null = null) => ({
+      id, name, displayName: name, delimiter: "/", specialUse, selectable: true, total: 0, unread: 0,
+    });
+    ordner = [f(1, "INBOX", "inbox"), f(2, "Gesendet", "sent"), f(6, "INBOX/Test"), f(7, "INBOX/Unternehmen")];
+    try {
+      render(Mailbox);
+      await screen.findByText("Angebot");
+      const zeilen = () =>
+        [...screen.getByRole("list", { name: "Ordner von Alice" }).querySelectorAll(".item")].map((el) => [
+          el.querySelector(".lbl")?.textContent?.trim(),
+          (el as HTMLElement).style.getPropertyValue("--depth"),
+        ]);
+      expect(zeilen()).toEqual([
+        ["Posteingang", "0"], ["Test", "1"], ["Unternehmen", "1"],
+        ["Entwürfe (lokal)", "0"], ["Postausgang", "0"], ["Gesendet", "0"],
+      ]);
+      await fireEvent.click(screen.getByRole("button", { name: "Unterordner von Posteingang" }));
+      expect(zeilen().map((z) => z[0])).toEqual(["Posteingang", "Entwürfe (lokal)", "Postausgang", "Gesendet"]);
+    } finally {
+      ordner = vorher;
+    }
+  });
+});
+
 // Ziehen mit Pointer-Ereignissen (HTML5-Drag-&-Drop kommt im Tauri-Fenster
 // nicht an, weil Tauri Datei-Drops nativ abfängt; Issue #75).
 describe("Ziehen auf einen Ordner", () => {
@@ -132,6 +159,24 @@ describe("Ziehen auf einen Ordner", () => {
     await waitFor(() => expect(api.moveMessages).toHaveBeenCalledWith("a", 1, [10], 4));
     expect(api.moveMessages).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("zieh-hinweis")).toBeNull();
+  });
+
+  it("beim Ziehen keine Textauswahl und Hand-Zeiger (Issue #87)", async () => {
+    render(Mailbox);
+    const row = (await screen.findByText("Angebot")).closest("[role=option]")!;
+    await zeigen(row, "pointerdown", 10, 10);
+    // Schon während des Drucks wird keine Auswahl begonnen.
+    const sel = new Event("selectstart", { bubbles: true, cancelable: true });
+    document.body.dispatchEvent(sel);
+    expect(sel.defaultPrevented).toBe(true);
+    unter = ordnerZeile(/^Projekte/);
+    await zeigen(window as unknown as Element, "pointermove", 60, 60);
+    expect(document.documentElement.classList.contains("msg-dragging")).toBe(true);
+    await zeigen(window as unknown as Element, "pointerup", 60, 60);
+    expect(document.documentElement.classList.contains("msg-dragging")).toBe(false);
+    const danach = new Event("selectstart", { bubbles: true, cancelable: true });
+    document.body.dispatchEvent(danach);
+    expect(danach.defaultPrevented).toBe(false);
   });
 
   it("Mehrfachauswahl: alle markierten Nachrichten werden verschoben", async () => {
