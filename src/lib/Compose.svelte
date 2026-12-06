@@ -411,18 +411,6 @@
     <p class="hint">Bcc-Empfänger stehen nicht in der Nachricht und sind für andere Empfänger unsichtbar.</p>
   {/if}
 
-  <div class="bodyhead">
-    <span class="lbl" id="text-label">Text</span>
-    <label class="check plainswitch">
-      <input
-        type="checkbox"
-        checked={format === "text"}
-        onchange={(e) => setFormat(e.currentTarget.checked ? "text" : "html")}
-        data-testid="nur-text"
-      />
-      Nur Text
-    </label>
-  </div>
   {#if format === "html"}
     {#key editorKey}
       <HtmlEditor
@@ -434,8 +422,18 @@
       />
     {/key}
   {:else}
-    <textarea bind:value={body} rows="14" aria-labelledby="text-label" data-testid="text-eingabe"></textarea>
+    <textarea bind:value={body} rows="14" aria-label="Text" data-testid="text-eingabe"></textarea>
   {/if}
+  <!-- Unter dem Textbereich (Rückmeldung Andreas, Issue #89). -->
+  <label class="check plainswitch" data-testid="nur-text-zeile">
+    <input
+      type="checkbox"
+      checked={format === "text"}
+      onchange={(e) => setFormat(e.currentTarget.checked ? "text" : "html")}
+      data-testid="nur-text"
+    />
+    Nur Text
+  </label>
 
   {#if initial.forwardOf !== null}
     <div class="fwd" data-testid="weiterleitung-anhaenge">
@@ -760,16 +758,8 @@
     gap: var(--sp-2);
     color: var(--text);
   }
-  .bodyhead {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .bodyhead .lbl {
-    font-size: var(--fs-s);
-    color: var(--text-2);
-  }
   .plainswitch {
+    justify-self: start;
     display: flex;
     align-items: center;
     gap: var(--sp-1);
