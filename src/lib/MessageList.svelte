@@ -32,6 +32,8 @@
     onserversearch,
     labels = [],
     body,
+    marked = $bindable<number[]>([]),
+    ondelete,
   }: {
     title: string;
     subtitle: string;
@@ -55,7 +57,47 @@
     /** Statt der Nachrichten eigener Inhalt (Postausgang, lokale Entwürfe);
      *  dann ohne Suche. */
     body?: Snippet;
+    /** Mehrfachauswahl (IDs); leer = nur die geöffnete Nachricht. */
+    marked?: number[];
+    /** Entf/Rücktaste: Auswahl löschen. */
+    ondelete?: (ids: number[]) => void;
   } = $props();
+
+  // Mehrfachauswahl nur in der Ordneransicht (nicht in Suchtreffern).
+  const multi = $derived(query.trim() === "" && !body);
+  let anchor = $state<number | null>(null);
+  const isSel = (id: number) => (marked.length > 0 ? marked.includes(id) : id === selectedId);
+
+  function toggle(id: number) {
+    const base = marked.length === 0 && selectedId !== null ? [selectedId] : marked;
+    marked = base.includes(id) ? base.filter((x) => x !== id) : [...base, id];
+    anchor = id;
+  }
+
+  function range(to: number) {
+    const from = anchor ?? selectedId ?? to;
+    const a = messages.findIndex((m) => m.id === from);
+    const b = messages.findIndex((m) => m.id === to);
+    if (a < 0 || b < 0) return;
+    marked = messages.slice(Math.min(a, b), Math.max(a, b) + 1).map((m) => m.id);
+  }
+
+  function rowClick(e: MouseEvent, m: ListRow) {
+    if (multi && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      toggle(m.id);
+    } else if (multi && e.shiftKey) {
+      e.preventDefault();
+      range(m.id);
+    } else {
+      marked = [];
+      anchor = m.id;
+      onopen(m);
+    }
+  }
+
+  /** Auswahl, auf die Entf und die Sammelaktionen wirken. */
+  const current = () => (marked.length > 0 ? marked : selectedId !== null ? [selectedId] : []);
 
   const inSearch = $derived(query.trim() !== "");
   const scopes: { id: SearchScope; label: string }[] = [
@@ -87,14 +129,42 @@
   }
 
   function key(e: KeyboardEvent) {
+    const mod = e.ctrlKey || e.metaKey;
+    if (multi && mod && !e.shiftKey && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      marked = messages.map((m) => m.id);
+      return;
+    }
+    if (e.key === "Escape" && marked.length > 0) {
+      e.preventDefault();
+      marked = [];
+      return;
+    }
+    if ((e.key === "Delete" || e.key === "Backspace") && !e.altKey && !mod && ondelete) {
+      const ids = current();
+      if (ids.length > 0) {
+        e.preventDefault();
+        ondelete(ids);
+      }
+      return;
+    }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
-    const i = messages.findIndex((m) => m.id === selectedId);
+    const focused = (document.activeElement as HTMLElement | null)?.dataset?.id;
+    const from = multi && e.shiftKey && focused ? Number(focused) : selectedId;
+    const i = messages.findIndex((m) => m.id === from);
     const next = messages[e.key === "ArrowDown" ? Math.min(messages.length - 1, i + 1) : Math.max(0, i - 1)];
-    if (next) {
+    if (!next) return;
+    if (multi && e.shiftKey) {
+      // Bereich erweitern, ohne zu öffnen.
+      if (anchor === null) anchor = from;
+      range(next.id);
+    } else {
+      marked = [];
+      anchor = next.id;
       onopen(next);
-      listEl?.querySelector<HTMLElement>(`[data-id="${next.id}"]`)?.focus();
     }
+    listEl?.querySelector<HTMLElement>(`[data-id="${next.id}"]`)?.focus();
   }
 
   function searchKey(e: KeyboardEvent) {
@@ -221,9 +291,9 @@
     <p class="hint empty">{emptyText}</p>
   {/if}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <ul class="rows" role="listbox" aria-label={title} bind:this={listEl} onkeydown={key}>
+  <ul class="rows" class:picking={marked.length > 0} role="listbox" aria-label={title} aria-multiselectable={multi ? "true" : undefined} bind:this={listEl} onkeydown={key}>
     {#each messages as m (m.id)}
-      {@const sel = m.id === selectedId}
+      {@const sel = isSel(m.id)}
       <li
         role="option"
         aria-selected={sel}
@@ -238,14 +308,33 @@
           e.dataTransfer?.setData(DRAG_TYPE, String(m.id));
           if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
         }}
-        onclick={() => onopen(m)}
+        onclick={(e) => rowClick(e, m)}
         onkeydown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
+          if (multi && e.key === " " && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
+            toggle(m.id);
+          } else if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            marked = [];
             onopen(m);
           }
         }}
       >
+        {#if multi}
+          <!-- Mausbedienung; Tastatur: Strg/⌘+Leertaste, Umschalt+Pfeil -->
+          <input
+            type="checkbox"
+            class="pick"
+            tabindex="-1"
+            aria-hidden="true"
+            checked={marked.includes(m.id)}
+            onclick={(e) => {
+              e.stopPropagation();
+              toggle(m.id);
+            }}
+            data-testid="auswahl"
+          />
+        {/if}
         {#if !m.seen}<span class="dot" aria-label="ungelesen"></span>{/if}
         {#if m.flagged}<span class="flag" title="Markiert"><Icon name="flag" size="s" label="markiert" /></span>{/if}
         <span class="from">{senderName(m.from)}</span>
@@ -530,6 +619,23 @@
   .sel .prev {
     color: inherit;
     opacity: 0.85;
+  }
+  /* Auswahlkästchen: beim Überfahren oder während einer Mehrfachauswahl. */
+  .pick {
+    position: absolute;
+    left: 5px;
+    bottom: 10px;
+    width: 13px;
+    height: 13px;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    opacity: 0;
+    accent-color: var(--accent);
+  }
+  .row:hover .pick,
+  .picking .pick {
+    opacity: 1;
   }
   .dot {
     position: absolute;

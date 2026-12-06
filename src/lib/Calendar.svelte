@@ -145,7 +145,12 @@
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
     if (e.key === "t" || e.key === "T") cursor = startOfDay(now());
+    if ((e.key === "Delete" || e.key === "Backspace") && !e.altKey && !e.ctrlKey && !e.metaKey && panel?.kind === "item") {
+      e.preventDefault();
+      eventPanel?.requestDelete();
+    }
   }
+  let eventPanel = $state<{ requestDelete: () => void } | null>(null);
 
   onMount(() => {
     cursor = startOfDay(now());
@@ -294,6 +299,7 @@
 
   {#if panel}
     <EventPanel
+      bind:this={eventPanel}
       itemId={panel.kind === "item" ? panel.id : null}
       day={panel.kind === "new" ? panel.day : null}
       {calendars}

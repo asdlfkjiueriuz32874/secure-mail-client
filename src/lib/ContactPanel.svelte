@@ -201,6 +201,13 @@
     }
   }
 
+  /** Entf-Taste in der Kontaktliste: wie der Papierkorb-Knopf (erst
+   *  nachfragen, dann löschen). */
+  export function requestDelete() {
+    if (!item || editing || busy) return;
+    void remove();
+  }
+
   async function remove() {
     if (!item) return;
     if (!confirmDelete) {
