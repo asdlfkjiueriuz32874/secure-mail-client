@@ -53,6 +53,14 @@ describe("Abonnierte Kalender", () => {
     expect((await screen.findByRole("status")).textContent).toContain("12 Termine übernommen");
   });
 
+  it("Abo-Knopf trägt das Globus-Symbol, nicht das Abgleich-Symbol (Issue #93)", async () => {
+    render(DavAccounts);
+    const knopf = await screen.findByTestId("abo-neu");
+    const pfad = knopf.querySelector("path")?.getAttribute("d") ?? "";
+    expect(pfad).toContain("M3 10h14");
+    expect(pfad).not.toContain("M16 9a6 6 0 0 0-11-2.5");
+  });
+
   it("Details zeigen nur den Server, nicht den geheimen Pfad; Abo-Takte", async () => {
     render(DavAccounts);
     expect(await screen.findByText("Abonnierter Kalender (nur lesbar)")).toBeTruthy();
