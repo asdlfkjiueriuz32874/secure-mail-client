@@ -21,6 +21,7 @@ pub mod mime;
 pub mod openpgp;
 pub mod relay;
 pub mod remove;
+pub mod rules;
 pub mod search;
 pub mod send;
 pub mod smtp;

@@ -24,10 +24,10 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Einstellungen", () => {
-  it("sieben Reiter, Darstellung mit drei Zuständen, „System“ voreingestellt", async () => {
+  it("acht Reiter, Darstellung mit drei Zuständen, „System“ voreingestellt", async () => {
     render(Settings, { autoLockMinutes: 15 });
     const tabs = screen.getAllByRole("tab").map((t) => t.textContent?.trim());
-    expect(tabs).toEqual(["Konten", "Kalender & Kontakte", "Schlüssel", "Mitteilungen", "Sicherheit", "Relay", "Darstellung"]);
+    expect(tabs).toEqual(["Konten", "Kalender & Kontakte", "Schlüssel", "Mitteilungen", "Sicherheit", "Relay", "Regeln", "Darstellung"]);
     await fireEvent.click(screen.getByRole("tab", { name: "Darstellung" }));
     const radios = screen.getAllByRole("radio") as HTMLInputElement[];
     expect(radios.map((r) => r.value)).toEqual(["system", "light", "dark"]);
