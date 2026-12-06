@@ -65,10 +65,20 @@ struct RawDav {
 #[serde(deny_unknown_fields)]
 struct Raw {
     version: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     accounts: Vec<RawAccount>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     dav: Vec<RawDav>,
+}
+
+/// Fehlende Liste oder `null` gilt als leer: Der Relay (Go) schreibt eine
+/// nicht angegebene Liste als `null` (Issue #95).
+fn null_as_empty<'de, D, T>(d: D) -> std::result::Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(d)?.unwrap_or_default())
 }
 
 /// Geprüftes Mailkonto aus der Konfiguration.
