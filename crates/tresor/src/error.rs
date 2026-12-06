@@ -6,6 +6,9 @@ pub enum Error {
     #[error("Das Passwort ist falsch.")]
     WrongPassword,
 
+    #[error("Der Hardware-Token passt nicht zu diesem Tresor.")]
+    WrongToken,
+
     #[error("Der Tresor ist gesperrt.")]
     Locked,
 
