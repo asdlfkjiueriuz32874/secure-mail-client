@@ -508,6 +508,7 @@ pub struct ContactView {
     pub emails: Vec<ical::Entry>,
     pub phones: Vec<ical::Entry>,
     pub note: String,
+    pub keys: Vec<ContactKeyView>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -551,6 +552,74 @@ fn event_view(raw: &str, local: &jiff::tz::TimeZone) -> Option<EventView> {
     })
 }
 
+/// Schlüssel eines Kontakts für die Anzeige. Fremde Daten: nur Fingerabdruck
+/// und Kennungen werden ausgewertet, nichts wird automatisch importiert.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactKeyView {
+    pub index: usize,
+    pub openpgp: bool,
+    /// Fingerabdruck (hex), wenn die Daten lesbar sind.
+    pub fingerprint: Option<String>,
+    pub user_ids: Vec<String>,
+    pub emails: Vec<String>,
+    /// Verweis statt eingebetteter Daten (nur http/https angezeigt).
+    pub uri: Option<String>,
+    /// Enthält private Schlüsselteile (wird nie importiert).
+    pub secret: bool,
+}
+
+fn key_view(k: ical::ContactKey) -> ContactKeyView {
+    use sequoia_openpgp::parse::Parse;
+    let cert = k
+        .data
+        .as_deref()
+        .filter(|_| k.openpgp)
+        .and_then(|d| sequoia_openpgp::Cert::from_bytes(d).ok());
+    let user_ids: Vec<String> = cert
+        .iter()
+        .flat_map(|c| c.userids())
+        .take(20)
+        .map(|u| ical::clean_text(&String::from_utf8_lossy(u.userid().value())))
+        .collect();
+    ContactKeyView {
+        index: k.index,
+        openpgp: k.openpgp,
+        fingerprint: cert.as_ref().map(|c| c.fingerprint().to_hex()),
+        emails: user_ids
+            .iter()
+            .filter_map(|u| crate::openpgp::keys::email_of(u))
+            .collect(),
+        user_ids,
+        uri: k
+            .uri
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://")),
+        secret: cert.as_ref().is_some_and(|c| c.is_tsk()),
+    }
+}
+
+/// Eingebetteter öffentlicher OpenPGP-Schlüssel eines Kontakts (für die
+/// Übernahme in den Schlüsselbund). Private Teile werden abgelehnt.
+pub fn contact_public_key(raw: &str, index: usize) -> Result<Vec<u8>> {
+    use sequoia_openpgp::parse::Parse;
+    let k = ical::contact(raw)?
+        .keys
+        .into_iter()
+        .find(|k| k.index == index && k.openpgp)
+        .ok_or(Error::InvalidInput("Kein eingebetteter OpenPGP-Schlüssel"))?;
+    let data = k
+        .data
+        .ok_or(Error::InvalidInput("Kein eingebetteter OpenPGP-Schlüssel"))?;
+    let cert = sequoia_openpgp::Cert::from_bytes(&data)
+        .map_err(|_| Error::InvalidKey("keine OpenPGP-Schlüssel erkannt"))?;
+    if cert.is_tsk() {
+        return Err(Error::InvalidInput(
+            "Der Kontakt enthält einen privaten Schlüssel; er wird nicht übernommen",
+        ));
+    }
+    Ok(data)
+}
+
 fn contact_view(raw: &str) -> Option<ContactView> {
     let c = ical::contact(raw).ok()?;
     Some(ContactView {
@@ -561,6 +630,7 @@ fn contact_view(raw: &str) -> Option<ContactView> {
         emails: c.emails,
         phones: c.phones,
         note: c.note,
+        keys: c.keys.into_iter().map(key_view).collect(),
     })
 }
 

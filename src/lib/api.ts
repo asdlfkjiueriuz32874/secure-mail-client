@@ -744,6 +744,18 @@ export interface ContactView {
   emails: ContactEntry[];
   phones: ContactEntry[];
   note: string;
+  keys: ContactKeyView[];
+}
+
+/** OpenPGP-Schlüssel eines Kontakts (vCard KEY). */
+export interface ContactKeyView {
+  index: number;
+  openpgp: boolean;
+  fingerprint: string | null;
+  userIds: string[];
+  emails: string[];
+  uri: string | null;
+  secret: boolean;
 }
 
 interface ItemCommon {
@@ -869,6 +881,9 @@ export interface ContactInput {
   emails: ContactEntry[];
   phones: ContactEntry[];
   note: string;
+  /** Schlüssel: null = unverändert; sonst vorhandene behalten (`keep`) oder
+   *  aus dem Schlüsselbund (`fingerprint`). */
+  keys?: { keep?: number; fingerprint?: string }[] | null;
 }
 
 export interface DavSyncEvent {
@@ -898,6 +913,9 @@ export const davSaveEvent = (collectionId: number, id: number | null, event: Eve
   invoke<SaveResult>("dav_save_event", { collectionId, id, event });
 export const davSaveContact = (collectionId: number, id: number | null, contact: ContactInput) =>
   invoke<SaveResult>("dav_save_contact", { collectionId, id, contact });
+/** Eingebetteten öffentlichen Schlüssel eines Kontakts in den Schlüsselbund übernehmen. */
+export const davContactKeyImport = (id: number, index: number) =>
+  invoke<ImportOutcome>("dav_contact_key_import", { id, index });
 export const davDeleteItem = (id: number) => invoke<Outcome>("dav_delete_item", { id });
 export const davResolveConflict = (id: number, keepMine: boolean) =>
   invoke<Outcome>("dav_resolve_conflict", { id, keepMine });
