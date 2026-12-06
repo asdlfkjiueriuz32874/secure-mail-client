@@ -31,6 +31,7 @@ Ein Desktop-Client für macOS, Windows und Linux für E-Mail (IMAP/SMTP), Kalend
 
 ```
 crates/tresor/   Rust-Bibliothek: Schlüsselableitung, Datenbank, Sperrlogik
+crates/hwtoken/  Hardware-Token (FIDO2 hmac-secret mit PIN) als Entsperr-Faktor; USB/HID bzw. Windows-WebAuthn-API
 crates/systemsperre/  Erkennung der Systemsperre (Linux, macOS, Windows)
 src-tauri/       Tauri-App (Rust)
 src/             Oberfläche (Svelte, TypeScript)
@@ -38,7 +39,7 @@ src/             Oberfläche (Svelte, TypeScript)
 
 ## Bauen und testen
 
-Voraussetzungen: Rust (stable), Node.js 22, unter Linux zusätzlich die [Tauri-Systempakete](https://v2.tauri.app/start/prerequisites/).
+Voraussetzungen: Rust (stable), Node.js 22, unter Linux zusätzlich die [Tauri-Systempakete](https://v2.tauri.app/start/prerequisites/) und `libudev-dev` (FIDO2-Token über USB).
 
 ```sh
 npm ci
@@ -63,6 +64,14 @@ Die Builds sind unsigniert (Signatur erst ab Pilot). Download unter „Releases�
   - **tar.gz (ohne root, mit Startmenü-Eintrag):** entpacken, dann `./install.sh` im entpackten Ordner. Installiert nach `~/.local/bin`, `~/.local/share/applications` und `~/.local/share/icons`. Erneutes Ausführen aktualisiert. Entfernen: `./install.sh --uninstall` (Einstellungen und Tresor bleiben).
 
   AppImage und tar.gz brauchen WebKitGTK 4.1 auf dem System (Debian/Ubuntu: `libwebkit2gtk-4.1-0`).
+
+### Hardware-Token (FIDO2)
+
+Einstellungen → Sicherheit → Hardware-Token. Nötig: FIDO2-Token mit `hmac-secret` (z. B. Token2, YubiKey 5, Nitrokey 3) und eine auf dem Token gesetzte PIN. Das Master-Passwort bleibt immer gültig.
+
+- **Linux:** Zugriff auf `/dev/hidraw*` für den angemeldeten Nutzer; die meisten Distributionen bringen passende udev-Regeln mit (systemd `60-fido-id.rules`, Paket `libfido2-1` bzw. `libu2f-udev`).
+- **Windows:** über die Windows-WebAuthn-API, ohne Administratorrechte, ab Windows 11 22H2. Windows zeigt eigene Fenster für Token-Auswahl, PIN und Berührung.
+- Derselbe Token funktioniert auf allen Systemen (Salt nach WebAuthn-PRF).
 
 ## Releases
 

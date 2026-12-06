@@ -106,7 +106,7 @@ fn check_label(label: &str) -> Result<String> {
 
 fn check_device(device: &str) -> Result<()> {
     if device.is_empty()
-        || device.len() > 256
+        || device.len() > 1024
         || !device
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')

@@ -1,0 +1,26 @@
+[package]
+name = "hwtoken"
+description = "Hardware-Token (FIDO2 hmac-secret mit PIN) als Entsperr-Faktor des Tresors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+sha2 = "0.10"
+tresor = { path = "../tresor" }
+zeroize = "1.8"
+
+# macOS/Linux: direkt über USB/HID.
+[target.'cfg(not(windows))'.dependencies]
+ctap-hid-fido2 = "3.6.1"
+
+# Windows: über die Windows-WebAuthn-API (ohne Administratorrechte).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Networking_WindowsWebServices", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+hmac = "0.12"
+tempfile = "3"
+getrandom = "0.3"

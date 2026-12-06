@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hwtoken-add"
+description = "Enables the hwtoken_add command without any pre-configured scope."
+commands.allow = ["hwtoken_add"]
+
+[[permission]]
+identifier = "deny-hwtoken-add"
+description = "Denies the hwtoken_add command without any pre-configured scope."
+commands.deny = ["hwtoken_add"]

@@ -51,10 +51,21 @@
   let forgot = $state(false);
   let resetWord = $state("");
 
+  // Hardware-Token (FIDO2): Entsperren mit PIN und Berührung.
+  let tokens = $state<api.HwTokenInfo[]>([]);
+  let pin = $state("");
+  // Windows: PIN und Berührung im Systemdialog, nicht in der App.
+  let systemDialog = $state(false);
+
   async function refresh() {
     const s = await api.status();
     autoLockMinutes = s.autoLockMinutes;
     view = !s.initialized ? "setup" : s.unlocked ? "unlocked" : "locked";
+    if (view === "locked") {
+      const t = await api.hwtokenStatus().catch(() => null);
+      tokens = t?.factors ?? [];
+      systemDialog = t?.systemDialog ?? false;
+    }
   }
 
   async function run(action: () => Promise<void>) {
@@ -81,6 +92,17 @@
   const doUnlock = () =>
     run(async () => {
       await api.unlock(password);
+      settingsOpen = false;
+      await refresh();
+    });
+
+  const doUnlockToken = () =>
+    run(async () => {
+      try {
+        await api.unlockHwtoken(pin);
+      } finally {
+        pin = "";
+      }
       settingsOpen = false;
       await refresh();
     });
@@ -191,6 +213,20 @@
           </label>
           <button type="submit" disabled={busy}>{busy ? "Wird entsperrt …" : "Entsperren"}</button>
         </form>
+        {#if tokens.length > 0}
+          <form class="token" onsubmit={(e) => { e.preventDefault(); doUnlockToken(); }} aria-labelledby="token-titel" data-testid="token-entsperren">
+            <h3 id="token-titel">Mit Hardware-Token</h3>
+            {#if systemDialog}
+              <p class="hint" id="token-hinweis">Token anstecken. Windows fragt danach in einem eigenen Fenster nach der PIN und der Berührung.</p>
+            {:else}
+              <p class="hint" id="token-hinweis">Token anstecken, PIN des Tokens eingeben, danach den Token berühren.</p>
+              <label>PIN des Tokens
+                <input type="password" autocomplete="off" bind:value={pin} required minlength="4" maxlength="63" aria-describedby="token-hinweis" data-testid="token-pin" />
+              </label>
+            {/if}
+            <button type="submit" class="secondary" disabled={busy}>{busy ? (systemDialog ? "Bitte im Windows-Fenster bestätigen …" : "Bitte Token berühren …") : "Mit Token entsperren"}</button>
+          </form>
+        {/if}
         {#if !forgot}
           <button type="button" class="link" onclick={() => { forgot = true; error = ""; info = ""; }} data-testid="passwort-vergessen">
             Master-Passwort vergessen?
@@ -274,6 +310,18 @@
   }
   .link:hover {
     text-decoration: underline;
+  }
+  .token {
+    margin-top: var(--sp-3);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
+  .token h3 {
+    margin: 0;
+    font-size: var(--fs-m);
+  }
+  .token p {
+    margin: 0;
   }
   .forgot {
     display: grid;

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hwtoken-status"
+description = "Enables the hwtoken_status command without any pre-configured scope."
+commands.allow = ["hwtoken_status"]
+
+[[permission]]
+identifier = "deny-hwtoken-status"
+description = "Denies the hwtoken_status command without any pre-configured scope."
+commands.deny = ["hwtoken_status"]

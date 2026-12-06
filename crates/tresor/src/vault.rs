@@ -222,6 +222,13 @@ impl Vault {
 
     // ------------------------------------------------ Hardware-Token-Faktoren
 
+    /// Prüft das Master-Passwort, ohne etwas zu ändern.
+    pub fn verify_password(&self, password: &str) -> Result<()> {
+        Header::load(&self.dir)?
+            .open(password.as_bytes())
+            .map(|_| ())
+    }
+
     /// Eingerichtete Faktoren (ohne Schlüsselmaterial). Auch gesperrt lesbar,
     /// damit der Entsperr-Dialog die Wahl anbieten kann.
     pub fn factors(&self) -> Result<Vec<crate::factor::Info>> {
