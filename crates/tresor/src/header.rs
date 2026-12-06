@@ -25,6 +25,10 @@ pub struct Header {
     pub salt: String,
     pub nonce: String,
     pub wrapped_key: String,
+    /// Weitere Faktoren (Hardware-Token), die denselben Datenschlüssel
+    /// verpacken. Optional, damit ältere Kopfdateien gültig bleiben.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub factors: Vec<crate::factor::Factor>,
 }
 
 impl Header {
@@ -40,6 +44,7 @@ impl Header {
             salt: hex_encode(salt.as_ref()),
             nonce: hex_encode(nonce.as_ref()),
             wrapped_key: String::new(),
+            factors: Vec::new(),
         };
         let kek = kdf::derive_kek(password, &salt, &params)?;
         let wrapped = kdf::wrap_key(&kek, dek, &nonce, &header.aad())?;
@@ -60,6 +65,17 @@ impl Header {
     fn check(&self) -> Result<()> {
         if self.format != FORMAT || self.version != VERSION {
             return Err(Error::CorruptHeader);
+        }
+        if self.factors.len() > crate::factor::MAX_FACTORS {
+            return Err(Error::CorruptHeader);
+        }
+        let mut ids: Vec<&str> = Vec::new();
+        for f in &self.factors {
+            f.validate()?;
+            if ids.contains(&f.id.as_str()) {
+                return Err(Error::CorruptHeader);
+            }
+            ids.push(&f.id);
         }
         self.kdf.validate()
     }
@@ -115,7 +131,7 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
-fn hex_decode(s: &str) -> Result<Vec<u8>> {
+pub(crate) fn hex_decode(s: &str) -> Result<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return Err(Error::CorruptHeader);
     }
@@ -125,7 +141,7 @@ fn hex_decode(s: &str) -> Result<Vec<u8>> {
         .collect()
 }
 
-fn hex_array<const N: usize>(s: &str) -> Result<[u8; N]> {
+pub(crate) fn hex_array<const N: usize>(s: &str) -> Result<[u8; N]> {
     hex_decode(s)?.try_into().map_err(|_| Error::CorruptHeader)
 }
 
