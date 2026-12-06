@@ -252,7 +252,7 @@ pub fn list_outbox(
     account_id: String,
 ) -> CmdResult<Vec<OutboxItem>> {
     db(&state)?
-        .run(|c| send::list(c, &account_id))
+        .run(|c| send::list_open(c, &account_id))
         .map_err(kern)
 }
 

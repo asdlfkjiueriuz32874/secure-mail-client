@@ -42,7 +42,8 @@
   let eTime = $state("10:00");
   let collectionId = $state<number | null>(null);
 
-  const writable = $derived(calendars.filter((c) => c.enabled));
+  // Abonnierte Kalender sind nur lesbar: nie Ziel für neue Termine.
+  const writable = $derived(calendars.filter((c) => c.enabled && !c.readonly));
   const calendar = $derived(item ? calendars.find((c) => c.id === item!.collectionId) : undefined);
 
   function fill(v: api.EventView | null) {
@@ -87,7 +88,7 @@
       sDate = eDate = isoDate(d);
       sTime = "09:00";
       eTime = "10:00";
-      collectionId = writable[0]?.id ?? calendars[0]?.id ?? null;
+      collectionId = writable[0]?.id ?? null;
     }
   });
 
@@ -128,7 +129,10 @@
     const ev = input();
     if (!ev) return;
     const coll = item?.collectionId ?? collectionId;
-    if (coll === null) return;
+    if (coll === null) {
+      error = "Kein beschreibbarer Kalender vorhanden (abonnierte Kalender sind nur lesbar).";
+      return;
+    }
     busy = true;
     try {
       const r = await api.davSaveEvent(coll, item?.id ?? null, ev);
@@ -210,7 +214,7 @@
 
 <aside class="panel" aria-label="Termin">
   <div class="toolbar" role="toolbar" aria-label="Termin" data-tauri-drag-region>
-    {#if item && !editing}
+    {#if item && !editing && !calendar?.readonly}
       <button
         type="button"
         class="iconbtn"
@@ -242,6 +246,9 @@
   <div class="body">
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     {#if info}<p class="info" role="status">{info}</p>{/if}
+    {#if item && calendar?.readonly}
+      <p class="pill" data-testid="abo-hinweis">Abonnierter Kalender – nur lesbar</p>
+    {/if}
     {#if item?.pending && !editing}
       <div class="queued" role="status">
         <p class="pill"><Icon name="sync" size="s" /> {item.pending === "delete" ? "Löschen" : "Änderung"} wartet auf den Server</p>

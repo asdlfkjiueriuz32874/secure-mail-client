@@ -84,6 +84,7 @@
     "allow-pick-attachments",
     "allow-remove-attachment",
     "allow-suggest-addresses",
+    "allow-dav-subscribe",
     "allow-autostart-get",
     "allow-autostart-set",
     "allow-tray-available",

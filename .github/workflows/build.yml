@@ -27,7 +27,7 @@ jobs:
         include:
           - name: Linux
             os: ubuntu-24.04
-            build_args: --bundles deb
+            build_args: --bundles deb,appimage
             bundle_dir: target/release/bundle
           # Universal-Build: läuft auf Intel- und Apple-Silicon-Macs.
           - name: macOS
@@ -49,7 +49,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev pkg-config patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev pkg-config patchelf libfuse2t64 desktop-file-utils
 
       - name: Rust installieren
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -98,8 +98,27 @@ jobs:
       - name: Tests (inkl. Negativtests)
         run: cargo test --workspace --locked
 
+      # AppImage: linuxdeploy läuft ohne FUSE (Runner hat kein /dev/fuse).
       - name: App bauen (unsigniert)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: npx tauri build ${{ matrix.build_args }}
+
+      # Installation ohne root: portables Archiv mit install.sh bauen und
+      # Installation, Wiederholung und Deinstallation prüfen.
+      - name: Linux-Archiv (tar.gz) bauen und install.sh prüfen
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="${{ matrix.bundle_dir }}/tar"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" packaging/linux/make-tarball.sh dev "$out"
+          packaging/linux/test-install.sh "$out/Secure-Mailclient-dev-linux-x86_64.tar.gz"
+          appimage=("${{ matrix.bundle_dir }}"/appimage/*.AppImage)
+          [ "${#appimage[@]}" -eq 1 ] || { echo "Erwartet genau eine AppImage: ${appimage[*]}"; exit 1; }
+          chmod +x "${appimage[0]}"
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/${appimage[0]}" --appimage-extract >/dev/null)
+          ls "$RUNNER_TEMP"/squashfs-root/*.desktop "$RUNNER_TEMP"/squashfs-root/*.png
 
       # GitHub-Artefakte (ZIP) verlieren Dateirechte; ohne Ausführungsrecht
       # meldet macOS „nicht unterstützt“. Ein tar-Archiv erhält die Rechte.

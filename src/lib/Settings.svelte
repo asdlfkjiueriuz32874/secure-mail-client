@@ -293,11 +293,15 @@
     right: var(--sp-3);
     top: var(--sp-3);
   }
+  /* Spalte, damit Master-Detail-Seiten (Konten, Kalender & Kontakte) die
+   * volle Höhe füllen: die graue Liste reicht bis zum Fuß. */
   .panel {
     flex: 1 1 auto;
     min-height: 0;
     overflow: auto;
     overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
   }
   .cards {
     padding: var(--sp-5) var(--sp-6) var(--sp-6);
