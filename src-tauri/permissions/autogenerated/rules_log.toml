@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rules-log"
+description = "Enables the rules_log command without any pre-configured scope."
+commands.allow = ["rules_log"]
+
+[[permission]]
+identifier = "deny-rules-log"
+description = "Denies the rules_log command without any pre-configured scope."
+commands.deny = ["rules_log"]
