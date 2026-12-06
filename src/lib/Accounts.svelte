@@ -438,21 +438,26 @@
   .md {
     display: grid;
     grid-template-columns: 220px 1fr;
-    min-height: 460px;
-    /* Füllt die Resthöhe des Einstellungsdialogs (Liste bis unten grau). */
-    flex: 1 0 auto;
+    grid-template-rows: minmax(0, 1fr);
+    /* Füllt genau die Resthöhe des Einstellungsdialogs; Liste und Detail
+     * scrollen innen, „+“ unter der Liste bleibt sichtbar (Issue #93). */
+    flex: 1 1 0;
+    min-height: 260px;
   }
   .md-list {
     border-right: 1px solid var(--line);
     background: var(--bg-sidebar);
     display: flex;
     flex-direction: column;
+    min-height: 0;
   }
   ul.accounts {
     list-style: none;
     margin: 0;
     padding: var(--sp-2);
     flex: 1;
+    min-height: 0;
+    overflow-y: auto;
     display: grid;
     align-content: start;
     gap: 2px;
@@ -518,6 +523,7 @@
     white-space: nowrap;
   }
   .md-foot {
+    flex: none;
     border-top: 1px solid var(--line);
     padding: 4px;
   }
@@ -525,6 +531,8 @@
     padding: 0 var(--sp-3);
   }
   .md-detail {
+    min-height: 0;
+    overflow-y: auto;
     padding: var(--sp-4) var(--sp-5) var(--sp-5);
     display: grid;
     gap: var(--sp-3);
