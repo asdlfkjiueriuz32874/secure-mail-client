@@ -638,6 +638,29 @@ pub fn new_inbox_messages(
     Ok((total, rows))
 }
 
+/// Neue Nachrichten im Posteingang (ID größer `after`), die eine Antwort
+/// auf eine Einladung enthalten können: mit Kalenderteil oder
+/// verschlüsselt. Höchstens `limit`, älteste zuerst.
+pub fn new_inbox_calendar_candidates(
+    conn: &Connection,
+    account: &str,
+    after: i64,
+    limit: u32,
+) -> Result<Vec<i64>> {
+    let mut st = conn.prepare(
+        "SELECT m.id FROM messages m JOIN folders f ON f.id = m.folder_id
+         WHERE m.account_id = ?1 AND m.id > ?2
+           AND (f.special_use = 'inbox' OR upper(f.name) = 'INBOX')
+           AND m.raw IS NOT NULL
+           AND (m.encrypted = 1 OR instr(lower(CAST(m.raw AS TEXT)), 'text/calendar') > 0)
+         ORDER BY m.id LIMIT ?3",
+    )?;
+    let ids = st
+        .query_map(params![account, after, limit], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
 /// Servername eines auswählbaren Ordners dieses Kontos.
 pub fn selectable_folder_name(conn: &Connection, account: &str, folder: i64) -> Result<String> {
     conn.query_row(

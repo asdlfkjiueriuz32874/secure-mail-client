@@ -352,6 +352,240 @@ pub async fn invite_respond(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Eigene Termine mit Teilnehmern (Issue #83)
+
+/// Höchstzahl Nachrichten, die je Abgleich auf Antworten geprüft werden.
+const MAX_REPLY_SCAN: u32 = 50;
+
+/// Mailkonto, von dem Einladungen zu einem Termin ausgehen: das Konto des
+/// Organisators; bei neuen Terminen das gewählte Konto, sonst das Konto,
+/// dem der Kalender als Einladungskalender zugeordnet ist, sonst das
+/// einzige Konto.
+pub(crate) fn organizer_account(
+    db: &VaultDb,
+    organizer: Option<&str>,
+    chosen: Option<&str>,
+    collection_id: i64,
+) -> CmdResult<account::Account> {
+    let all = db.run(|c| account::list(c)).map_err(kern)?;
+    if let Some(o) = organizer {
+        return all
+            .into_iter()
+            .find(|a| dstore::normalize_email(&a.email) == o)
+            .ok_or_else(|| {
+                "Der Organisator dieses Termins ist keines Ihrer Mailkonten.".to_owned()
+            });
+    }
+    if let Some(id) = chosen {
+        return all
+            .into_iter()
+            .find(|a| a.id == id)
+            .ok_or_else(|| kern(mailkern::Error::NotFound));
+    }
+    for a in &all {
+        if db
+            .run(|c| dstore::invite_calendar(c, &a.id))
+            .map_err(kern)?
+            == Some(collection_id)
+        {
+            return Ok(a.clone());
+        }
+    }
+    match all.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err("Bitte das Mailkonto wählen, von dem die Einladungen ausgehen.".into()),
+    }
+}
+
+/// Fertig gebaute Einladungen und Absagen (eine Nachricht je Teilnehmer).
+pub(crate) struct InviteMails {
+    acc: account::Account,
+    mails: Vec<Vec<send::Outgoing>>,
+}
+
+/// Baut Einladungen (`REQUEST` aus `object`) und Absagen (`CANCEL` aus
+/// `cancel_object`). Jede Nachricht geht nur an einen Teilnehmer und wird
+/// verschlüsselt, wenn ein gültiger Schlüssel vorliegt; signiert, wenn
+/// möglich.
+pub(crate) async fn build_invites(
+    db: &VaultDb,
+    acc: &account::Account,
+    object: &str,
+    request_to: &[String],
+    cancel_object: &str,
+    cancel_to: &[String],
+) -> CmdResult<InviteMails> {
+    let now = keystore::now();
+    let title = |o: &str| {
+        ical::event(o)
+            .map(|e| e.summary)
+            .ok()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "Termin".to_owned())
+    };
+    let request = if request_to.is_empty() {
+        None
+    } else {
+        Some(invite::request(object).map_err(kern)?)
+    };
+    let cancel = if cancel_to.is_empty() {
+        None
+    } else {
+        Some(invite::cancel(cancel_object, cancel_to, now).map_err(kern)?)
+    };
+    let mut jobs = Vec::new();
+    for (list, data, method, t) in [
+        (request_to, request, "REQUEST", title(object)),
+        (cancel_to, cancel, "CANCEL", title(cancel_object)),
+    ] {
+        let Some(data) = data else { continue };
+        for to in list {
+            let keys = db
+                .run(|c| {
+                    send::keyset(
+                        c,
+                        &acc.id,
+                        &send::recipient_emails(std::slice::from_ref(to)),
+                        now,
+                    )
+                })
+                .map_err(kern)?;
+            let (subject, body) = if method == "REQUEST" {
+                (
+                    format!("Einladung: {t}"),
+                    format!(
+                        "{} lädt Sie zum Termin „{t}“ ein. Die Einladung liegt als Kalenderdatei bei.\n",
+                        acc.name
+                    ),
+                )
+            } else {
+                (
+                    format!("Abgesagt: {t}"),
+                    format!(
+                        "Der Termin „{t}“ wurde abgesagt oder Sie wurden ausgeladen ({}).\n",
+                        acc.name
+                    ),
+                )
+            };
+            jobs.push((to.clone(), subject, body, method, data.clone(), keys));
+        }
+    }
+    let acc2 = acc.clone();
+    let mails = tauri::async_runtime::spawn_blocking(move || {
+        jobs.into_iter()
+            .map(|(to, subject, body, method, data, keys)| {
+                let protection = Protection {
+                    encrypt: keys.own.encrypt.is_some()
+                        && keys.recipients.iter().all(|(_, c)| c.is_some()),
+                    sign: keys.own.signer.is_some(),
+                };
+                let d = Draft {
+                    to: vec![to],
+                    subject: subject
+                        .chars()
+                        .take(send::MAX_SUBJECT_CHARS)
+                        .collect::<String>()
+                        .replace(|c: char| c.is_control(), " "),
+                    body,
+                    calendar: Some(CalendarPart { method, data }),
+                    ..Default::default()
+                };
+                send::compose(&acc2, d, protection, false, &keys)
+            })
+            .collect::<mailkern::Result<Vec<_>>>()
+    })
+    .await
+    .map_err(|_| "Interner Fehler.".to_owned())?
+    .map_err(kern)?;
+    Ok(InviteMails {
+        acc: acc.clone(),
+        mails,
+    })
+}
+
+/// Legt gebaute Einladungen/Absagen in den Postausgang. Gibt die Zahl der
+/// Nachrichten zurück.
+pub(crate) fn queue_invites(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    db: &VaultDb,
+    m: InviteMails,
+) -> CmdResult<usize> {
+    let n = m.mails.len();
+    for items in &m.mails {
+        crate::outbox::queue_and_send(app, state, db, m.acc.clone(), items, None)?;
+    }
+    Ok(n)
+}
+
+/// Prüft neue Nachrichten im Posteingang auf Antworten zu eigenen
+/// Terminen (`METHOD:REPLY`) und übernimmt den Teilnahmestatus
+/// (Bedingungen siehe `mailkern::dav::invite::apply_reply`). Fehler bei
+/// einzelnen Nachrichten werden übergangen. Gibt die Zahl der Änderungen
+/// zurück.
+pub(crate) async fn process_replies(state: &AppState, account_id: &str, after: i64) -> usize {
+    let Ok(db) = db(state) else { return 0 };
+    let Ok(acc) = db.run(|c| account::get(c, account_id)) else {
+        return 0;
+    };
+    let own = [acc.email.clone()];
+    let ids = db
+        .run(|c| mailkern::store::new_inbox_calendar_candidates(c, &acc.id, after, MAX_REPLY_SCAN))
+        .unwrap_or_default();
+    let mut changed = 0;
+    for id in ids {
+        let Ok(Some(Ok(opened))) = crate::mail::open_message(&db, &acc.id, id).await else {
+            continue;
+        };
+        if opened.crypto.decrypt_error.is_some() {
+            continue;
+        }
+        let signed = opened.crypto.signatures.iter().any(|s| {
+            matches!(
+                s,
+                mailkern::openpgp::message::Signature::Good {
+                    sender_matches: true,
+                    ..
+                }
+            )
+        });
+        for att in opened
+            .view
+            .attachments
+            .iter()
+            .filter(|a| is_calendar(&a.name, &a.mime))
+        {
+            let Ok(a) = mime::attachment(&opened.content, att.index) else {
+                continue;
+            };
+            let Some(uid) = invite::reply_uid(&a.data) else {
+                continue;
+            };
+            let matches = db
+                .run(|c| dstore::events_with_uid(c, &uid))
+                .unwrap_or_default();
+            for m in matches {
+                let Ok(item) = db.run(|c| dstore::item(c, m.id)) else {
+                    continue;
+                };
+                if item.conflict_raw.is_some() || item.collection.require_writable().is_err() {
+                    continue;
+                }
+                if let Ok(Some(r)) =
+                    invite::apply_reply(&item.raw, &a.data, &opened.view.from, &own, signed)
+                    && crate::dav::update_in(state, &db, &item, &r.data)
+                        .await
+                        .is_ok()
+                {
+                    changed += 1;
+                }
+            }
+        }
+    }
+    changed
+}
+
 /// Kalender, in dem angenommene Einladungen an dieses Mailkonto landen.
 #[tauri::command]
 pub fn invite_calendar_get(

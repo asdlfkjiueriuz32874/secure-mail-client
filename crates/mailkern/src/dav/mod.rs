@@ -496,6 +496,9 @@ pub struct EventView {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
     pub recurring: bool,
+    /// Organisator und Teilnehmer mit Status (leer ohne Teilnehmer).
+    pub organizer: Option<invite::Person>,
+    pub attendees: Vec<invite::Person>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -539,7 +542,10 @@ pub enum ItemView {
 fn event_view(raw: &str, local: &jiff::tz::TimeZone) -> Option<EventView> {
     let e = ical::event(raw).ok()?;
     let date = ical::iso_date;
+    let people = invite::people(raw);
     Some(EventView {
+        organizer: people.organizer,
+        attendees: people.attendees,
         start: e.start.epoch(local),
         end: e.end.epoch(local),
         start_date: date(&e.start),
