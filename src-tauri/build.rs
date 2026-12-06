@@ -46,6 +46,7 @@ const COMMANDS: &[&str] = &[
     "import_found_key",
     "publish_key",
     "set_key_drop",
+    "set_compose_drop",
     "delete_messages",
     "search_messages",
     "server_search",

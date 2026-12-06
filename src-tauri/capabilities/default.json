@@ -52,6 +52,7 @@
     "allow-import-found-key",
     "allow-publish-key",
     "allow-set-key-drop",
+    "allow-set-compose-drop",
     "allow-delete-messages",
     "allow-search-messages",
     "allow-server-search",
