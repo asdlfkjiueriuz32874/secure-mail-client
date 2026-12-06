@@ -5,6 +5,7 @@
   import { folderLabel, listDate } from "./format";
   import RelayStatus from "./RelayStatus.svelte";
   import Icon from "./Icon.svelte";
+  import { msgDrag } from "./messageDrag.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
 
   type Place =
@@ -26,7 +27,7 @@
     onmode = () => {},
     lastSync = {},
     oncreatefolder,
-    ondropmessage,
+    droptargets = false,
   }: {
     accounts: api.Account[];
     folders: Record<string, api.Folder[]>;
@@ -43,14 +44,13 @@
     lastSync?: Record<string, number | null>;
     /** Ordner anlegen (Server); fehlt die Funktion, gibt es den Knopf nicht. */
     oncreatefolder?: (accountId: string, parentId: number | null, name: string) => Promise<unknown>;
-    /** Gezogene Nachricht auf einen Ordner fallen gelassen. */
-    ondropmessage?: (accountId: string, folderId: number, messageId: number) => void;
+    /** Ordner als Ziel für gezogene Nachrichten anbieten (siehe
+     *  messageDrag.svelte.ts; Ablegen löst die Nachrichtenliste aus). */
+    droptargets?: boolean;
   } = $props();
 
-  const DRAG_TYPE = "application/x-smc-message";
-  let dropTarget = $state<number | null>(null);
   const canDrop = (accountId: string, f: api.Folder) =>
-    !!ondropmessage &&
+    droptargets &&
     f.selectable &&
     current?.kind === "folder" &&
     current.accountId === accountId &&
@@ -258,29 +258,13 @@
               {#if !n.hidden}
                 {@const place = { kind: "folder", accountId: a.id, folderId: n.f.id } as const}
                 <li>
-                  <!-- svelte-ignore a11y_no_static_element_interactions -->
                   <div
                     class="item"
                     class:active={isCurrent(place)}
-                    class:droptarget={dropTarget === n.f.id}
+                    class:droptarget={msgDrag.active && msgDrag.over?.folderId === n.f.id && msgDrag.over?.accountId === a.id}
                     style:--depth={n.depth}
-                    ondragover={(e) => {
-                      if (canDrop(a.id, n.f) && e.dataTransfer?.types.includes(DRAG_TYPE)) {
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = "move";
-                        dropTarget = n.f.id;
-                      }
-                    }}
-                    ondragleave={() => {
-                      if (dropTarget === n.f.id) dropTarget = null;
-                    }}
-                    ondrop={(e) => {
-                      dropTarget = null;
-                      const id = Number(e.dataTransfer?.getData(DRAG_TYPE));
-                      if (!canDrop(a.id, n.f) || !Number.isInteger(id) || id <= 0) return;
-                      e.preventDefault();
-                      ondropmessage?.(a.id, n.f.id, id);
-                    }}
+                    data-drop-folder={canDrop(a.id, n.f) ? n.f.id : undefined}
+                    data-drop-account={canDrop(a.id, n.f) ? a.id : undefined}
                   >
                     {#if n.hasChildren}
                       <button

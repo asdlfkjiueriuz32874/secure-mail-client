@@ -46,7 +46,25 @@ impl Running {
     pub(crate) fn stop(&self, id: &str) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     }
+    /// Wartet höchstens `limit`, bis das Konto frei ist. Nutzeraktionen
+    /// (Verschieben, Markieren, Regeln …) sollen nicht scheitern, nur weil
+    /// gerade die Gelesen-Markierung oder ein Abgleich läuft.
+    pub(crate) async fn acquire(&self, id: &str, limit: std::time::Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            if self.start(id) {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
 }
+
+/// Höchste Wartezeit einer Nutzeraktion auf laufende Arbeit am Konto.
+const ACTION_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -518,13 +536,15 @@ pub async fn delete_messages(
     let plan = db
         .run(|c| remove::plan(c, &acc.id, folder_id, &message_ids, permanent))
         .map_err(kern)?;
-    // Nicht gleichzeitig mit einem Abgleich desselben Kontos.
-    if !state.running.start(&acc.id) {
+    // Nicht gleichzeitig mit einem Abgleich desselben Kontos: kurz warten.
+    if !state.running.acquire(&acc.id, ACTION_WAIT).await {
         return Err(
             "Für dieses Konto läuft gerade ein Abgleich. Bitte gleich erneut versuchen.".into(),
         );
     }
     let result = async {
+        // Nach dem Warten neu prüfen: Inzwischen gesperrt → kein Auftrag.
+        let db = crate::mail::db(&state)?;
         let password = state
             .creds
             .load(&CredentialKey::new(&acc, Service::Imap))
@@ -563,14 +583,18 @@ where
         Box<dyn std::future::Future<Output = mailkern::Result<T>> + Send + 'a>,
     >,
 {
-    let db = db(state)?;
-    let acc = db.run(|c| account::get(c, account_id)).map_err(kern)?;
-    if !state.running.start(&acc.id) {
+    db(state)?
+        .run(|c| account::get(c, account_id))
+        .map_err(kern)?;
+    if !state.running.acquire(account_id, ACTION_WAIT).await {
         return Err(
             "Für dieses Konto läuft gerade ein Abgleich. Bitte gleich erneut versuchen.".into(),
         );
     }
     let result = async {
+        // Nach dem Warten neu prüfen: Inzwischen gesperrt → kein Auftrag.
+        let db = db(state)?;
+        let acc = db.run(|c| account::get(c, account_id)).map_err(kern)?;
         let password = state
             .creds
             .load(&CredentialKey::new(&acc, Service::Imap))
@@ -585,9 +609,9 @@ where
         .await
     }
     .await;
-    state.running.stop(&acc.id);
+    state.running.stop(account_id);
     if result.is_ok() {
-        sync_soon(app, &acc.id);
+        sync_soon(app, account_id);
     }
     result
 }
@@ -772,4 +796,35 @@ pub async fn set_message_flag(
         })
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Running;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// Issue #75: Eine Nutzeraktion wartet auf kurze Hintergrundarbeit am
+    /// Konto, statt sofort abzubrechen; ohne Freigabe gibt sie nach der
+    /// Frist auf und das Konto bleibt beim Halter.
+    #[test]
+    fn aktion_wartet_auf_laufende_kontoarbeit() {
+        tauri::async_runtime::block_on(async {
+            let r = Arc::new(Running::default());
+            assert!(r.start("konto-a"));
+            // Anderes Konto ist frei.
+            assert!(r.acquire("konto-b", Duration::ZERO).await);
+            // Ohne Freigabe: Frist läuft ab.
+            assert!(!r.acquire("konto-a", Duration::from_millis(150)).await);
+            // Freigabe während des Wartens.
+            let r2 = r.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                r2.stop("konto-a");
+            });
+            assert!(r.acquire("konto-a", Duration::from_secs(5)).await);
+            // Jetzt gehört das Konto der Aktion.
+            assert!(!r.start("konto-a"));
+        });
+    }
 }

@@ -339,16 +339,20 @@
     acting = false;
   }
 
-  // Nachricht aus der Liste auf einen Ordner gezogen (nur im gewählten
+  // Nachrichten aus der Liste auf einen Ordner gezogen (nur im gewählten
   // Ordner, nicht in Suchtreffern anderer Ordner).
-  async function dropMove(accountId: string, target: number, messageId: number) {
+  async function dropMove(accountId: string, target: number, messageIds: number[]) {
     const sel = selected;
-    if (!sel || sel.accountId !== accountId || query.trim()) return;
-    if (!messages.some((m) => m.id === messageId)) return;
+    if (!sel || sel.accountId !== accountId || query.trim() || target === sel.folderId) return;
+    const ids = messageIds.filter((id) => messages.some((m) => m.id === id));
+    if (ids.length === 0 || ids.length !== messageIds.length) return;
     acting = true;
     await guard(async () => {
-      await api.moveMessages(sel.accountId, sel.folderId, [messageId], target);
-      await afterMove(sel.accountId);
+      await api.moveMessages(sel.accountId, sel.folderId, ids, target);
+      await focusAfter(ids);
+      moveOpen = false;
+      await loadMessages();
+      await loadFolders(sel.accountId);
     });
     acting = false;
   }
@@ -669,7 +673,7 @@
     mode="mail"
     {onmode}
     {lastSync}
-    ondropmessage={(accountId, target, messageId) => void dropMove(accountId, target, messageId)}
+    droptargets={!query.trim()}
     oncreatefolder={async (accountId, parentId, name) => {
       const id = await api.createFolder(accountId, parentId, name);
       await loadFolders(accountId);
@@ -702,6 +706,7 @@
     selectedId={openId}
     bind:marked
     ondelete={(ids) => void removeIds(ids)}
+    ondropto={(accountId, target, ids) => void dropMove(accountId, target, ids)}
     readerCollapsed={prefs.readerCollapsed}
     onopen={(m) => void open(m)}
     ontogglereader={toggleReader}
