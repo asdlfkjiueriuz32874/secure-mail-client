@@ -20,6 +20,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 tresor = { path = "../crates/tresor" }
+hwtoken = { path = "../crates/hwtoken" }
 mailkern = { path = "../crates/mailkern" }
 tokio = { version = "1", features = ["sync", "macros", "time"] }
 systemsperre = { path = "../crates/systemsperre" }

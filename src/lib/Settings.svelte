@@ -1,6 +1,7 @@
 <script lang="ts">
   import CryptoSettings from "./CryptoSettings.svelte";
   import BackupSettings from "./BackupSettings.svelte";
+  import HwTokenSettings from "./HwTokenSettings.svelte";
   import RelaySettings from "./RelaySettings.svelte";
   import LabelSettings from "./LabelSettings.svelte";
   import RulesSettings from "./RulesSettings.svelte";
@@ -143,6 +144,7 @@
           <section class="card" aria-labelledby="krypto-titel"><CryptoSettings /></section>
           <section class="card" aria-labelledby="start-titel"><StartSettings /></section>
           <section class="card" aria-labelledby="sicherung-titel"><BackupSettings /></section>
+          <section class="card" aria-labelledby="hwtoken-titel"><HwTokenSettings /></section>
           <section class="card">
             <h2>Automatische Sperre</h2>
             <p class="hint">Der Tresor wird außerdem gesperrt, sobald das System gesperrt wird oder in den Ruhezustand geht.</p>

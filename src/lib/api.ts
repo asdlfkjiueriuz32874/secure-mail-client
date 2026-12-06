@@ -14,6 +14,20 @@ export const status = () => invoke<Status>("status");
 export const setup = (password: string, confirm: string) =>
   invoke<void>("setup", { password, confirm });
 export const unlock = (password: string) => invoke<void>("unlock", { password });
+
+/** Hardware-Token (FIDO2 hmac-secret, PIN Pflicht) als Entsperr-Faktor. */
+export interface HwTokenInfo {
+  id: string;
+  kind: "fido2-hmac-secret" | "otp-chalresp";
+  label: string;
+  device: string;
+  slot: number;
+}
+export const hwtokenStatus = () => invoke<{ factors: HwTokenInfo[]; present: string[] }>("hwtoken_status");
+export const hwtokenAdd = (password: string, pin: string, label: string) =>
+  invoke<HwTokenInfo>("hwtoken_add", { password, pin, label });
+export const hwtokenRemove = (password: string, id: string) => invoke<void>("hwtoken_remove", { password, id });
+export const unlockHwtoken = (pin: string) => invoke<void>("unlock_hwtoken", { pin });
 export const lock = () => invoke<void>("lock");
 export const reportActivity = () => invoke<void>("report_activity");
 export const setAutoLockMinutes = (minutes: number) =>

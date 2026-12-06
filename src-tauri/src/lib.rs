@@ -7,6 +7,7 @@ mod crypto;
 mod dav;
 mod drafts;
 mod html;
+mod hwtoken_cmd;
 mod invite;
 mod keys;
 mod mail;
@@ -234,18 +235,23 @@ async fn unlock(
         Ok(())
     })
     .await?;
+    after_unlock(app, &state);
+    Ok(())
+}
+
+/// Nach jedem Entsperren (Passwort oder Hardware-Token).
+pub(crate) fn after_unlock(app: AppHandle, state: &Arc<AppState>) {
     // Unterbrochene Sendevorgänge sind unklar; dann Änderungen abgleichen
     // (Konzept Kap. 2).
-    outbox::recover(&state);
-    drafts::purge_orphans(&state);
-    let st = Arc::clone(&state);
+    outbox::recover(state);
+    drafts::purge_orphans(state);
+    let st = Arc::clone(state);
     tauri::async_runtime::spawn(async move {
         notify::refresh(&app);
         mail::sync_all(&app, &st).await;
         dav::sync_all(&app, &st).await;
         notify::refresh(&app);
     });
-    Ok(())
 }
 
 #[tauri::command]
@@ -533,6 +539,10 @@ pub fn run() {
             app_info,
             setup,
             unlock,
+            hwtoken_cmd::hwtoken_status,
+            hwtoken_cmd::hwtoken_add,
+            hwtoken_cmd::hwtoken_remove,
+            hwtoken_cmd::unlock_hwtoken,
             lock,
             report_activity,
             set_auto_lock_minutes,
