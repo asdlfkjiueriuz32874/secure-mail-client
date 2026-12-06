@@ -1055,6 +1055,138 @@ pub struct Contact {
     pub emails: Vec<Entry>,
     pub phones: Vec<Entry>,
     pub note: String,
+    /// `KEY`-Eigenschaften in Reihenfolge der vCard.
+    pub keys: Vec<ContactKey>,
+}
+
+/// Höchstzahl `KEY`-Zeilen je Kontakt und Größe je Schlüssel.
+pub const MAX_CONTACT_KEYS: usize = 10;
+pub const MAX_CONTACT_KEY_BYTES: usize = 1024 * 1024;
+
+/// Eine `KEY`-Eigenschaft (RFC 6350 Abschn. 6.8.1; vCard 3.0: RFC 2426
+/// Abschn. 3.7.1). Entweder eingebettete Daten oder eine Adresse.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContactKey {
+    /// Position unter den `KEY`-Zeilen (für „unverändert behalten“).
+    pub index: usize,
+    /// Eingebettete Schlüsseldaten (binär oder ASCII-Armor).
+    pub data: Option<Vec<u8>>,
+    /// Verweis (z. B. https), wird nicht automatisch abgerufen.
+    pub uri: Option<String>,
+    /// Medientyp, soweit angegeben (`application/pgp-keys`, `PGP`, …).
+    pub media_type: Option<String>,
+    /// OpenPGP laut Typ oder Inhalt.
+    pub openpgp: bool,
+}
+
+/// Liest eine `KEY`-Zeile. `None` bei unlesbarem Inhalt (bleibt beim
+/// Speichern trotzdem erhalten, weil nur geänderte Felder neu geschrieben
+/// werden).
+fn contact_key(index: usize, l: &Line) -> Option<ContactKey> {
+    let value = l.value.trim();
+    let types: Vec<String> = l
+        .params
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("TYPE"))
+        .flat_map(|(_, v)| v.split(','))
+        .map(|t| t.trim().to_ascii_lowercase())
+        .collect();
+    let mut media = l.param("MEDIATYPE").map(|m| m.trim().to_ascii_lowercase());
+    if media.is_none() {
+        media = types
+            .iter()
+            .find(|t| t.as_str() == "pgp" || t.contains('/') || t.as_str() == "x509")
+            .cloned();
+    }
+    let b64 = |v: &str| -> Option<Vec<u8>> {
+        use base64::Engine;
+        let clean: String = v.chars().filter(|c| !c.is_whitespace()).collect();
+        if clean.len() > MAX_CONTACT_KEY_BYTES * 4 / 3 + 4 {
+            return None;
+        }
+        base64::engine::general_purpose::STANDARD.decode(clean).ok()
+    };
+    let mut k = ContactKey {
+        index,
+        ..Default::default()
+    };
+    let encoding = l.param("ENCODING").map(|e| e.to_ascii_lowercase());
+    if matches!(encoding.as_deref(), Some("b" | "base64")) {
+        // vCard 3.0: Daten direkt im Wert.
+        k.data = Some(b64(value)?);
+    } else if let Some(rest) = value
+        .get(..5)
+        .filter(|p| p.eq_ignore_ascii_case("data:"))
+        .map(|_| &value[5..])
+    {
+        // vCard 4.0: data-URI (RFC 2397).
+        let (head, payload) = rest.split_once(',')?;
+        let mut parts = head.split(';');
+        let mt = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        if !mt.is_empty() {
+            media = Some(mt);
+        }
+        let is_b64 = parts.any(|p| p.trim().eq_ignore_ascii_case("base64"));
+        k.data = Some(if is_b64 {
+            b64(payload)?
+        } else {
+            percent_decode(payload)?
+        });
+    } else if value.contains("-----BEGIN PGP") {
+        k.data = Some(unescape(value).into_bytes());
+    } else if value.len() <= 2000 && !value.chars().any(char::is_control) {
+        k.uri = Some(value.to_owned());
+    } else {
+        return None;
+    }
+    if k.data
+        .as_ref()
+        .is_some_and(|d| d.is_empty() || d.len() > MAX_CONTACT_KEY_BYTES)
+    {
+        return None;
+    }
+    let looks_pgp = k.data.as_ref().is_some_and(|d| {
+        d.starts_with(b"-----BEGIN PGP")
+            // Binär: erstes Paket ist ein öffentlicher Schlüssel (Tag 6).
+            || d.first().is_some_and(|b| *b == 0x99 || *b == 0xc6 || *b == 0x98)
+    });
+    k.openpgp = match media.as_deref() {
+        Some("pgp" | "application/pgp-keys" | "application/pgp") => true,
+        Some(_) => false,
+        None => looks_pgp || k.uri.as_ref().is_some_and(|u| u.ends_with(".asc")),
+    };
+    k.media_type = media;
+    Some(k)
+}
+
+fn percent_decode(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+/// Neue `KEY`-Zeile im Format der vCard (`v4`: RFC 6350, sonst RFC 2426).
+fn key_line(data: &[u8], v4: bool) -> Line {
+    use base64::Engine;
+    let b = base64::engine::general_purpose::STANDARD.encode(data);
+    if v4 {
+        Line::new("KEY", &format!("data:application/pgp-keys;base64,{b}"))
+    } else {
+        Line::new("KEY", &b)
+            .with_param("TYPE", "PGP")
+            .with_param("ENCODING", "b")
+    }
 }
 
 fn types_of(l: &Line) -> String {
@@ -1074,6 +1206,7 @@ pub fn contact(text: &str) -> Result<Contact> {
         .ok_or(Error::Unparsable)?;
     let own = own_lines(&lines, r);
     let mut c = Contact::default();
+    let mut key_index = 0;
     for (_, l) in own {
         match l.name.as_str() {
             "UID" => c.uid = clean_text(&l.value),
@@ -1093,6 +1226,14 @@ pub fn contact(text: &str) -> Result<Contact> {
                 kind: Kind::from_types(&types_of(l)),
                 value: unescape(l.value.trim_start_matches("tel:")),
             }),
+            "KEY" => {
+                if key_index < MAX_CONTACT_KEYS
+                    && let Some(k) = contact_key(key_index, l)
+                {
+                    c.keys.push(k);
+                }
+                key_index += 1;
+            }
             _ => {}
         }
     }
@@ -1124,6 +1265,24 @@ pub struct ContactInput {
     pub emails: Vec<Entry>,
     pub phones: Vec<Entry>,
     pub note: String,
+    /// Schlüssel: `None` = unverändert. Sonst die gewünschte Liste.
+    #[serde(default)]
+    pub keys: Option<Vec<KeyInput>>,
+}
+
+/// Gewünschter Schlüssel eines Kontakts. Rohdaten nimmt die Oberfläche
+/// nicht entgegen: entweder eine vorhandene `KEY`-Zeile (`keep`) oder ein
+/// Schlüssel aus dem lokalen Schlüsselbund (`fingerprint`), dessen
+/// öffentliche Daten der Befehl einsetzt (`data`).
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyInput {
+    #[serde(default)]
+    pub keep: Option<usize>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(skip)]
+    pub data: Option<Vec<u8>>,
 }
 
 impl ContactInput {
@@ -1155,6 +1314,27 @@ impl ContactInput {
             check_text(&e.value, 254, false, "E-Mail-Adresse ist ungültig")?;
             if !e.value.trim().is_empty() {
                 crate::account::validate_email(e.value.trim())?;
+            }
+        }
+        if let Some(keys) = &self.keys {
+            if keys.len() > MAX_CONTACT_KEYS {
+                return Err(Error::InvalidInput("Zu viele Schlüssel"));
+            }
+            for k in keys {
+                let ok = match (&k.keep, &k.fingerprint) {
+                    (Some(_), None) => true,
+                    (None, Some(fp)) => {
+                        (fp.len() == 40 || fp.len() == 64)
+                            && fp.chars().all(|c| c.is_ascii_hexdigit())
+                            && k.data
+                                .as_ref()
+                                .is_some_and(|d| !d.is_empty() && d.len() <= MAX_CONTACT_KEY_BYTES)
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    return Err(Error::InvalidInput("Schlüsselangabe ist ungültig"));
+                }
             }
         }
         for p in &self.phones {
@@ -1232,6 +1412,12 @@ pub fn new_contact(uid: &str, input: &ContactInput, now: i64) -> Result<String> 
         Line::new("REV", &utc_stamp(now)),
     ];
     l.extend(input.lines());
+    for k in input.keys.iter().flatten() {
+        match &k.data {
+            Some(d) if k.keep.is_none() => l.push(key_line(d, false)),
+            _ => return Err(Error::InvalidInput("Schlüsselangabe ist ungültig")),
+        }
+    }
     l.push(Line::new("END", "VCARD"));
     Ok(write(&l))
 }
@@ -1277,6 +1463,43 @@ pub fn update_contact(raw: &str, input: &ContactInput, now: i64) -> Result<Strin
     for (changed, names) in changes {
         if changed {
             replace_field(&mut lines, false, names, &pick(names)).ok_or(Error::Unparsable)?;
+        }
+    }
+    if let Some(keys) = &input.keys {
+        let (s, e) = master(&lines, false).ok_or(Error::Unparsable)?;
+        let existing: Vec<Line> = own_lines(&lines, (s, e))
+            .into_iter()
+            .filter(|(_, l)| l.name == "KEY")
+            .map(|(_, l)| l.clone())
+            .collect();
+        // Unverändert: dieselben gelesenen Schlüssel in derselben Reihenfolge.
+        let known: Vec<usize> = current.keys.iter().map(|k| k.index).collect();
+        let unchanged = keys.len() == known.len()
+            && keys
+                .iter()
+                .zip(&known)
+                .all(|(k, i)| k.keep == Some(*i) && k.fingerprint.is_none());
+        if !unchanged {
+            let v4 = own_lines(&lines, (s, e))
+                .iter()
+                .any(|(_, l)| l.name == "VERSION" && l.value.trim() == "4.0");
+            let mut new = Vec::with_capacity(keys.len());
+            for k in keys {
+                new.push(match (k.keep, &k.data) {
+                    (Some(i), None) if known.contains(&i) => existing[i].clone(),
+                    (None, Some(d)) => key_line(d, v4),
+                    _ => return Err(Error::InvalidInput("Schlüsselangabe ist ungültig")),
+                });
+            }
+            // Nicht gelesene KEY-Zeilen (z. B. andere Verfahren) bleiben stehen.
+            new.extend(
+                existing
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !known.contains(i))
+                    .map(|(_, l)| l.clone()),
+            );
+            replace_field(&mut lines, false, &["KEY"], &new).ok_or(Error::Unparsable)?;
         }
     }
     touch(&mut lines, false, now).ok_or(Error::Unparsable)?;
@@ -1696,6 +1919,7 @@ mod tests {
             }],
             phones: vec![],
             note: String::new(),
+            keys: None,
         };
         let out = update_contact(KARTE, &input, 0).unwrap();
         assert!(out.contains("PHOTO;ENCODING=b;TYPE=JPEG:AAAA"));
@@ -1717,6 +1941,7 @@ mod tests {
             emails: vec![],
             phones: vec![],
             note: String::new(),
+            keys: None,
         };
         assert!(i.validate().is_err());
         i.given = "A".into();
@@ -1852,6 +2077,7 @@ mod tests {
                 value: "+49 170 1111111".into(),
             }],
             note: "Erste Zeile\nZweite".into(),
+            keys: None,
         };
         let mine = update_contact(base, &input, 0).unwrap();
         let theirs = base.replace("NOTE:Erste Zeile\\nZweite", "NOTE:Vom Server");
@@ -1881,5 +2107,216 @@ mod tests {
         );
         assert!(alarms("BEGIN:VEVENT\r\nDTSTART:20261204\r\nEND:VEVENT\r\n").is_empty());
         assert!(alarms("kaputt").is_empty());
+    }
+
+    // ------------------------------------------------------ vCard KEY
+
+    const DATEN: &[u8] = b"\x99\x01\x0dSCHLUESSEL";
+
+    fn b64(d: &[u8]) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(d)
+    }
+
+    fn karte(version: &str, key: &str) -> String {
+        format!(
+            "BEGIN:VCARD\r\nVERSION:{version}\r\nUID:k1\r\nFN:Bob Beispiel\r\nN:Beispiel;Bob;;;\r\nEMAIL:bob@example.org\r\n{key}\r\nEND:VCARD\r\n"
+        )
+    }
+
+    fn eingabe(keys: Option<Vec<KeyInput>>) -> ContactInput {
+        ContactInput {
+            given: "Bob".into(),
+            family: "Beispiel".into(),
+            org: String::new(),
+            emails: vec![Entry {
+                kind: Kind::Other,
+                value: "bob@example.org".into(),
+            }],
+            phones: vec![],
+            note: String::new(),
+            keys,
+        }
+    }
+
+    fn behalten(i: usize) -> KeyInput {
+        KeyInput {
+            keep: Some(i),
+            ..Default::default()
+        }
+    }
+
+    fn neu(d: &[u8]) -> KeyInput {
+        KeyInput {
+            fingerprint: Some("A".repeat(40)),
+            data: Some(d.to_vec()),
+            ..Default::default()
+        }
+    }
+
+    fn key_zeilen(raw: &str) -> Vec<String> {
+        // Entfaltet, nur KEY-Zeilen.
+        raw.replace("\r\n ", "")
+            .lines()
+            .filter(|l| l.starts_with("KEY") || l.contains(".KEY"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn key_lesen_alle_formen() {
+        // vCard 4.0: data-URI mit Medientyp und weiteren Parametern.
+        let v4 = karte(
+            "4.0",
+            &format!("KEY;PREF=1:data:application/pgp-keys;base64,{}", b64(DATEN)),
+        );
+        let c = contact(&v4).unwrap();
+        assert_eq!(c.keys.len(), 1);
+        assert_eq!(c.keys[0].data.as_deref(), Some(DATEN));
+        assert!(c.keys[0].openpgp);
+        assert_eq!(
+            c.keys[0].media_type.as_deref(),
+            Some("application/pgp-keys")
+        );
+        // vCard 4.0: Adresse.
+        let uri = karte(
+            "4.0",
+            "KEY;MEDIATYPE=application/pgp-keys:https://example.org/bob.asc",
+        );
+        let c = contact(&uri).unwrap();
+        assert_eq!(
+            c.keys[0].uri.as_deref(),
+            Some("https://example.org/bob.asc")
+        );
+        assert!(c.keys[0].data.is_none() && c.keys[0].openpgp);
+        // vCard 3.0: ENCODING=b, TYPE=PGP.
+        let v3 = karte("3.0", &format!("KEY;TYPE=PGP;ENCODING=b:{}", b64(DATEN)));
+        let c = contact(&v3).unwrap();
+        assert_eq!(c.keys[0].data.as_deref(), Some(DATEN));
+        assert!(c.keys[0].openpgp);
+        // X.509 wird gelesen, aber nicht als OpenPGP behandelt.
+        let x = karte(
+            "3.0",
+            &format!("KEY;TYPE=X509;ENCODING=b:{}", b64(b"0\x82zertifikat")),
+        );
+        assert!(!contact(&x).unwrap().keys[0].openpgp);
+    }
+
+    #[test]
+    fn key_ungueltig_wird_uebersprungen() {
+        for k in [
+            "KEY;ENCODING=b:@@@kein-base64@@@".to_owned(),
+            "KEY:data:application/pgp-keys;base64".to_owned(),
+            "KEY:data:application/pgp-keys,%zz".to_owned(),
+            "KEY;ENCODING=b:".to_owned(),
+        ] {
+            let c = contact(&karte("3.0", &k)).unwrap();
+            assert!(c.keys.is_empty(), "{k}");
+        }
+        // Zu viele KEY-Zeilen: höchstens MAX_CONTACT_KEYS gelesen.
+        let viele: Vec<String> = (0..MAX_CONTACT_KEYS + 3)
+            .map(|i| format!("KEY:https://example.org/{i}.asc"))
+            .collect();
+        let c = contact(&karte("4.0", &viele.join("\r\n"))).unwrap();
+        assert_eq!(c.keys.len(), MAX_CONTACT_KEYS);
+    }
+
+    #[test]
+    fn key_unveraendert_bleibt_byte_gleich() {
+        let zeile = format!("KEY;TYPE=PGP;ENCODING=b;X-EIGEN=1:{}", b64(DATEN));
+        let raw = karte("3.0", &zeile);
+        let vorher = key_zeilen(&write(&parse(&raw).unwrap()));
+        // Name ändern, Schlüssel nicht anfassen (None oder dieselbe Liste).
+        let mut i = eingabe(None);
+        i.given = "Robert".into();
+        let a = update_contact(&raw, &i, 1_796_000_000).unwrap();
+        assert!(a.contains("VERSION:3.0") && a.contains("Robert"));
+        assert_eq!(key_zeilen(&a), vorher);
+        i.keys = Some(vec![behalten(0)]);
+        let b = update_contact(&raw, &i, 1_796_000_000).unwrap();
+        assert_eq!(key_zeilen(&b), vorher);
+    }
+
+    #[test]
+    fn key_hinzufuegen_im_format_der_vcard() {
+        let raw3 = karte("3.0", "NOTE:x");
+        let a = update_contact(&raw3, &eingabe(Some(vec![neu(DATEN)])), 1).unwrap();
+        assert_eq!(
+            key_zeilen(&a),
+            vec![format!("KEY;TYPE=PGP;ENCODING=b:{}", b64(DATEN))]
+        );
+        assert_eq!(contact(&a).unwrap().keys[0].data.as_deref(), Some(DATEN));
+        let raw4 = karte("4.0", "NOTE:x");
+        let b = update_contact(&raw4, &eingabe(Some(vec![neu(DATEN)])), 1).unwrap();
+        assert_eq!(
+            key_zeilen(&b),
+            vec![format!(
+                "KEY:data:application/pgp-keys;base64,{}",
+                b64(DATEN)
+            )]
+        );
+        assert_eq!(contact(&b).unwrap().keys[0].data.as_deref(), Some(DATEN));
+        // Neuer Kontakt: vCard 3.0.
+        let n = new_contact("u1", &eingabe(Some(vec![neu(DATEN)])), 1).unwrap();
+        assert!(n.contains("VERSION:3.0"));
+        assert_eq!(contact(&n).unwrap().keys[0].data.as_deref(), Some(DATEN));
+    }
+
+    #[test]
+    fn key_entfernen_und_andere_zeilen_behalten() {
+        let raw = karte(
+            "4.0",
+            &format!(
+                "KEY:data:application/pgp-keys;base64,{}\r\nKEY;ENCODING=b:@@@\r\nKEY:https://example.org/b.asc",
+                b64(DATEN)
+            ),
+        );
+        let c = contact(&raw).unwrap();
+        assert_eq!(
+            c.keys.iter().map(|k| k.index).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+        // Ersten entfernen, Adresse behalten; unlesbare Zeile bleibt stehen.
+        let a = update_contact(&raw, &eingabe(Some(vec![behalten(2)])), 1).unwrap();
+        let z = key_zeilen(&a);
+        assert_eq!(z.len(), 2);
+        assert_eq!(z[0], "KEY:https://example.org/b.asc");
+        assert_eq!(z[1], "KEY;ENCODING=b:@@@");
+        // Alle entfernen.
+        let b = update_contact(&raw, &eingabe(Some(vec![])), 1).unwrap();
+        assert_eq!(key_zeilen(&b), vec!["KEY;ENCODING=b:@@@".to_owned()]);
+    }
+
+    #[test]
+    fn key_eingabe_wird_geprueft() {
+        let raw = karte("3.0", "NOTE:x");
+        // Unbekannte Position, Fingerabdruck ohne Daten, beides, keins, zu viele.
+        let falsch = [
+            vec![behalten(5)],
+            vec![KeyInput {
+                fingerprint: Some("A".repeat(40)),
+                ..Default::default()
+            }],
+            vec![KeyInput {
+                keep: Some(0),
+                fingerprint: Some("A".repeat(40)),
+                data: Some(DATEN.to_vec()),
+            }],
+            vec![KeyInput::default()],
+            vec![KeyInput {
+                fingerprint: Some("nicht-hex".into()),
+                data: Some(DATEN.to_vec()),
+                ..Default::default()
+            }],
+            (0..=MAX_CONTACT_KEYS).map(|_| neu(DATEN)).collect(),
+        ];
+        for keys in falsch {
+            assert!(matches!(
+                update_contact(&raw, &eingabe(Some(keys)), 1),
+                Err(Error::InvalidInput(_))
+            ));
+        }
+        // Neuer Kontakt kennt keine vorhandenen Zeilen.
+        assert!(new_contact("u", &eingabe(Some(vec![behalten(0)])), 1).is_err());
     }
 }

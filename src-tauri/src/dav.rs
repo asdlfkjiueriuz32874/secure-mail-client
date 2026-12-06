@@ -453,9 +453,18 @@ pub async fn dav_save_contact(
     state: State<'_, Arc<AppState>>,
     collection_id: i64,
     id: Option<i64>,
-    contact: ContactInput,
+    mut contact: ContactInput,
 ) -> CmdResult<SaveResult> {
     let db = db(&state)?;
+    // Schlüssel aus dem Schlüsselbund: öffentliche Daten setzt der Kern ein.
+    for k in contact.keys.iter_mut().flatten() {
+        if let Some(fp) = &k.fingerprint {
+            k.data = Some(
+                db.run(|c| mailkern::openpgp::keystore::export_public_binary(c, fp))
+                    .map_err(kern)?,
+            );
+        }
+    }
     match id {
         None => {
             let coll = collection_of_kind(&db, collection_id, client::CollectionKind::Addressbook)?;
@@ -474,6 +483,23 @@ pub async fn dav_save_contact(
             Ok(SaveResult { id, outcome })
         }
     }
+}
+
+/// Öffentlichen Schlüssel aus einem Kontakt in den Schlüsselbund übernehmen
+/// (nur auf ausdrücklichen Wunsch; private Teile werden abgelehnt).
+#[tauri::command]
+pub fn dav_contact_key_import(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    index: usize,
+) -> CmdResult<crate::keys::ImportOutcome> {
+    let db = db(&state)?;
+    let item = db.run(|c| dstore::item(c, id)).map_err(kern)?;
+    if item.collection.kind != client::CollectionKind::Addressbook {
+        return Err(kern(mailkern::Error::InvalidInput("Kein Kontakt")));
+    }
+    let key = dav::contact_public_key(&item.raw, index).map_err(kern)?;
+    crate::keys::run_import(&state, Zeroizing::new(key), None, None)
 }
 
 #[tauri::command]
