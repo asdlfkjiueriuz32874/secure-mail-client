@@ -4,7 +4,9 @@
   // Fassungen, bis der Nutzer entscheidet.
   import * as api from "./api";
   import { addDays, fromInputs, isoDate, isoTime, whenLabel } from "./caldates";
+  import { recipientChip, recipientParts } from "./format";
   import Icon from "./Icon.svelte";
+  import RecipientInput from "./RecipientInput.svelte";
 
   let {
     itemId,
@@ -44,6 +46,33 @@
   let eDate = $state("");
   let eTime = $state("10:00");
   let collectionId = $state<number | null>(null);
+  // Teilnehmer (Adresszeile wie im Verfassen) und Konto für Einladungen.
+  let attendeesText = $state("");
+  let accounts = $state<api.Account[]>([]);
+  let orgAccount = $state<string | null>(null);
+  void Promise.resolve()
+    .then(() => api.listAccounts())
+    .then((a) => (accounts = a ?? []))
+    .catch(() => {});
+  const ownEmails = $derived(accounts.map((a) => a.email.toLowerCase()));
+  // Adressen aus den Chips und dem angefangenen Eintrag; geprüft wird im Kern.
+  const attendeeList = $derived.by(() => {
+    const p = recipientParts(attendeesText);
+    return [...p.done, p.rest]
+      .map((e) => recipientChip(e).address.toLowerCase())
+      .filter((a) => a.length > 0);
+  });
+  /** Teilnehmer ändert nur der Organisator (eigene Adresse) bzw. bei
+   *  Terminen ohne Organisator jeder. */
+  const canInvite = $derived(!item?.server?.organizer || ownEmails.includes(item.server.organizer.email));
+  const removedAttendees = $derived(
+    (item?.server?.attendees ?? []).filter((a) => !attendeeList.includes(a.email)).length,
+  );
+  const STATUS: Record<string, string> = { accepted: "Zugesagt", tentative: "Vielleicht", declined: "Abgesagt" };
+  const statusLabel = (st: string) => STATUS[st] ?? "Offen";
+  const ownInvite = $derived(
+    !!item?.server?.organizer && (item.server.attendees?.length ?? 0) > 0 && ownEmails.includes(item.server.organizer.email),
+  );
 
   // Abonnierte Kalender sind nur lesbar: nie Ziel für neue Termine.
   const writable = $derived(calendars.filter((c) => c.enabled && !c.readonly));
@@ -54,6 +83,7 @@
     location = v?.location ?? "";
     description = v?.description ?? "";
     allDay = v?.allDay ?? false;
+    attendeesText = (v?.attendees ?? []).map((a) => a.email).join(", ");
     if (v?.allDay && v.startDate) {
       sDate = v.startDate;
       eDate = v.endDate ? isoDate(addDays(new Date(`${v.endDate}T00:00`), -1)) : v.startDate;
@@ -99,7 +129,20 @@
         eTime = "10:00";
       }
       collectionId = writable[0]?.id ?? null;
+      orgAccount = null;
     }
+  });
+
+  // Vorgabe für das Konto der Einladungen: dem Kalender zugeordnetes
+  // Konto (Einstellungen), sonst das erste.
+  $effect(() => {
+    if (item || orgAccount !== null || accounts.length === 0) return;
+    const coll = collectionId;
+    const list = accounts;
+    void Promise.all(list.map((a) => Promise.resolve().then(() => api.inviteCalendarGet(a.id)).catch(() => null))).then((ids) => {
+      if (orgAccount !== null) return;
+      orgAccount = list[ids.findIndex((id) => id !== null && id === coll)]?.id ?? list[0]?.id ?? null;
+    });
   });
 
   function startEdit() {
@@ -118,7 +161,7 @@
         error = "Das Ende liegt vor dem Beginn.";
         return null;
       }
-      return { summary, location, description, allDay, start: 0, end: 0, startDate: sDate, endDate: eDate };
+      return { summary, location, description, allDay, start: 0, end: 0, startDate: sDate, endDate: eDate, ...invites() };
     }
     const start = fromInputs(sDate, sTime);
     const end = fromInputs(eDate, eTime);
@@ -130,7 +173,13 @@
       error = "Das Ende liegt vor dem Beginn.";
       return null;
     }
-    return { summary, location, description, allDay, start, end, startDate: null, endDate: null };
+    return { summary, location, description, allDay, start, end, startDate: null, endDate: null, ...invites() };
+  }
+
+  /** Teilnehmer nur mitschicken, wenn sie geändert werden dürfen. */
+  function invites(): Pick<api.EventInput, "attendees" | "organizerAccount"> {
+    if (!canInvite) return {};
+    return { attendees: attendeeList, organizerAccount: item ? null : orgAccount };
   }
 
   async function save() {
@@ -145,11 +194,12 @@
     }
     busy = true;
     try {
+      const mailing = (ev.attendees?.length ?? 0) > 0 || removedAttendees > 0;
       const r = await api.davSaveEvent(coll, item?.id ?? null, ev);
       editing = false;
       onchanged(r.id);
       await load(r.id);
-      info = api.outcomeText(r.outcome);
+      info = api.outcomeText(r.outcome) + (mailing ? " Einladungen und Absagen liegen im Postausgang." : "");
     } catch (e) {
       error = api.errorText(e);
       // Bei einem Konflikt liegen jetzt beide Fassungen vor.
@@ -274,7 +324,9 @@
       </div>
     {/if}
     {#if confirmDelete}
-      <p class="warning" role="status">Termin wirklich löschen? Er wird auch auf dem Server gelöscht. Erneut auf den Papierkorb klicken.</p>
+      <p class="warning" role="status">
+        Termin wirklich löschen? Er wird auch auf dem Server gelöscht.{ownInvite ? " Alle Teilnehmer erhalten eine Absage per E-Mail." : ""} Erneut auf den Papierkorb klicken.
+      </p>
     {/if}
 
     {#if editing}
@@ -292,6 +344,25 @@
         </div>
         <label>Ort <input bind:value={location} maxlength="300" /></label>
         <label>Notiz <textarea bind:value={description} rows="5" maxlength="10000"></textarea></label>
+        {#if canInvite}
+          <div class="invitees" data-testid="teilnehmer-feld">
+            <RecipientInput label="Teilnehmer" bind:value={attendeesText} placeholder="name@example.org" testid="teilnehmer" chips />
+            {#if attendeeList.length > 0 || removedAttendees > 0}
+              <p class="hint" data-testid="einladung-hinweis">
+                Beim Speichern erhält jeder Teilnehmer eine Einladung per E-Mail{item ? " (alle bei Änderungen an Zeit, Titel, Ort oder Notiz, sonst nur neue)" : ""}.{removedAttendees > 0 ? " Entfernte Teilnehmer erhalten eine Absage." : ""}
+              </p>
+            {/if}
+            {#if !item && attendeeList.length > 0 && accounts.length > 1}
+              <label>Einladen als
+                <select bind:value={orgAccount} data-testid="einladen-als">
+                  {#each accounts as a (a.id)}<option value={a.id}>{a.name} &lt;{a.email}&gt;</option>{/each}
+                </select>
+              </label>
+            {/if}
+          </div>
+        {:else}
+          <p class="hint">Teilnehmer ändert nur der Organisator.</p>
+        {/if}
         {#if !item}
           <label>Kalender
             <select bind:value={collectionId} data-testid="kalender-wahl">
@@ -344,6 +415,23 @@
         {/if}
         {#if v.location}<p class="line"><Icon name="pin" size="s" /> {v.location}</p>{/if}
         {#if v.description}<pre class="desc">{v.description}</pre>{/if}
+        {#if (v.attendees?.length ?? 0) > 0}
+          <section class="people" aria-label="Teilnehmer" data-testid="teilnehmer-liste">
+            <h3>Teilnehmer</h3>
+            {#if v.organizer}<p class="hint">Organisator: {v.organizer.name || v.organizer.email}</p>{/if}
+            <ul>
+              {#each v.attendees ?? [] as a (a.email)}
+                <li>
+                  <span class="who" title={a.email}>{a.name || a.email}</span>
+                  <span class="st st-{STATUS[a.status] ? a.status : 'open'}" data-testid="teilnehmer-status">{statusLabel(a.status)}</span>
+                  {#if a.via}
+                    <small class="hint">{a.via === "signed" ? "signierte Antwort" : "Antwort nicht signiert"}</small>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          </section>
+        {/if}
       {:else}
         <p class="hint">Dieser Eintrag kann nicht gelesen werden.</p>
       {/if}
@@ -354,6 +442,57 @@
 </aside>
 
 <style>
+  .invitees {
+    display: grid;
+    gap: var(--sp-1);
+  }
+  .people h3 {
+    margin: var(--sp-3) 0 var(--sp-1);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .people ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--sp-1);
+  }
+  .people li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-2);
+  }
+  .people .who {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .st {
+    padding: 0 var(--sp-2);
+    border-radius: var(--radius-pill);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    background: var(--bg-subtle);
+    color: var(--text-2);
+  }
+  .st-accepted {
+    background: var(--ok-bg);
+    color: var(--ok);
+  }
+  .st-tentative {
+    background: var(--warn-bg);
+    color: var(--warn);
+  }
+  .st-declined {
+    background: var(--danger-bg);
+    color: var(--danger);
+  }
   .panel {
     display: flex;
     flex-direction: column;

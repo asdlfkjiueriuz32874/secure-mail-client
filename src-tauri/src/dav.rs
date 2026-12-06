@@ -10,9 +10,11 @@
 
 use std::sync::Arc;
 
+use mailkern::account;
 use mailkern::credentials::CredentialKey;
 use mailkern::dav::client::{self, DavClient};
 use mailkern::dav::ical::{self, ContactInput, EventInput, Timing};
+use mailkern::dav::invite;
 use mailkern::dav::store::{
     self as dstore, CollectionView, ContactRow, DavAccount, EventOccurrence,
 };
@@ -332,6 +334,12 @@ pub struct EventDto {
     /// `YYYY-MM-DD` bei ganztägigen Terminen, Ende inklusiv (wie angezeigt).
     start_date: Option<String>,
     end_date: Option<String>,
+    /// Teilnehmeradressen; `None`: unverändert.
+    #[serde(default)]
+    attendees: Option<Vec<String>>,
+    /// Mailkonto für Einladungen bei neuen Terminen (sonst Vorgabe).
+    #[serde(default)]
+    organizer_account: Option<String>,
 }
 
 impl EventDto {
@@ -437,23 +445,51 @@ pub struct SaveResult {
     outcome: Outcome,
 }
 
-/// Termin anlegen (`id` fehlt) oder ändern.
+/// Termin anlegen (`id` fehlt) oder ändern. Mit Teilnehmern: erst alle
+/// Einladungen/Absagen vollständig bauen, dann den Termin speichern, dann
+/// die Nachrichten in den Postausgang legen (scheitert ein Schritt, bleibt
+/// der vorige folgenlos oder sichtbar).
 #[tauri::command]
 pub async fn dav_save_event(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     collection_id: i64,
     id: Option<i64>,
-    event: EventDto,
+    mut event: EventDto,
 ) -> CmdResult<SaveResult> {
+    let attendees = event.attendees.take();
+    let chosen = event.organizer_account.take();
     let input = event.into_input()?;
     let db = db(&state)?;
     match id {
         None => {
             let coll = collection_of_kind(&db, collection_id, client::CollectionKind::Calendar)?;
+            coll.require_writable().map_err(kern)?;
             let uid = dav::new_uid();
-            let data = ical::new_event(&format!("{uid}@secure-mail-client"), &input, now())
+            let mut data = ical::new_event(&format!("{uid}@secure-mail-client"), &input, now())
                 .map_err(kern)?;
+            let mut mails = None;
+            if let Some(list) = attendees.filter(|l| !l.is_empty()) {
+                let acc = crate::invite::organizer_account(&db, None, chosen.as_deref(), coll.id)?;
+                let plan =
+                    invite::plan_invites(None, &data, &organizer(&acc), &list).map_err(kern)?;
+                mails = Some(
+                    crate::invite::build_invites(
+                        &db,
+                        &acc,
+                        &plan.data,
+                        &plan.request_to,
+                        &plan.data,
+                        &[],
+                    )
+                    .await?,
+                );
+                data = plan.data;
+            }
             let (id, outcome) = create_in(&state, &db, &coll, &uid, &data).await?;
+            if let Some(m) = mails {
+                crate::invite::queue_invites(&app, &state, &db, m)?;
+            }
             Ok(SaveResult { id, outcome })
         }
         Some(id) => {
@@ -461,10 +497,68 @@ pub async fn dav_save_event(
             if item.collection.kind != client::CollectionKind::Calendar {
                 return Err(kern(mailkern::Error::InvalidInput("Kein Termin")));
             }
-            let data = ical::update_event(&item.raw, &input, now()).map_err(kern)?;
+            let mut data = ical::update_event(&item.raw, &input, now()).map_err(kern)?;
+            let people = invite::people(&item.raw);
+            let own: Vec<String> = db
+                .run(|c| account::list(c))
+                .map_err(kern)?
+                .into_iter()
+                .map(|a| a.email)
+                .collect();
+            let org = people.organizer.as_ref().map(|o| o.email.clone());
+            let is_own = org
+                .as_ref()
+                .is_none_or(|o| own.iter().any(|x| dstore::normalize_email(x) == *o));
+            // Teilnehmer ändert nur der Organisator; ohne Angabe bleiben sie,
+            // Einladungen gehen bei Änderungen trotzdem an alle.
+            let list = match attendees {
+                Some(l) if !is_own && l.len() != people.attendees.len() => {
+                    return Err("Teilnehmer kann nur der Organisator des Termins ändern.".into());
+                }
+                Some(l) if is_own => Some(l),
+                _ if is_own && org.is_some() => {
+                    Some(people.attendees.iter().map(|a| a.email.clone()).collect())
+                }
+                _ => None,
+            };
+            let mut mails = None;
+            if let Some(list) = list
+                && (!list.is_empty() || !people.attendees.is_empty())
+            {
+                let acc = crate::invite::organizer_account(
+                    &db,
+                    org.as_deref(),
+                    chosen.as_deref(),
+                    item.collection.id,
+                )?;
+                let plan = invite::plan_invites(Some(&item.raw), &data, &organizer(&acc), &list)
+                    .map_err(kern)?;
+                mails = Some(
+                    crate::invite::build_invites(
+                        &db,
+                        &acc,
+                        &plan.data,
+                        &plan.request_to,
+                        &item.raw,
+                        &plan.cancel_to,
+                    )
+                    .await?,
+                );
+                data = plan.data;
+            }
             let outcome = update_in(&state, &db, &item, &data).await?;
+            if let Some(m) = mails {
+                crate::invite::queue_invites(&app, &state, &db, m)?;
+            }
             Ok(SaveResult { id, outcome })
         }
+    }
+}
+
+fn organizer(acc: &account::Account) -> invite::Organizer {
+    invite::Organizer {
+        email: acc.email.clone(),
+        name: acc.name.clone(),
     }
 }
 
@@ -523,14 +617,46 @@ pub fn dav_contact_key_import(
     crate::keys::run_import(&state, Zeroizing::new(key), None, None)
 }
 
+/// Eintrag löschen. Eigene Termine mit Teilnehmern: Absage an alle
+/// (erst gebaut, nach dem Löschen in den Postausgang).
 #[tauri::command]
-pub async fn dav_delete_item(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<Outcome> {
+pub async fn dav_delete_item(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+) -> CmdResult<Outcome> {
     let db = db(&state)?;
     let item = db.run(|c| dstore::item(c, id)).map_err(kern)?;
-    match client_if_remote(&state, &db, &item.collection)? {
-        None => dav::delete_local(&db, &item).map_err(kern),
-        Some(client) => crate::cancellable(&state, dav::delete(&client, &db, &item)).await,
+    let mut mails = None;
+    if item.collection.kind == client::CollectionKind::Calendar
+        && item.collection.require_writable().is_ok()
+    {
+        let own: Vec<String> = db
+            .run(|c| account::list(c))
+            .map_err(kern)?
+            .into_iter()
+            .map(|a| a.email)
+            .collect();
+        if let Some(org) = invite::own_organizer(&item.raw, &own) {
+            let acc = crate::invite::organizer_account(&db, Some(&org), None, item.collection.id)?;
+            let to: Vec<String> = invite::people(&item.raw)
+                .attendees
+                .into_iter()
+                .map(|a| a.email)
+                .collect();
+            mails = Some(
+                crate::invite::build_invites(&db, &acc, &item.raw, &[], &item.raw, &to).await?,
+            );
+        }
     }
+    let outcome = match client_if_remote(&state, &db, &item.collection)? {
+        None => dav::delete_local(&db, &item).map_err(kern)?,
+        Some(client) => crate::cancellable(&state, dav::delete(&client, &db, &item)).await?,
+    };
+    if let Some(m) = mails {
+        crate::invite::queue_invites(&app, &state, &db, m)?;
+    }
+    Ok(outcome)
 }
 
 /// Konflikt lösen: eigene Fassung übernehmen (`keep_mine`) oder verwerfen.

@@ -33,6 +33,10 @@ pub struct Person {
     pub name: String,
     /// Teilnahmestatus (`accepted`, `declined`, `tentative`, `needs-action`, …).
     pub status: String,
+    /// Status aus einer automatisch übernommenen Antwort: `signed` (gültig
+    /// signiert vom Teilnehmer) oder `unsigned`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 /// Ein Termin aus der Datei für die Vorschau.
@@ -100,6 +104,10 @@ fn person(l: &Line) -> Option<Person> {
             .map(|s| ical::clean_text(s).to_ascii_lowercase())
             .filter(|s| s.len() <= 40)
             .unwrap_or_else(|| "needs-action".into()),
+        via: l
+            .param(VIA)
+            .filter(|v| *v == "signed" || *v == "unsigned")
+            .map(str::to_owned),
     })
 }
 
@@ -392,4 +400,484 @@ pub fn reply(object: &str, me: &str, r: Response, now: i64) -> Result<String> {
     out.extend(ev);
     out.push(Line::new("END", "VCALENDAR"));
     Ok(ical::write(&out))
+}
+
+// ---------------------------------------------------------------------------
+// Eigene Termine mit Teilnehmern (Organisator, RFC 5546 / iMIP RFC 6047)
+//
+// Vertrauensgrenze: Teilnehmeradressen kommen aus der Oberfläche und werden
+// hier geprüft. Antworten (`METHOD:REPLY`) kommen aus fremden Nachrichten;
+// übernommen wird nur der Teilnahmestatus, und nur unter den Bedingungen in
+// `apply_reply`. Alles andere aus der Antwort wird verworfen.
+
+/// Parameter: Folgenummer der letzten an diesen Teilnehmer gesendeten
+/// Einladung. Ältere Antworten werden nicht übernommen.
+const SENT_SEQ: &str = "X-SMC-SEQ";
+/// Parameter: Herkunft eines automatisch übernommenen Status.
+const VIA: &str = "X-SMC-REPLY";
+/// Höchstzahl Teilnehmer, die eingeladen werden können.
+pub const MAX_INVITEES: usize = 100;
+/// Status, die eine Antwort setzen darf.
+const REPLY_STATES: [&str; 3] = ["ACCEPTED", "TENTATIVE", "DECLINED"];
+
+/// Organisator eines eigenen Termins (Adresse und Name des Mailkontos).
+#[derive(Clone, Debug)]
+pub struct Organizer {
+    pub email: String,
+    pub name: String,
+}
+
+/// Organisator, Teilnehmer und Folgenummer eines Kalenderobjekts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct People {
+    pub organizer: Option<Person>,
+    pub attendees: Vec<Person>,
+    pub sequence: u32,
+}
+
+fn master(lines: &[Line]) -> Option<(usize, usize)> {
+    ical::component_ranges(lines, "VEVENT")
+        .into_iter()
+        .find(|r| ical::get(&ical::own_lines(lines, *r), "RECURRENCE-ID").is_none())
+}
+
+fn sequence_of(own: &[(usize, &Line)]) -> u32 {
+    ical::get(own, "SEQUENCE")
+        .and_then(|l| l.value.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Liest Organisator und Teilnehmer des Haupttermins.
+pub fn people(raw: &str) -> People {
+    let Ok(lines) = ical::parse(raw) else {
+        return People::default();
+    };
+    let Some(m) = master(&lines) else {
+        return People::default();
+    };
+    let own = ical::own_lines(&lines, m);
+    People {
+        organizer: ical::get(&own, "ORGANIZER").and_then(person),
+        attendees: own
+            .iter()
+            .filter(|(_, l)| l.name == "ATTENDEE")
+            .filter_map(|(_, l)| person(l))
+            .take(MAX_ATTENDEES)
+            .collect(),
+        sequence: sequence_of(&own),
+    }
+}
+
+/// Reine Adresse aus einer Kopfzeile wie `Name <a@example.org>`.
+pub fn sender_address(from: &str) -> String {
+    let inner = match (from.rfind('<'), from.rfind('>')) {
+        (Some(a), Some(b)) if a < b => &from[a + 1..b],
+        _ => from,
+    };
+    normalize_email(inner)
+}
+
+fn valid_address(a: &str) -> bool {
+    a.len() <= 254
+        && !a
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || "<>\",;:\"".contains(c))
+        && a.split_once('@')
+            .is_some_and(|(l, d)| !l.is_empty() && d.contains('.') && !d.contains('@'))
+}
+
+/// Parameterwert ohne Anführungszeichen und Steuerzeichen.
+fn param_text(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() && *c != '"')
+        .take(200)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn set_param(l: &mut Line, key: &str, value: Option<&str>) {
+    l.params.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+    if let Some(v) = value {
+        l.params.push((key.to_owned(), v.to_owned()));
+    }
+}
+
+fn attendee_line(email: &str) -> Line {
+    let mut l = Line::new("ATTENDEE", &format!("mailto:{email}"));
+    l.params = vec![
+        ("CUTYPE".into(), "INDIVIDUAL".into()),
+        ("ROLE".into(), "REQ-PARTICIPANT".into()),
+        ("PARTSTAT".into(), "NEEDS-ACTION".into()),
+        ("RSVP".into(), "TRUE".into()),
+        // Der Client verschickt selbst (iMIP); der CalDAV-Server nicht.
+        ("SCHEDULE-AGENT".into(), "CLIENT".into()),
+    ];
+    l
+}
+
+/// Ergebnis beim Speichern eines eigenen Termins mit Teilnehmern.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvitePlan {
+    /// Zu speicherndes Kalenderobjekt.
+    pub data: String,
+    /// Bekommen eine Einladung (`METHOD:REQUEST`).
+    pub request_to: Vec<String>,
+    /// Bekommen eine Absage (`METHOD:CANCEL`, aus dem bisherigen Objekt).
+    pub cancel_to: Vec<String>,
+}
+
+/// Prüft eine Teilnehmerliste: Adressen, keine Dubletten, ohne den
+/// Organisator, höchstens `MAX_INVITEES`.
+pub fn check_attendees(list: &[String], organizer: &str) -> Result<Vec<String>> {
+    let org = normalize_email(organizer);
+    let mut out: Vec<String> = Vec::new();
+    for a in list {
+        let a = normalize_email(&sender_address(a));
+        if a.is_empty() || a == org || out.contains(&a) {
+            continue;
+        }
+        if !valid_address(&a) {
+            return Err(invalid("Eine Teilnehmeradresse ist ungültig."));
+        }
+        out.push(a);
+    }
+    if out.len() > MAX_INVITEES {
+        return Err(invalid("Zu viele Teilnehmer (höchstens 100)."));
+    }
+    Ok(out)
+}
+
+/// Setzt Organisator und Teilnehmer in `data` (neues Objekt aus
+/// `ical::new_event`/`update_event`) und ermittelt, wer welche Nachricht
+/// bekommt. `old`: bisheriges Objekt (`None` bei neuem Termin).
+///
+/// - Neu oder Titel/Zeit/Ort/Notiz geändert: Einladung an alle Teilnehmer.
+///   Bei geänderter Zeit gilt der Status wieder als offen.
+/// - Sonst: Einladung nur an hinzugefügte Teilnehmer.
+/// - Entfernte Teilnehmer bekommen eine Absage.
+///
+/// Nur der Organisator ändert Teilnehmer: Nennt das Objekt einen anderen
+/// Organisator, wird abgelehnt.
+pub fn plan_invites(
+    old: Option<&str>,
+    data: &str,
+    organizer: &Organizer,
+    attendees: &[String],
+) -> Result<InvitePlan> {
+    let org_email = normalize_email(&organizer.email);
+    if !valid_address(&org_email) {
+        return Err(invalid("Die Adresse des Organisators ist ungültig."));
+    }
+    let wanted = check_attendees(attendees, &org_email)?;
+    let mut lines = ical::parse(data)?;
+    let m = master(&lines).ok_or(Error::Unparsable)?;
+    let own = ical::own_lines(&lines, m);
+    if let Some(o) = ical::get(&own, "ORGANIZER")
+        && normalize_email(&ical::clean_text(&o.value)) != org_email
+    {
+        return Err(invalid(
+            "Teilnehmer kann nur der Organisator des Termins ändern.",
+        ));
+    }
+    let current: Vec<(String, Line)> = own
+        .iter()
+        .filter(|(_, l)| l.name == "ATTENDEE")
+        .map(|(_, l)| (normalize_email(&ical::clean_text(&l.value)), (*l).clone()))
+        .collect();
+    if wanted.is_empty() && current.is_empty() {
+        return Ok(InvitePlan {
+            data: data.to_owned(),
+            request_to: Vec::new(),
+            cancel_to: Vec::new(),
+        });
+    }
+    let seq = sequence_of(&own);
+    let has_seq = ical::get(&own, "SEQUENCE").is_some();
+    let (content_changed, time_changed) = match old.map(ical::event) {
+        None => (true, true),
+        Some(Err(e)) => return Err(e),
+        Some(Ok(before)) => {
+            let after = ical::event(data)?;
+            let time = before.start != after.start || before.end != after.end;
+            (
+                time || before.summary != after.summary
+                    || before.location != after.location
+                    || before.description != after.description,
+                time,
+            )
+        }
+    };
+
+    // Alte ORGANIZER/ATTENDEE-Zeilen raus, neue an den Anfang des Termins.
+    let remove: Vec<usize> = own
+        .iter()
+        .filter(|(_, l)| l.name == "ATTENDEE" || l.name == "ORGANIZER")
+        .map(|(i, _)| *i)
+        .collect();
+    for i in remove.into_iter().rev() {
+        lines.remove(i);
+    }
+    let mut new_lines = Vec::new();
+    if !wanted.is_empty() {
+        let mut o = Line::new("ORGANIZER", &format!("mailto:{org_email}"));
+        let name = param_text(&organizer.name);
+        if !name.is_empty() {
+            o.params.push(("CN".into(), name));
+        }
+        new_lines.push(o);
+    }
+    let mut request_to = Vec::new();
+    for a in &wanted {
+        let line = match current.iter().find(|(e, _)| e == a) {
+            Some((_, l)) => {
+                let mut l = l.clone();
+                set_param(&mut l, "SCHEDULE-AGENT", Some("CLIENT"));
+                if time_changed {
+                    set_param(&mut l, "PARTSTAT", Some("NEEDS-ACTION"));
+                    set_param(&mut l, "RSVP", Some("TRUE"));
+                    set_param(&mut l, VIA, None);
+                }
+                if content_changed {
+                    set_param(&mut l, SENT_SEQ, Some(&seq.to_string()));
+                    request_to.push(a.clone());
+                }
+                l
+            }
+            None => {
+                let mut l = attendee_line(a);
+                set_param(&mut l, SENT_SEQ, Some(&seq.to_string()));
+                request_to.push(a.clone());
+                l
+            }
+        };
+        new_lines.push(line);
+    }
+    if !has_seq {
+        new_lines.push(Line::new("SEQUENCE", &seq.to_string()));
+    }
+    let (s, _) = master(&lines).ok_or(Error::Unparsable)?;
+    for (k, l) in new_lines.into_iter().enumerate() {
+        lines.insert(s + 1 + k, l);
+    }
+    Ok(InvitePlan {
+        data: ical::write(&lines),
+        request_to,
+        cancel_to: current
+            .into_iter()
+            .map(|(e, _)| e)
+            .filter(|e| !wanted.contains(e))
+            .collect(),
+    })
+}
+
+/// Ob `raw` ein eigener Termin mit Teilnehmern ist (Organisator ist eine
+/// der eigenen Adressen). Gibt die Organisator-Adresse zurück.
+pub fn own_organizer(raw: &str, own: &[String]) -> Option<String> {
+    let p = people(raw);
+    let org = p.organizer?.email;
+    (!p.attendees.is_empty() && own.iter().any(|o| normalize_email(o) == org)).then_some(org)
+}
+
+/// Kalenderobjekt für den Versand: ohne Erinnerungen, ohne eigene und
+/// Server-Parameter.
+fn outgoing_lines(object: &str) -> Result<Vec<Line>> {
+    let mut lines = ical::parse(object)?;
+    strip_component(&mut lines, "VALARM");
+    lines.retain(|l| l.name != "METHOD");
+    for l in lines
+        .iter_mut()
+        .filter(|l| l.name == "ATTENDEE" || l.name == "ORGANIZER")
+    {
+        l.params.retain(|(k, _)| {
+            !k.starts_with("X-SMC-") && k != "SCHEDULE-AGENT" && k != "SCHEDULE-STATUS"
+        });
+    }
+    Ok(lines)
+}
+
+/// iTIP-Einladung (`METHOD:REQUEST`) aus einem eigenen Termin.
+pub fn request(object: &str) -> Result<String> {
+    let mut lines = outgoing_lines(object)?;
+    let at = lines
+        .iter()
+        .position(|l| l.name == "VERSION")
+        .ok_or(Error::Unparsable)?;
+    lines.insert(at + 1, Line::new("METHOD", "REQUEST"));
+    Ok(ical::write(&lines))
+}
+
+/// iTIP-Absage (`METHOD:CANCEL`) an die Teilnehmer `to` (RFC 5546 3.2.5).
+pub fn cancel(object: &str, to: &[String], now: i64) -> Result<String> {
+    let lines = outgoing_lines(object)?;
+    let m = master(&lines).ok_or(Error::Unparsable)?;
+    let own = ical::own_lines(&lines, m);
+    let uid = ical::get(&own, "UID").ok_or(Error::Unparsable)?;
+    let organizer = ical::get(&own, "ORGANIZER").ok_or(Error::Unparsable)?;
+    let mut ev = vec![
+        Line::new("BEGIN", "VEVENT"),
+        uid.clone(),
+        Line::new("DTSTAMP", &ical::utc_stamp(now)),
+        Line::new("SEQUENCE", &sequence_of(&own).to_string()),
+    ];
+    for name in ["DTSTART", "DTEND", "SUMMARY"] {
+        if let Some(l) = ical::get(&own, name) {
+            ev.push(l.clone());
+        }
+    }
+    ev.push(organizer.clone());
+    for a in to {
+        let a = normalize_email(a);
+        let line = own
+            .iter()
+            .map(|(_, l)| *l)
+            .find(|l| is_attendee(l, &a))
+            .cloned()
+            .unwrap_or_else(|| attendee_line(&a));
+        let mut line = line;
+        line.params
+            .retain(|(k, _)| k == "CN" || k == "CUTYPE" || k == "ROLE");
+        ev.push(line);
+    }
+    ev.push(Line::new("STATUS", "CANCELLED"));
+    ev.push(Line::new("END", "VEVENT"));
+    let mut out = vec![
+        Line::new("BEGIN", "VCALENDAR"),
+        Line::new("VERSION", "2.0"),
+        Line::new("PRODID", "-//secure-mail-client//Kalender//DE"),
+        Line::new("METHOD", "CANCEL"),
+    ];
+    for (s, e) in ical::component_ranges(&lines, "VTIMEZONE") {
+        out.extend_from_slice(&lines[s..=e]);
+    }
+    out.extend(ev);
+    out.push(Line::new("END", "VCALENDAR"));
+    Ok(ical::write(&out))
+}
+
+/// Übernommene Antwort eines Teilnehmers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppliedReply {
+    /// Neues Kalenderobjekt (nur der Status dieses Teilnehmers geändert).
+    pub data: String,
+    pub attendee: String,
+    /// `accepted`, `tentative` oder `declined`.
+    pub status: String,
+}
+
+/// UID der ersten Antwort (`METHOD:REPLY`) einer Kalenderdatei.
+pub fn reply_uid(reply: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(reply.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(reply)).ok()?;
+    if reply.len() > MAX_ICS {
+        return None;
+    }
+    let lines = ical::parse(text).ok()?;
+    let cal = *ical::component_ranges(&lines, "VCALENDAR").first()?;
+    let method = ical::get(&ical::own_lines(&lines, cal), "METHOD")?;
+    if !ical::clean_text(&method.value).eq_ignore_ascii_case("REPLY") {
+        return None;
+    }
+    let m = master(&lines)?;
+    ical::get(&ical::own_lines(&lines, m), "UID").map(|l| ical::clean_text(&l.value))
+}
+
+/// Übernimmt eine Antwort (`METHOD:REPLY`) in einen eigenen Termin.
+///
+/// Nur wenn alles zutrifft, sonst `Ok(None)` (nichts geändert):
+/// - Methode `REPLY`, gleiche UID, genau ein `ATTENDEE` im Haupttermin,
+/// - dieser Teilnehmer ist der Absender der Nachricht (`sender`) und steht
+///   in der Teilnehmerliste des Termins,
+/// - Organisator des Termins ist eine eigene Adresse (`own`),
+/// - die Antwort bezieht sich nicht auf eine ältere Einladung (SEQUENCE),
+/// - Status ist zugesagt, vorbehaltlich oder abgesagt.
+///
+/// Geändert wird nur `PARTSTAT` dieses Teilnehmers; vermerkt wird, ob die
+/// Nachricht gültig vom Absender signiert war (`signed`).
+pub fn apply_reply(
+    object: &str,
+    reply: &[u8],
+    sender: &str,
+    own: &[String],
+    signed: bool,
+) -> Result<Option<AppliedReply>> {
+    if reply.len() > MAX_ICS {
+        return Ok(None);
+    }
+    let Ok(text) = std::str::from_utf8(reply.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(reply)) else {
+        return Ok(None);
+    };
+    let Ok(rl) = ical::parse(text) else {
+        return Ok(None);
+    };
+    let Some(cal) = ical::component_ranges(&rl, "VCALENDAR").first().copied() else {
+        return Ok(None);
+    };
+    let is_reply = ical::get(&ical::own_lines(&rl, cal), "METHOD")
+        .is_some_and(|m| ical::clean_text(&m.value).eq_ignore_ascii_case("REPLY"));
+    let Some(rm) = master(&rl) else {
+        return Ok(None);
+    };
+    let rown = ical::own_lines(&rl, rm);
+    let r_att: Vec<&Line> = rown
+        .iter()
+        .map(|(_, l)| *l)
+        .filter(|l| l.name == "ATTENDEE")
+        .collect();
+    let [att] = r_att.as_slice() else {
+        return Ok(None);
+    };
+    let email = normalize_email(&ical::clean_text(&att.value));
+    let status = att
+        .param("PARTSTAT")
+        .map(|s| ical::clean_text(s).to_ascii_uppercase())
+        .unwrap_or_default();
+    let r_uid = ical::get(&rown, "UID").map(|l| ical::clean_text(&l.value));
+    if !is_reply
+        || email.is_empty()
+        || email != sender_address(sender)
+        || !REPLY_STATES.contains(&status.as_str())
+    {
+        return Ok(None);
+    }
+
+    let mut lines = ical::parse(object)?;
+    let m = master(&lines).ok_or(Error::Unparsable)?;
+    let own_l = ical::own_lines(&lines, m);
+    let uid = ical::get(&own_l, "UID").map(|l| ical::clean_text(&l.value));
+    let organizer =
+        ical::get(&own_l, "ORGANIZER").map(|l| normalize_email(&ical::clean_text(&l.value)));
+    let is_own = organizer.is_some_and(|o| own.iter().any(|x| normalize_email(x) == o));
+    if uid.is_none() || uid != r_uid || !is_own {
+        return Ok(None);
+    }
+    let Some(idx) = own_l
+        .iter()
+        .find(|(_, l)| is_attendee(l, &email))
+        .map(|(i, _)| *i)
+    else {
+        return Ok(None);
+    };
+    let sent: u32 = lines[idx]
+        .param(SENT_SEQ)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if sequence_of(&rown) < sent {
+        return Ok(None);
+    }
+    let via = if signed { "signed" } else { "unsigned" };
+    let l = &mut lines[idx];
+    if l.param("PARTSTAT")
+        .is_some_and(|p| p.eq_ignore_ascii_case(&status))
+        && l.param(VIA) == Some(via)
+    {
+        return Ok(None);
+    }
+    set_param(l, "PARTSTAT", Some(&status));
+    set_param(l, "RSVP", None);
+    set_param(l, VIA, Some(via));
+    Ok(Some(AppliedReply {
+        data: ical::write(&lines),
+        attendee: email,
+        status: status.to_ascii_lowercase(),
+    }))
 }

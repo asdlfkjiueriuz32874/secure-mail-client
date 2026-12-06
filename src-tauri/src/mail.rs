@@ -130,6 +130,13 @@ pub(crate) async fn run_sync(
             r
         })
         .await?;
+        // Antworten auf eigene Einladungen übernehmen (nicht beim ersten
+        // Abgleich eines Kontos).
+        if let Some(mark) = mark
+            && crate::invite::process_replies(state, account_id, mark).await > 0
+        {
+            crate::notify::refresh(app);
+        }
         // Neue ungelesene Nachrichten im Posteingang melden (nicht beim
         // ersten Abgleich eines Kontos).
         if let Some(mark) = mark

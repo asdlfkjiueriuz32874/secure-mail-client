@@ -744,6 +744,9 @@ export interface EventView {
   startDate: string | null;
   endDate: string | null;
   recurring: boolean;
+  /** Organisator und Teilnehmer mit Status (leer ohne Teilnehmer). */
+  organizer?: IcsPerson | null;
+  attendees?: IcsPerson[];
 }
 
 export type EntryKind = "home" | "work" | "cell" | "other";
@@ -820,6 +823,8 @@ export interface IcsPerson {
   email: string;
   name: string;
   status: string;
+  /** Automatisch übernommene Antwort: gültig signiert oder nicht. */
+  via?: "signed" | "unsigned";
 }
 export interface IcsEvent {
   index: number;
@@ -888,6 +893,11 @@ export interface EventInput {
   /** Ganztägig: `YYYY-MM-DD`, Ende inklusiv. */
   startDate: string | null;
   endDate: string | null;
+  /** Teilnehmeradressen; fehlt = unverändert. Beim Speichern erhält jeder
+   *  Teilnehmer eine Einladung (entfernte eine Absage). */
+  attendees?: string[];
+  /** Mailkonto für die Einladungen (neue Termine). */
+  organizerAccount?: string | null;
 }
 
 export interface ContactInput {
