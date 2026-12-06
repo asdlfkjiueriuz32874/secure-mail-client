@@ -60,7 +60,7 @@ fn client_for(state: &AppState, acc: &DavAccount) -> CmdResult<DavClient> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DavAddResult {
-    account: DavAccount,
+    pub(crate) account: DavAccount,
     collections: usize,
     credentials_persistent: bool,
 }
@@ -79,18 +79,30 @@ pub async fn dav_add_account(
     username: String,
     password: String,
 ) -> CmdResult<DavAddResult> {
-    let password = Zeroizing::new(password);
+    dav_add_account_impl(&app, &state, name, url, username, Zeroizing::new(password)).await
+}
+
+/// DAV-Konto anlegen (auch für die Konfiguration vom Relay): erst
+/// Anmeldung und Sammlungen prüfen, dann speichern.
+pub(crate) async fn dav_add_account_impl(
+    app: &AppHandle,
+    state: &AppState,
+    name: String,
+    url: String,
+    username: String,
+    password: Zeroizing<String>,
+) -> CmdResult<DavAddResult> {
     if password.is_empty() || password.len() > MAX_PASSWORD {
         return Err("Passwort fehlt oder ist zu lang.".into());
     }
     dstore::validate(&name, &username).map_err(kern)?;
     let base = client::parse_base(&url).map_err(kern)?;
-    let db = db(&state)?;
+    let db = db(state)?;
     let username = username.trim().to_owned();
     // Erst prüfen (Anmeldung, Sammlungen), dann speichern.
     let probe =
         DavClient::new(&state.trust, base.clone(), &username, password.clone()).map_err(kern)?;
-    let found = crate::cancellable(&state, probe.discover()).await?;
+    let found = crate::cancellable(state, probe.discover()).await?;
     let acc = db
         .run(|c| {
             let acc = dstore::create_account(c, &name, base.as_str(), &username)?;
@@ -157,6 +169,15 @@ pub async fn dav_subscribe(
 
 #[tauri::command]
 pub fn dav_delete_account(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
+    db(&state)?
+        .run(|c| mailkern::autoconfig::ensure_not_managed_dav(c, &id))
+        .map_err(kern)?;
+    dav_delete_account_impl(&state, &id)
+}
+
+/// DAV-Konto löschen (auch beim Ersetzen durch die Relay-Konfiguration).
+pub(crate) fn dav_delete_account_impl(state: &AppState, id: &str) -> CmdResult<()> {
+    let id = id.to_owned();
     let key = format!("dav:{id}");
     if !state.running.start(&key) {
         return Err(
@@ -164,7 +185,7 @@ pub fn dav_delete_account(state: State<'_, Arc<AppState>>, id: String) -> CmdRes
         );
     }
     let r = (|| {
-        let db = db(&state)?;
+        let db = db(state)?;
         let acc = db.run(|c| dstore::get_account(c, &id)).map_err(kern)?;
         if acc.subscription {
             // Abos haben keine Zugangsdaten im Schlüsselbund.
