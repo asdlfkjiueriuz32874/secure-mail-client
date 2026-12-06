@@ -21,7 +21,7 @@ use crate::{AppState, CmdResult};
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
-    id: String,
+    pub(crate) id: String,
     name: String,
     email: String,
     username: String,
@@ -87,7 +87,7 @@ impl AccountInput {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddResult {
-    account: AccountView,
+    pub(crate) account: AccountView,
     /// `false`: kein Schlüsselbund, Passwort gilt nur bis zur Sperre.
     credentials_persistent: bool,
 }
@@ -120,10 +120,20 @@ pub async fn add_account(
     password: String,
 ) -> CmdResult<AddResult> {
     let password = Zeroizing::new(password);
+    let new = input.into_new()?.validate().map_err(kern)?;
+    add_account_impl(&state, new, password).await
+}
+
+/// Konto anlegen (auch für die Konfiguration vom Relay): erst Anmeldung
+/// prüfen, dann speichern, Passwort in den Schlüsselbund.
+pub(crate) async fn add_account_impl(
+    state: &AppState,
+    new: NewAccount,
+    password: Zeroizing<String>,
+) -> CmdResult<AddResult> {
     if password.is_empty() || password.len() > MAX_PASSWORD {
         return Err("Passwort fehlt oder ist zu lang.".into());
     }
-    let new = input.into_new()?.validate().map_err(kern)?;
 
     let vault = state
         .vault()
@@ -133,7 +143,7 @@ pub async fn add_account(
         .ok_or_else(|| tresor_err(tresor::Error::Locked))?;
 
     // Erst prüfen, dann speichern.
-    crate::cancellable(&state, async {
+    crate::cancellable(state, async {
         let mut s = imap::connect(&new.imap, &new.username, &password, &state.trust).await?;
         let _ = s.logout().await;
         smtp::test_login(&new.smtp, &new.username, &password, &state.trust).await
@@ -186,6 +196,10 @@ pub fn account_deletion_summary(
 
 #[tauri::command]
 pub fn delete_account(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| mailkern::autoconfig::ensure_not_managed_account(c, &id))
+        .map_err(kern)?;
     let vault = state
         .vault()
         .ok_or_else(|| tresor_err(tresor::Error::Locked))?;
@@ -229,11 +243,26 @@ pub async fn update_account(
     input: AccountInput,
     password: Option<String>,
 ) -> CmdResult<AccountView> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| mailkern::autoconfig::ensure_not_managed_account(c, &id))
+        .map_err(kern)?;
     let password = password.filter(|p| !p.is_empty()).map(Zeroizing::new);
+    let new = input.into_new()?.validate().map_err(kern)?;
+    update_account_impl(&state, id, new, password).await
+}
+
+/// Konto ändern (auch für die Konfiguration vom Relay, dort ohne
+/// Schreibschutzprüfung).
+pub(crate) async fn update_account_impl(
+    state: &AppState,
+    id: String,
+    new: NewAccount,
+    password: Option<Zeroizing<String>>,
+) -> CmdResult<AccountView> {
     if password.as_ref().is_some_and(|p| p.len() > MAX_PASSWORD) {
         return Err("Passwort ist zu lang.".into());
     }
-    let new = input.into_new()?.validate().map_err(kern)?;
     let vault = state
         .vault()
         .ok_or_else(|| tresor_err(tresor::Error::Locked))?;
@@ -268,7 +297,7 @@ pub async fn update_account(
                 }
             };
             let (imap_pw, smtp_pw) = (load(Service::Imap)?, load(Service::Smtp)?);
-            crate::cancellable(&state, async {
+            crate::cancellable(state, async {
                 let mut s = imap::connect(&new.imap, &new.username, &imap_pw, &state.trust).await?;
                 let _ = s.logout().await;
                 smtp::test_login(&new.smtp, &new.username, &smtp_pw, &state.trust).await
@@ -367,8 +396,11 @@ pub fn forget_account_password(
     state: State<'_, Arc<AppState>>,
     account_id: String,
 ) -> CmdResult<()> {
-    let acc =
-        mailkern::store::Db::run(&db(&state)?, |c| account::get(c, &account_id)).map_err(kern)?;
+    let acc = mailkern::store::Db::run(&db(&state)?, |c| {
+        mailkern::autoconfig::ensure_not_managed_account(c, &account_id)?;
+        account::get(c, &account_id)
+    })
+    .map_err(kern)?;
     for svc in [Service::Imap, Service::Smtp] {
         state
             .creds
@@ -399,5 +431,29 @@ pub fn account_signature_set(
     use mailkern::store::Db;
     db(&state)?
         .run(|c| mailkern::account::set_signature(c, &account_id, &text))
+        .map_err(|e| e.to_string())
+}
+
+/// Betreff verschlüsselter Nachrichten außen verbergen (je Konto).
+#[tauri::command]
+pub fn account_protect_subject_get(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+) -> CmdResult<bool> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| mailkern::account::protect_subject(c, &account_id))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn account_protect_subject_set(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    on: bool,
+) -> CmdResult<()> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| mailkern::account::set_protect_subject(c, &account_id, on))
         .map_err(|e| e.to_string())
 }

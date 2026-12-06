@@ -302,6 +302,9 @@ pub fn add_attachment(
     if data.len() > crate::send::MAX_ATTACHMENTS {
         return Err(Error::InvalidInput("Anhang ist zu groß (höchstens 20 MB)"));
     }
+    if data.is_empty() {
+        return Err(Error::InvalidInput("Leere Datei wird nicht angehängt"));
+    }
     let name = crate::mime::clean_filename(name);
     let name = if name.is_empty() {
         "Anhang".to_owned()

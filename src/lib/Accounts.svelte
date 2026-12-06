@@ -30,6 +30,29 @@
     }
   }
 
+  // Betreff verschlüsselter Nachrichten außen verbergen (je Konto).
+  let hideSubject = $state<Record<string, boolean>>({});
+  $effect(() => {
+    const id = current?.id;
+    if (!id || hideSubject[id] !== undefined) return;
+    api.accountProtectSubjectGet(id).then(
+      (v) => (hideSubject = { ...hideSubject, [id]: v }),
+      () => {},
+    );
+  });
+  async function setHideSubject(a: { id: string }, box: HTMLInputElement) {
+    const on = box.checked;
+    error = "";
+    try {
+      await api.accountProtectSubjectSet(a.id, on);
+      hideSubject = { ...hideSubject, [a.id]: on };
+      info = on ? "Betreff wird bei Verschlüsselung verborgen." : "Betreff bleibt bei Verschlüsselung sichtbar.";
+    } catch (e) {
+      box.checked = !on; // gespeicherten Stand wieder anzeigen
+      error = api.errorText(e);
+    }
+  }
+
   const current = $derived(accounts.find((a) => a.id === selectedId) ?? accounts[0] ?? null);
   let busy = $state(false);
   let error = $state("");
@@ -59,11 +82,19 @@
   let takt = $state<Record<string, number>>({});
   let confirmForget = $state<string | null>(null);
 
+  // Vom Relay eingerichtete Konten: schreibgeschützt.
+  let managed = $state<string[]>([]);
+
   async function load() {
     try {
       accounts = await api.listAccounts();
     } catch (e) {
       error = api.errorText(e);
+    }
+    try {
+      managed = (await api.relayManaged()).accounts;
+    } catch {
+      managed = [];
     }
     try {
       const info = await api.mailSyncInfo();
@@ -241,6 +272,11 @@
     {@const a = current}
     <div class="detail">
       <h3>{a.name}</h3>
+      {#if managed.includes(a.id)}
+        <p class="managed" data-testid="vom-relay">
+          <Icon name="lock" size="s" /> Vom Relay eingerichtet. Server, Zugangsdaten und Löschen verwaltet der Relay-Betreiber.
+        </p>
+      {/if}
       <dl>
         <dt>E-Mail-Adresse</dt><dd>{a.email}</dd>
         <dt>Benutzername</dt><dd>{a.username}</dd>
@@ -249,9 +285,11 @@
         <dt>Passwort</dt>
         <dd class="pw">
           im Schlüsselbund des Systems
-          <button type="button" class="link" onclick={() => forget(a)} data-testid="passwort-entfernen">
-            {confirmForget === a.id ? "Wirklich entfernen?" : "Gespeichertes Passwort entfernen"}
-          </button>
+          {#if !managed.includes(a.id)}
+            <button type="button" class="link" onclick={() => forget(a)} data-testid="passwort-entfernen">
+              {confirmForget === a.id ? "Wirklich entfernen?" : "Gespeichertes Passwort entfernen"}
+            </button>
+          {/if}
         </dd>
       </dl>
       <div class="opts">
@@ -261,6 +299,21 @@
             <option value={m}>{m === 1 ? "jede Minute" : `alle ${m} Minuten`}</option>
           {/each}
         </select>
+        <label class="check" for={`betreff-${a.id}`}>
+          <input
+            type="checkbox"
+            id={`betreff-${a.id}`}
+            checked={hideSubject[a.id] ?? false}
+            onchange={(e) => setHideSubject(a, e.currentTarget)}
+            aria-describedby={`betreff-hinweis-${a.id}`}
+            data-testid="betreff-verbergen"
+          />
+          Betreff verschlüsseln
+        </label>
+        <small class="hint" id={`betreff-hinweis-${a.id}`}>
+          Bei verschlüsselten Nachrichten steht außen dann nur „[...]“. Aus: Der Betreff ist für
+          Mailserver und Empfänger vor dem Entschlüsseln lesbar, der Inhalt bleibt verschlüsselt.
+        </small>
         <label for={`sig-${a.id}`}>Signatur</label>
         <div class="sig">
           {#key a.id}
@@ -281,12 +334,14 @@
       </div>
       <div class="actions">
         <button type="button" class="secondary" onclick={() => test(a)} disabled={busy}>Testen</button>
-        <button type="button" class="secondary" onclick={() => startEdit(a)} disabled={busy || showForm}>Bearbeiten</button>
-        {#if confirmDelete === a.id}
-          <button type="button" class="danger" onclick={() => remove(a)} disabled={busy}>Konto und lokale Daten löschen</button>
-          <button type="button" class="secondary" onclick={() => { confirmDelete = null; summary = null; }}>Abbrechen</button>
-        {:else}
-          <button type="button" class="danger" onclick={() => askDelete(a)} disabled={busy}>Löschen …</button>
+        {#if !managed.includes(a.id)}
+          <button type="button" class="secondary" onclick={() => startEdit(a)} disabled={busy || showForm}>Bearbeiten</button>
+          {#if confirmDelete === a.id}
+            <button type="button" class="danger" onclick={() => remove(a)} disabled={busy}>Konto und lokale Daten löschen</button>
+            <button type="button" class="secondary" onclick={() => { confirmDelete = null; summary = null; }}>Abbrechen</button>
+          {:else}
+            <button type="button" class="danger" onclick={() => askDelete(a)} disabled={busy}>Löschen …</button>
+          {/if}
         {/if}
       </div>
       {#if confirmDelete === a.id && summary}
@@ -524,6 +579,14 @@
     font-weight: 600;
   }
   /* Einstellungen des Kontos: Beschriftung oben, Feld darunter (Feature 20). */
+  .managed {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0;
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
   .opts {
     display: grid;
     gap: var(--sp-1);
@@ -534,6 +597,16 @@
   }
   .opts > label:first-child {
     margin-top: 0;
+  }
+  .opts > label.check {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    color: var(--text);
+    font-size: var(--fs-base);
+  }
+  .opts > .hint {
+    margin: 0;
   }
   .opts > select {
     width: 100%;

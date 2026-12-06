@@ -340,6 +340,9 @@ pub struct KeySet {
     pub recipients: Vec<(RecipientKey, Option<Cert>)>,
     /// Autocrypt-Kopfzeile mit dem eigenen öffentlichen Schlüssel senden.
     pub autocrypt: bool,
+    /// Betreff verschlüsselter Nachrichten außen durch `[...]` ersetzen
+    /// (Einstellung des Kontos).
+    pub protect_subject: bool,
 }
 
 impl KeySet {
@@ -361,6 +364,7 @@ pub fn keyset(conn: &Connection, account: &str, emails: &[String], now: i64) -> 
             .map(|e| keystore::recipient_key(conn, e, now))
             .collect::<Result<_>>()?,
         autocrypt: crate::openpgp::autocrypt::enabled(conn)?,
+        protect_subject: crate::account::protect_subject(conn, account).unwrap_or(true),
     })
 }
 
@@ -459,12 +463,12 @@ pub fn compose(
     let mut out = Vec::new();
     if !visible.is_empty() {
         let certs = with_own(visible.iter().map(|m| cert(m)).collect::<Result<_>>()?, own);
-        let raw = outgoing::encrypted(&full, &certs, signer)?;
+        let raw = outgoing::encrypted(&full, &certs, signer, keys.protect_subject)?;
         out.push(one(raw, visible.iter().map(|m| addr(m)).collect(), true));
     }
     for (i, m) in p.bcc.iter().enumerate() {
         let certs = with_own(vec![cert(m)?], own);
-        let raw = outgoing::encrypted(&full, &certs, signer)?;
+        let raw = outgoing::encrypted(&full, &certs, signer, keys.protect_subject)?;
         // Ohne sichtbare Empfänger wird die erste Bcc-Kopie abgelegt.
         out.push(one(raw, vec![addr(m)], visible.is_empty() && i == 0));
     }

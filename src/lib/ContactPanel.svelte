@@ -3,7 +3,7 @@
   // beide Fassungen. Felder, die hier nicht bearbeitet werden (Foto,
   // Anschrift, Geburtstag …), bleiben auf dem Server erhalten.
   import * as api from "./api";
-  import { initials } from "./format";
+  import { fingerprint as fmtFp, initials } from "./format";
   import Icon from "./Icon.svelte";
 
   let {
@@ -47,6 +47,71 @@
   let phones = $state<api.ContactEntry[]>([]);
   let bookId = $state<number | null>(null);
 
+  // OpenPGP-Schlüssel (vCard KEY): Bearbeitungsliste und lokaler Schlüsselbund.
+  type KeyEdit = { keep?: number; fingerprint?: string; label: string };
+  let keyEdits = $state<KeyEdit[]>([]);
+  let keyOrig = "";
+  let ring = $state<api.StoredKey[]>([]);
+  let addKey = $state("");
+  async function loadRing() {
+    try {
+      ring = await api.listKeys();
+    } catch {
+      ring = [];
+    }
+  }
+  const short = (fp: string) => fmtFp(fp).split(" ").slice(-4).join(" ");
+  function keyLabel(k: api.ContactKeyView): string {
+    if (k.uri) return `Verweis: ${k.uri}`;
+    if (!k.openpgp) return "Anderer Schlüssel (kein OpenPGP)";
+    if (!k.fingerprint) return "Schlüssel nicht lesbar";
+    return `${k.userIds[0] ?? "ohne Kennung"} · ${short(k.fingerprint)}`;
+  }
+  /** Abgleich mit dem lokalen Schlüsselbund. */
+  function keyStatus(k: api.ContactKeyView, contactEmails: string[]): { text: string; importable: boolean } {
+    if (k.uri) return { text: "Wird nicht automatisch abgerufen.", importable: false };
+    if (!k.openpgp || !k.fingerprint) return { text: "Wird beim Speichern unverändert übernommen.", importable: false };
+    if (k.secret) return { text: "Enthält einen privaten Schlüssel und wird nicht übernommen.", importable: false };
+    const fp = k.fingerprint.toUpperCase();
+    if (ring.some((r) => r.fingerprint.toUpperCase() === fp)) return { text: "Im Schlüsselbund.", importable: false };
+    const mails = new Set([...contactEmails, ...k.emails].map((e) => e.toLowerCase()));
+    const other = ring.find((r) => r.emails.some((e) => mails.has(e.toLowerCase())));
+    if (other)
+      return {
+        text: `Abweichend: Der Schlüsselbund hat für diese Adresse den Schlüssel ${short(other.fingerprint)}.`,
+        importable: true,
+      };
+    return { text: "Nicht im Schlüsselbund.", importable: true };
+  }
+  async function importKey(index: number) {
+    if (!item) return;
+    error = "";
+    info = "";
+    try {
+      const o = await api.davContactKeyImport(item.id, index);
+      const r = o.results[0];
+      info = r?.message ?? "Schlüssel in den Schlüsselbund übernommen.";
+      await loadRing();
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
+  const ringChoices = $derived(
+    ring
+      .filter((r) => !keyEdits.some((k) => k.fingerprint?.toUpperCase() === r.fingerprint.toUpperCase()))
+      .map((r) => {
+        const match = r.emails.some((e) => emails.some((m) => m.value.trim().toLowerCase() === e.toLowerCase()));
+        return { fp: r.fingerprint, match, label: `${r.userIds[0] ?? "ohne Kennung"} · ${short(r.fingerprint)}` };
+      })
+      .sort((a, b) => Number(b.match) - Number(a.match)),
+  );
+  function addFromRing() {
+    const c = ringChoices.find((x) => x.fp === addKey);
+    if (!c) return;
+    keyEdits = [...keyEdits, { fingerprint: c.fp, label: c.label }];
+    addKey = "";
+  }
+
   function fill(v: api.ContactView | null) {
     given = v?.given ?? "";
     family = v?.family ?? "";
@@ -54,13 +119,21 @@
     note = v?.note ?? "";
     emails = v ? v.emails.map((e) => ({ ...e })) : [{ kind: "home", value: "" }];
     phones = v ? v.phones.map((e) => ({ ...e })) : [];
+    const ke = (v?.keys ?? []).map((k) => ({ keep: k.index, label: keyLabel(k) }));
+    keyEdits = ke;
+    keyOrig = JSON.stringify(ke.map((k) => k.keep));
+    addKey = "";
+    void loadRing();
   }
 
   async function load(id: number) {
     error = "";
     try {
       const v = await api.davItem(id);
-      if (v.kind === "contact") item = v;
+      if (v.kind === "contact") {
+        item = v;
+        if (v.server?.keys?.length) void loadRing();
+      }
     } catch (e) {
       error = api.errorText(e);
     }
@@ -108,6 +181,10 @@
         note,
         emails: emails.filter((e) => e.value.trim()),
         phones: phones.filter((p) => p.value.trim()),
+        keys:
+          JSON.stringify(keyEdits.map((k) => k.keep ?? k.fingerprint)) === keyOrig
+            ? null
+            : keyEdits.map((k) => (k.keep !== undefined ? { keep: k.keep } : { fingerprint: k.fingerprint })),
       });
       editing = false;
       onchanged(r.id);
@@ -246,6 +323,27 @@
           <button type="button" class="link" onclick={() => (phones = [...phones, { kind: "cell", value: "" }])}>Telefon hinzufügen</button>
         </fieldset>
         <label>Notiz <textarea bind:value={note} rows="4" maxlength="10000"></textarea></label>
+        <fieldset data-testid="kontakt-schluessel-bearbeiten">
+          <legend>OpenPGP-Schlüssel</legend>
+          {#each keyEdits as k, i (i)}
+            <div class="entry">
+              <span class="val keyval">{k.label}</span>
+              <button type="button" class="iconbtn" aria-label={`Schlüssel ${k.label} entfernen`} onclick={() => (keyEdits = keyEdits.filter((_, j) => j !== i))}><Icon name="minus" /></button>
+            </div>
+          {/each}
+          {#if ringChoices.length}
+            <label for="schluessel-aus-bund">Schlüssel aus dem Schlüsselbund hinzufügen</label>
+            <div class="entry">
+              <select id="schluessel-aus-bund" bind:value={addKey} data-testid="schluessel-auswahl">
+                <option value="">Bitte wählen …</option>
+                {#each ringChoices as c (c.fp)}<option value={c.fp}>{c.label}{c.match ? " (passt zur Adresse)" : ""}</option>{/each}
+              </select>
+              <button type="button" class="small secondary" disabled={!addKey} onclick={addFromRing}>Hinzufügen</button>
+            </div>
+          {:else if keyEdits.length === 0}
+            <p class="hint">Im Schlüsselbund sind keine Schlüssel.</p>
+          {/if}
+        </fieldset>
         {#if !item}
           <label>Adressbuch
             <select bind:value={bookId}>
@@ -313,6 +411,22 @@
             {/each}
           </dl>
         {/if}
+        {#if v.keys?.length}
+          <h2 class="keyhead">OpenPGP-Schlüssel</h2>
+          <ul class="keys" data-testid="kontakt-schluessel">
+            {#each v.keys as k (k.index)}
+              {@const st = keyStatus(k, v.emails.map((e) => e.value))}
+              <li>
+                <span class="val">{keyLabel(k)}</span>
+                {#if k.fingerprint}<code class="fp">{fmtFp(k.fingerprint)}</code>{/if}
+                <span class="hint">{st.text}</span>
+                {#if st.importable && !item.mine}
+                  <button type="button" class="small secondary" onclick={() => importKey(k.index)} data-testid="schluessel-uebernehmen">In Schlüsselbund übernehmen</button>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
         {#if v.note}<pre class="note">{v.note}</pre>{/if}
       {:else}
         <p class="hint">Dieser Eintrag kann nicht gelesen werden.</p>
@@ -326,6 +440,35 @@
 </section>
 
 <style>
+  .keyhead {
+    font-size: var(--fs-s);
+    font-weight: 600;
+    color: var(--text-2);
+    margin: var(--sp-3) 0 var(--sp-1);
+  }
+  .keys {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--sp-2);
+  }
+  .keys li {
+    display: grid;
+    gap: 2px;
+    justify-items: start;
+  }
+  .keys .fp {
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+  .keyval {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .panel {
     display: flex;
     flex-direction: column;
