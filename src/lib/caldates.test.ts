@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { epoch, fromInputs, isoDate, monthGrid, onDay, rangeTitle, startOfWeek, whenLabel } from "./caldates";
+import { atMinutes, epoch, fromInputs, isoDate, monthGrid, onDay, rangeTitle, slotMinutes, startOfWeek, whenLabel } from "./caldates";
 
 describe("Kalenderrechnung", () => {
   it("Monatsraster beginnt am Montag und hat 6 Wochen", () => {
@@ -35,5 +35,25 @@ describe("Kalenderrechnung", () => {
     expect(whenLabel({ allDay: false, start: s, end: s + 5400, startDate: null, endDate: null })).toBe(
       "Fr, 4. Dezember 2026, 09:00–10:30",
     );
+  });
+});
+
+describe("Zeitraum aus Klick oder Ziehen (Issue #77)", () => {
+  it("Klick: abgerundet auf 15 min, eine Stunde, nie über Mitternacht", () => {
+    expect(slotMinutes(10 * 60 + 20, null)).toEqual({ start: 615, end: 675 });
+    expect(slotMinutes(23 * 60 + 50, null)).toEqual({ start: 1425, end: 1440 });
+    expect(slotMinutes(-30, null)).toEqual({ start: 0, end: 60 });
+  });
+  it("Ziehen: Richtung egal, mindestens 15 min, innerhalb des Tages", () => {
+    expect(slotMinutes(600, 720)).toEqual({ start: 600, end: 720 });
+    expect(slotMinutes(720, 600)).toEqual({ start: 600, end: 720 });
+    expect(slotMinutes(600, 603)).toEqual({ start: 600, end: 615 });
+    expect(slotMinutes(1380, 2000)).toEqual({ start: 1380, end: 1440 });
+  });
+  it("Mitternacht am Tagesende ist der Beginn des Folgetags", () => {
+    const d = new Date(2026, 11, 4, 15, 30);
+    expect(isoDate(atMinutes(d, 1440))).toBe("2026-12-05");
+    expect(atMinutes(d, 600).getHours()).toBe(10);
+    expect(rangeTitle("day", d)).toBe("Fr, 4. Dezember 2026");
   });
 });
