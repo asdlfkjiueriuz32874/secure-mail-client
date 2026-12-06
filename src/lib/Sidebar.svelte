@@ -132,14 +132,20 @@
       }
       return false;
     };
-    // Unterordner direkt nach ihrem Elternordner einsortieren.
-    const ordered: api.Folder[] = [...special];
+    // Unterordner direkt nach ihrem Elternordner einsortieren, auch unter
+    // Sonderordnern (z. B. INBOX/Projekte direkt unter dem Posteingang).
+    const ordered: api.Folder[] = [];
     const placeChildren = (parent: string | null) => {
       for (const f of normal.filter((x) => parentOf(x) === parent)) {
+        if (ordered.includes(f)) continue;
         ordered.push(f);
         placeChildren(f.name);
       }
     };
+    for (const s of special) {
+      ordered.push(s);
+      placeChildren(s.name);
+    }
     placeChildren(null);
     for (const f of normal) if (!ordered.includes(f)) ordered.push(f);
     return ordered.map((f) => {
