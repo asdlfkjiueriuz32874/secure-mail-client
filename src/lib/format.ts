@@ -429,3 +429,34 @@ export function labelName(keyword: string, labels: { name: string; keyword: stri
   // eslint-disable-next-line no-control-regex
   return l ? l.name : decodeMutf7(keyword).replace(/_/g, " ").replace(/[\u0000-\u001f]/g, "");
 }
+
+/** Empfängerfeld in fertige Einträge und den angefangenen letzten Eintrag
+ *  zerlegen. Trenner (Komma, Semikolon, Zeilenumbruch) in Anführungszeichen
+ *  oder spitzen Klammern zählen nicht („Müller, Hans“ <h@example.org>). */
+export function recipientParts(field: string): { done: string[]; rest: string } {
+  const done: string[] = [];
+  let cur = "";
+  let quoted = false;
+  let angle = false;
+  for (const ch of field) {
+    if (ch === '"' && !angle) quoted = !quoted;
+    else if (ch === "<" && !quoted) angle = true;
+    else if (ch === ">" && !quoted) angle = false;
+    if (!quoted && !angle && (ch === "," || ch === ";" || ch === "\n")) {
+      if (cur.trim()) done.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  return { done, rest: cur.trimStart() };
+}
+
+/** Anzeige eines Eintrags als Chip: Name (ohne Anführungszeichen) oder
+ *  Adresse; `valid`, wenn eine Adresse mit @ erkennbar ist. */
+export function recipientChip(entry: string): { label: string; address: string; valid: boolean } {
+  const m = entry.match(/^(.*?)<([^<>]+)>\s*$/);
+  const address = (m ? m[2]! : entry).trim();
+  const name = m ? m[1]!.trim().replace(/^"(.*)"$/, "$1").trim() : "";
+  return { label: name || address, address, valid: /^[^\s@]+@[^\s@]+$/.test(address) };
+}
