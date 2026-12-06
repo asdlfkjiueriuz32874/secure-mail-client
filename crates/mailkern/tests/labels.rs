@@ -202,6 +202,48 @@ async fn server_ohne_eigene_schluesselwoerter() {
     assert!(e.local_labels().is_empty());
 }
 
+/// Regressionstest (Issue #73): Ohne Markierungs-Echo auf STORE gilt das
+/// Label trotzdem, wenn der Server es gespeichert hat.
+#[tokio::test]
+async fn label_und_markierung_ohne_store_antwort() {
+    let e = env().await;
+    e.store.lock().unwrap().quiet_store = true;
+    let l = e.db().run(|c| labels::create(c, "Wichtig")).unwrap();
+    e.label(&l.keyword, true).await.unwrap();
+    assert!(e.server_flags().contains(&l.keyword));
+    assert_eq!(e.local_labels(), vec!["Wichtig".to_owned()]);
+    e.label(&l.keyword, false).await.unwrap();
+    assert!(!e.server_flags().contains(&l.keyword));
+    let (inbox, m) = e.inbox_msg();
+    let mut s = e.session().await;
+    let n = actions::set_flag(
+        &e.db(),
+        &mut s,
+        &e.account,
+        inbox,
+        &[m],
+        actions::Flag::Seen,
+        true,
+    )
+    .await
+    .unwrap();
+    // Nochmals: Flag schon gesetzt, Server ändert und meldet nichts.
+    actions::set_flag(
+        &e.db(),
+        &mut s,
+        &e.account,
+        inbox,
+        &[m],
+        actions::Flag::Seen,
+        true,
+    )
+    .await
+    .unwrap();
+    let _ = s.logout().await;
+    assert_eq!(n, 1);
+    assert!(e.server_flags().contains(&"\\Seen".to_owned()));
+}
+
 #[tokio::test]
 async fn ungueltige_labels_und_systemschluesselwoerter() {
     let e = env().await;

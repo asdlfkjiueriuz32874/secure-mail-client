@@ -111,16 +111,6 @@ pub async fn set_flag<D: Db>(
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let op = if on { "+" } else { "-" };
-    // Ohne .SILENT: Der Server meldet die Markierungen danach. Ein `NO`
-    // liefert keine Meldungen; dann bleibt es lokal wie es war.
-    let fetched: Vec<async_imap::types::Fetch> = session
-        .uid_store(&set, format!("{op}FLAGS ({})", flag.imap()))
-        .await
-        .map_err(imap_err)?
-        .try_collect()
-        .await
-        .map_err(imap_err)?;
     let want = |f: &async_imap::types::Flag<'_>| {
         matches!(
             (flag, f),
@@ -128,12 +118,7 @@ pub async fn set_flag<D: Db>(
                 | (Flag::Seen, async_imap::types::Flag::Seen)
         )
     };
-    let confirmed = plan.uids.iter().all(|uid| {
-        fetched
-            .iter()
-            .any(|f| f.uid == Some(*uid) && f.flags().any(|x| want(&x)) == on)
-    });
-    if !confirmed {
+    if !store_verified(session, &set, &plan.uids, flag.imap(), on, want).await? {
         return Err(Error::InvalidInput(
             "Der Server hat die Markierung nicht übernommen",
         ));
@@ -149,6 +134,51 @@ pub async fn set_flag<D: Db>(
             on,
         )
     })
+}
+
+/// Setzt (`on`) oder entfernt eine Markierung bzw. ein Schlüsselwort per
+/// `UID STORE … .SILENT` und prüft danach mit `UID FETCH (UID FLAGS)`, ob
+/// sie bei allen Nachrichten angekommen ist.
+///
+/// Warum nicht die Antwort auf STORE auswerten: Server melden dort nicht
+/// zuverlässig (RFC 3501 6.4.6: nur „normally“; Dovecot z. B. nichts für
+/// Nachrichten, deren Markierungen sich nicht ändern). Der eigene FETCH
+/// zeigt den tatsächlichen Stand. `Ok(false)`: nicht
+/// übernommen (dann lokal nichts ändern).
+pub(crate) async fn store_verified(
+    session: &mut ImapSession,
+    set: &str,
+    uids: &[u32],
+    item: &str,
+    on: bool,
+    has: impl Fn(&async_imap::types::Flag<'_>) -> bool,
+) -> Result<bool> {
+    let op = if on { "+" } else { "-" };
+    match session
+        .uid_store(set, format!("{op}FLAGS.SILENT ({item})"))
+        .await
+    {
+        Ok(stream) => {
+            let _: Vec<async_imap::types::Fetch> = stream.try_collect().await.map_err(imap_err)?;
+        }
+        // Abgelehnt: nichts geändert.
+        Err(async_imap::error::Error::No(_) | async_imap::error::Error::Bad(_)) => {
+            return Ok(false);
+        }
+        Err(e) => return Err(imap_err(e)),
+    }
+    let fetched: Vec<async_imap::types::Fetch> = session
+        .uid_fetch(set, "(UID FLAGS)")
+        .await
+        .map_err(imap_err)?
+        .try_collect()
+        .await
+        .map_err(imap_err)?;
+    Ok(uids.iter().all(|uid| {
+        fetched
+            .iter()
+            .any(|f| f.uid == Some(*uid) && f.flags().any(|x| has(&x)) == on)
+    }))
 }
 
 /// Markierung lokal setzen. „Ungelesen“ verwirft eine vorgemerkte
