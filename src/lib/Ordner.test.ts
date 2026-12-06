@@ -23,7 +23,7 @@ vi.mock("./api", async (orig) => {
       },
     ]),
     listFolders: vi.fn(async () => ordner),
-    listMessages: vi.fn(async (_a: string, f: number) => (f === 1 ? [zeile(10, "Angebot")] : [])),
+    listMessages: vi.fn(async (_a: string, f: number) => (f === 1 ? [zeile(10, "Angebot"), zeile(11, "Rechnung")] : [])),
     mailSyncInfo: vi.fn(async () => []),
     syncSoon: vi.fn(async () => {}),
     onSync: vi.fn(async () => () => {}),
@@ -75,29 +75,71 @@ describe("Ordner anlegen", () => {
   });
 });
 
+// Ziehen mit Pointer-Ereignissen (HTML5-Drag-&-Drop kommt im Tauri-Fenster
+// nicht an, weil Tauri Datei-Drops nativ abfängt; Issue #75).
 describe("Ziehen auf einen Ordner", () => {
-  function dt(id: string) {
-    const data: Record<string, string> = { "application/x-smc-message": id };
-    return { types: Object.keys(data), getData: (t: string) => data[t] ?? "", setData: () => {}, dropEffect: "", effectAllowed: "" };
+  let unter: Element | null = null;
+  beforeEach(() => {
+    unter = null;
+    document.elementFromPoint = vi.fn(() => unter);
+  });
+  const ordnerZeile = (name: RegExp) => screen.getByRole("button", { name }).parentElement!;
+  const zeigen = (el: Element, type: string, x: number, y: number) =>
+    fireEvent(el, new PointerEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 }));
+
+  async function ziehen(row: Element, ziel: Element | null, bis = 60) {
+    await zeigen(row, "pointerdown", 10, 10);
+    unter = ziel;
+    await zeigen(window as unknown as Element, "pointermove", bis, bis);
   }
 
-  it("verschiebt die Nachricht in den Zielordner", async () => {
+  it("verschiebt die Nachricht in den Zielordner, Ziel hervorgehoben", async () => {
     render(Mailbox);
     const row = (await screen.findByText("Angebot")).closest("[role=option]")!;
-    expect(row.getAttribute("draggable")).toBe("true");
-    const ziel = screen.getByRole("button", { name: /^Projekte/ }).parentElement!;
-    await fireEvent.dragOver(ziel, { dataTransfer: dt("10") });
-    await fireEvent.drop(ziel, { dataTransfer: dt("10") });
+    const ziel = ordnerZeile(/^Projekte/);
+    expect(ziel.getAttribute("data-drop-folder")).toBe("4");
+    await ziehen(row, ziel);
+    expect(screen.getByTestId("zieh-hinweis").textContent).toContain("Angebot");
+    expect(ziel.classList.contains("droptarget")).toBe(true);
+    await zeigen(window as unknown as Element, "pointerup", 60, 60);
+    await fireEvent.click(row);
     await waitFor(() => expect(api.moveMessages).toHaveBeenCalledWith("a", 1, [10], 4));
+    expect(api.moveMessages).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("zieh-hinweis")).toBeNull();
   });
 
-  it("unbekannte Nachricht oder gleicher Ordner: nichts passiert", async () => {
+  it("Mehrfachauswahl: alle markierten Nachrichten werden verschoben", async () => {
     render(Mailbox);
-    await screen.findByText("Angebot");
-    const ziel = screen.getByRole("button", { name: /^Projekte/ }).parentElement!;
-    await fireEvent.drop(ziel, { dataTransfer: dt("999") });
-    const inbox = screen.getByRole("button", { name: /^(?:INBOX|Posteingang)/ }).parentElement!;
-    await fireEvent.drop(inbox, { dataTransfer: dt("10") });
+    const row = (t: string) => screen.getByText(t).closest("[role=option]")!;
+    await screen.findByText("Rechnung");
+    await fireEvent.click(row("Angebot"), { ctrlKey: true });
+    await fireEvent.click(row("Rechnung"), { ctrlKey: true });
+    await ziehen(row("Rechnung"), ordnerZeile(/^Projekte/));
+    expect(screen.getByTestId("zieh-hinweis").textContent).toContain("2 Nachrichten");
+    await zeigen(window as unknown as Element, "pointerup", 60, 60);
+    await waitFor(() => expect(api.moveMessages).toHaveBeenCalledWith("a", 1, [10, 11], 4));
+  });
+
+  it("kleine Bewegung bleibt ein Klick; Esc bricht ab; eigener Ordner ist kein Ziel", async () => {
+    render(Mailbox);
+    const row = (await screen.findByText("Angebot")).closest("[role=option]")!;
+    // Unter der Schwelle: kein Ziehen.
+    await ziehen(row, ordnerZeile(/^Projekte/), 12);
+    expect(screen.queryByTestId("zieh-hinweis")).toBeNull();
+    await zeigen(window as unknown as Element, "pointerup", 12, 12);
+    // Esc während des Ziehens.
+    await ziehen(row, ordnerZeile(/^Projekte/));
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("zieh-hinweis")).toBeNull();
+    await zeigen(window as unknown as Element, "pointerup", 60, 60);
+    // Posteingang (aktueller Ordner) bietet sich nicht als Ziel an.
+    const inbox = ordnerZeile(/^(?:INBOX|Posteingang)/);
+    expect(inbox.hasAttribute("data-drop-folder")).toBe(false);
+    await ziehen(row, inbox);
+    await zeigen(window as unknown as Element, "pointerup", 60, 60);
+    // Ohne Ziel unter dem Zeiger.
+    await ziehen(row, null);
+    await zeigen(window as unknown as Element, "pointerup", 60, 60);
     await new Promise((r) => setTimeout(r, 20));
     expect(api.moveMessages).not.toHaveBeenCalled();
   });
