@@ -7,12 +7,14 @@
   import {
     WEEKDAYS,
     addDays,
+    atMinutes,
     epoch,
     isoDate,
     monthGrid,
     onDay,
     rangeTitle,
     sameDay,
+    slotMinutes,
     startOfDay,
     startOfWeek,
     timeLabel,
@@ -35,7 +37,7 @@
     now?: () => Date;
   } = $props();
 
-  type View = "month" | "week";
+  type View = "month" | "week" | "day";
   let view = $state<View>("month");
   let cursor = $state<Date>(startOfDay(new Date()));
   let accounts = $state<api.DavAccount[]>([]);
@@ -45,12 +47,16 @@
   let error = $state("");
   let notice = $state("");
   // Rechter Bereich: Termin ansehen oder neu anlegen.
-  let panel = $state<{ kind: "item"; id: number } | { kind: "new"; day: Date } | null>(null);
+  let panel = $state<{ kind: "item"; id: number } | { kind: "new"; day: Date; slot: { start: Date; end: Date } } | null>(null);
 
   const calendars = $derived(collections.filter((c) => c.kind === "calendar"));
+  // Neue Termine nur in eingeschalteten, beschreibbaren Kalendern (keine Abos).
+  const canCreate = $derived(calendars.some((c) => c.enabled && !c.readonly));
   const colorOf = (id: number) => collections.find((c) => c.id === id)?.color ?? "var(--accent)";
 
-  const days = $derived(view === "month" ? monthGrid(cursor) : Array.from({ length: 7 }, (_, i) => addDays(startOfWeek(cursor), i)));
+  const days = $derived(
+    view === "month" ? monthGrid(cursor) : view === "day" ? [cursor] : Array.from({ length: 7 }, (_, i) => addDays(startOfWeek(cursor), i)),
+  );
   const range = $derived({ from: epoch(days[0]!), to: epoch(addDays(days[days.length - 1]!, 1)) });
 
   let loadSeq = 0;
@@ -83,7 +89,7 @@
     cursor =
       view === "month"
         ? new Date(cursor.getFullYear(), cursor.getMonth() + dir, 1)
-        : addDays(cursor, 7 * dir);
+        : addDays(cursor, (view === "day" ? 1 : 7) * dir);
   }
 
   async function toggle(c: api.DavCollection) {
@@ -133,13 +139,79 @@
 
   let weekScroll = $state<HTMLDivElement | null>(null);
   $effect(() => {
-    if (view === "week" && weekScroll) weekScroll.scrollTop = 7 * HOUR - 12;
+    if (view !== "month" && weekScroll) weekScroll.scrollTop = 7 * HOUR - 12;
   });
 
+  // Neuer Termin ohne Uhrzeit (Knopf, Monatsansicht): nächste volle Stunde
+  // an diesem Tag, eine Stunde lang.
   function newEvent(day?: Date) {
-    if (calendars.length === 0) return;
-    panel = { kind: "new", day: day ?? cursor };
+    const d = day ?? cursor;
+    const h = Math.min(now().getHours() + 1, 23);
+    openSlot(d, h * 60, h * 60 + 60);
   }
+
+  function openSlot(day: Date, start: number, end: number) {
+    if (!canCreate) return;
+    panel = { kind: "new", day, slot: { start: atMinutes(day, start), end: atMinutes(day, end) } };
+  }
+
+  // Stundenraster (Tag/Woche): Klick legt einen Termin mit einer Stunde ab
+  // der Position an, Ziehen (ab 5 px) genau über den gezogenen Zeitraum.
+  // Raster 15 Minuten; Esc bricht ab. Nicht auf vorhandenen Terminen.
+  const SWEEP_MIN_PX = 5;
+  let sweep = $state<{ day: Date; from: number; to: number; active: boolean } | null>(null);
+  let sweepCol: HTMLElement | null = null;
+  let sweepY = 0;
+
+  const minutesAt = (col: HTMLElement, y: number) => ((y - col.getBoundingClientRect().top) / HOUR) * 60;
+
+  function pressHours(e: PointerEvent, d: Date) {
+    if (e.button !== 0 || !canCreate || (e.target as HTMLElement).closest("button")) return;
+    sweepCol = e.currentTarget as HTMLElement;
+    sweepY = e.clientY;
+    const m = minutesAt(sweepCol, e.clientY);
+    sweep = { day: d, from: m, to: m, active: false };
+    window.addEventListener("pointermove", moveSweep);
+    window.addEventListener("pointerup", releaseSweep);
+    window.addEventListener("pointercancel", endSweep);
+    window.addEventListener("keydown", escSweep, true);
+  }
+
+  function moveSweep(e: PointerEvent) {
+    if (!sweep || !sweepCol) return;
+    if (!sweep.active && Math.abs(e.clientY - sweepY) < SWEEP_MIN_PX) return;
+    sweep.active = true;
+    sweep.to = minutesAt(sweepCol, e.clientY);
+  }
+
+  function releaseSweep() {
+    const s = sweep;
+    endSweep();
+    if (!s) return;
+    const r = slotMinutes(s.from, s.active ? s.to : null);
+    openSlot(s.day, r.start, r.end);
+  }
+
+  function escSweep(e: KeyboardEvent) {
+    if (e.key === "Escape" && sweep) {
+      e.preventDefault();
+      e.stopPropagation();
+      endSweep();
+    }
+  }
+
+  function endSweep() {
+    sweep = null;
+    sweepCol = null;
+    window.removeEventListener("pointermove", moveSweep);
+    window.removeEventListener("pointerup", releaseSweep);
+    window.removeEventListener("pointercancel", endSweep);
+    window.removeEventListener("keydown", escSweep, true);
+  }
+  $effect(() => endSweep);
+
+  const sweepRange = $derived(sweep?.active ? slotMinutes(sweep.from, sweep.to) : null);
+  const hm = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 
   function shortcut(e: KeyboardEvent) {
     const t = e.target as HTMLElement | null;
@@ -190,17 +262,18 @@
     <div class="toolbar" data-tauri-drag-region>
       <h2>{rangeTitle(view, cursor)}</h2>
       <div class="nav">
-        <button type="button" class="iconbtn" aria-label={view === "month" ? "Vorheriger Monat" : "Vorherige Woche"} onclick={() => move(-1)}>
+        <button type="button" class="iconbtn" aria-label={view === "month" ? "Vorheriger Monat" : view === "day" ? "Vorheriger Tag" : "Vorherige Woche"} onclick={() => move(-1)}>
           <Icon name="chevronLeft" />
         </button>
         <button type="button" class="secondary small" onclick={() => (cursor = startOfDay(now()))} title="Heute (T)">Heute</button>
-        <button type="button" class="iconbtn" aria-label={view === "month" ? "Nächster Monat" : "Nächste Woche"} onclick={() => move(1)}>
+        <button type="button" class="iconbtn" aria-label={view === "month" ? "Nächster Monat" : view === "day" ? "Nächster Tag" : "Nächste Woche"} onclick={() => move(1)}>
           <Icon name="chevronRight" />
         </button>
       </div>
       <div class="seg" role="radiogroup" aria-label="Ansicht">
         <button type="button" role="radio" aria-checked={view === "month"} onclick={() => (view = "month")}>Monat</button>
         <button type="button" role="radio" aria-checked={view === "week"} onclick={() => (view = "week")}>Woche</button>
+        <button type="button" role="radio" aria-checked={view === "day"} onclick={() => (view = "day")}>Tag</button>
       </div>
     </div>
 
@@ -223,7 +296,16 @@
                 class:other={d.getMonth() !== cursor.getMonth()}
                 class:today={sameDay(d, today)}
                 aria-label={`${d.getDate()}. ${isoDate(d)}`}
-                ondblclick={() => newEvent(d)}
+                onclick={(e) => {
+                  // Klick auf freie Fläche des Tages legt an (nicht auf Terminen).
+                  if (!(e.target as HTMLElement).closest("button")) newEvent(d);
+                }}
+                onkeydown={(e) => {
+                  if (e.target === e.currentTarget && e.key === "Enter") {
+                    e.preventDefault();
+                    newEvent(d);
+                  }
+                }}
               >
                 <button type="button" class="num" aria-label={`Neuer Termin am ${d.getDate()}.`} title="Neuer Termin" onclick={() => newEvent(d)}>{d.getDate()}</button>
                 {#each list.slice(0, 3) as ev (`${ev.itemId}-${ev.start}`)}
@@ -250,13 +332,20 @@
         {/each}
       </div>
     {:else}
-      <div class="weekview">
+      <div class="weekview" style:--cols={days.length}>
         <div class="whead">
           <span class="gutter"></span>
           {#each days as d (d.getTime())}
             <div class="wcol-head" class:today={sameDay(d, today)}>
               <span class="wdn">{WEEKDAYS[(d.getDay() + 6) % 7]}</span>
-              <span class="wdd">{d.getDate()}</span>
+              <button
+                type="button"
+                class="wdd"
+                aria-label={`Neuer Termin am ${WEEKDAYS[(d.getDay() + 6) % 7]}, ${d.getDate()}.`}
+                title="Neuer Termin"
+                disabled={!canCreate}
+                onclick={() => newEvent(d)}>{d.getDate()}</button
+              >
               <div class="alld">
                 {#each eventsOn(d).filter((e) => e.allDay) as ev (`${ev.itemId}-${ev.start}`)}
                   <button type="button" class="chip allday" style:--cal-color={colorOf(ev.collectionId)} onclick={() => (panel = { kind: "item", id: ev.itemId })}>
@@ -272,7 +361,28 @@
             {#each hours as h (h)}<span class="hl">{String(h).padStart(2, "0")}:00</span>{/each}
           </div>
           {#each days as d (d.getTime())}
-            <div class="wcol" class:today={sameDay(d, today)} style:--hour={`${HOUR}px`} role="group" aria-label={`${WEEKDAYS[(d.getDay() + 6) % 7]}, ${d.getDate()}.`}>
+            <!-- Maus: Klick/Ziehen legt an; Tastatur: Datumsknopf im Kopf oder „Neuer Termin“ -->
+            <div
+              class="wcol"
+              class:today={sameDay(d, today)}
+              class:creatable={canCreate}
+              style:--hour={`${HOUR}px`}
+              role="group"
+              aria-label={`${WEEKDAYS[(d.getDay() + 6) % 7]}, ${d.getDate()}.`}
+              onpointerdown={(e) => pressHours(e, d)}
+              data-testid="stunden"
+            >
+              {#if sweep && sweepRange && sameDay(sweep.day, d)}
+                <div
+                  class="sweep"
+                  aria-hidden="true"
+                  style:top={`${(sweepRange.start / 60) * HOUR}px`}
+                  style:height={`${((sweepRange.end - sweepRange.start) / 60) * HOUR}px`}
+                  data-testid="zeitraum"
+                >
+                  {hm(sweepRange.start)} – {hm(sweepRange.end)}
+                </div>
+              {/if}
               {#each lanes(eventsOn(d), d) as p (`${p.e.itemId}-${p.e.start}`)}
                 <button
                   type="button"
@@ -302,6 +412,7 @@
       bind:this={eventPanel}
       itemId={panel.kind === "item" ? panel.id : null}
       day={panel.kind === "new" ? panel.day : null}
+      slot={panel.kind === "new" ? panel.slot : null}
       {calendars}
       onclose={() => (panel = null)}
       onnotice={(m) => (notice = m)}
@@ -504,7 +615,7 @@
   }
   .whead {
     display: grid;
-    grid-template-columns: 52px repeat(7, minmax(0, 1fr));
+    grid-template-columns: 52px repeat(var(--cols, 7), minmax(0, 1fr));
     border-bottom: 1px solid var(--line);
     flex: none;
   }
@@ -520,8 +631,20 @@
     color: var(--text-2);
   }
   .wdd {
+    all: unset;
+    justify-self: start;
+    padding: 0 var(--sp-1);
+    border-radius: var(--radius-s);
     font-size: var(--fs-l);
     font-weight: 600;
+    cursor: default;
+  }
+  .wdd:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+  .wdd:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
   }
   .wcol-head.today .wdd {
     color: var(--accent);
@@ -534,7 +657,7 @@
     flex: 1;
     overflow-y: auto;
     display: grid;
-    grid-template-columns: 52px repeat(7, minmax(0, 1fr));
+    grid-template-columns: 52px repeat(var(--cols, 7), minmax(0, 1fr));
   }
   .hours {
     display: grid;
@@ -556,6 +679,27 @@
     border-left: 1px solid var(--line);
     background-image: linear-gradient(to bottom, var(--line) 1px, transparent 1px);
     background-size: 100% var(--hour);
+  }
+  .wcol.creatable {
+    cursor: cell;
+    user-select: none;
+  }
+  /* Vorschau beim Ziehen eines Zeitraums (ohne Übergänge). */
+  .sweep {
+    position: absolute;
+    left: 2px;
+    right: 2px;
+    z-index: 2;
+    box-sizing: border-box;
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--accent);
+    background: var(--accent-soft);
+    color: var(--text);
+    font-size: var(--fs-xs);
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+    overflow: hidden;
   }
   .wcol.today {
     background-color: color-mix(in srgb, var(--accent) 6%, transparent);

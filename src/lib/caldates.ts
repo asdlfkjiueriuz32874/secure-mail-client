@@ -67,8 +67,9 @@ export function onDay(ev: { start: number; end: number }, day: Date): boolean {
 export const timeLabel = (ts: number): string => isoTime(new Date(ts * 1000));
 
 /** Titel der Ansicht: „Dezember 2026“ bzw. „30. Nov. – 6. Dez. 2026“. */
-export function rangeTitle(view: "month" | "week", d: Date): string {
+export function rangeTitle(view: "month" | "week" | "day", d: Date): string {
   if (view === "month") return `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
+  if (view === "day") return `${WEEKDAYS[(d.getDay() + 6) % 7]}, ${d.getDate()}. ${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
   const s = startOfWeek(d);
   const e = addDays(s, 6);
   const short = (x: Date) => `${x.getDate()}. ${MONTH_NAMES[x.getMonth()]!.slice(0, 3)}.`;
@@ -88,4 +89,28 @@ export function whenLabel(v: { allDay: boolean; start: number; end: number; star
   return sameDay(s, e)
     ? `${fmt(s)}, ${isoTime(s)}–${isoTime(e)}`
     : `${fmt(s)}, ${isoTime(s)} – ${fmt(e)}, ${isoTime(e)}`;
+}
+
+/** Uhrzeit (Minuten ab Mitternacht) an einem Tag; 1440 = Mitternacht danach. */
+export function atMinutes(day: Date, minutes: number): Date {
+  const d = startOfDay(day);
+  d.setMinutes(minutes);
+  return d;
+}
+
+/** Zeitraum aus Klick (eine Position) oder Ziehen (zwei Positionen) im
+ *  Stundenraster, in Minuten ab Mitternacht. Klick: ab der Position auf
+ *  `step` abgerundet, Dauer `dflt`. Ziehen: Beginn abgerundet, Ende
+ *  gerundet, mindestens ein Schritt. Immer innerhalb des Tages. */
+export function slotMinutes(from: number, to: number | null, step = 15, dflt = 60): { start: number; end: number } {
+  const clamp = (m: number) => Math.min(Math.max(m, 0), 1440);
+  if (to === null) {
+    const start = Math.min(Math.floor(clamp(from) / step) * step, 1440 - step);
+    return { start, end: Math.min(start + dflt, 1440) };
+  }
+  const lo = clamp(Math.min(from, to));
+  const hi = clamp(Math.max(from, to));
+  const start = Math.min(Math.floor(lo / step) * step, 1440 - step);
+  const end = Math.min(Math.max(Math.round(hi / step) * step, start + step), 1440);
+  return { start, end };
 }

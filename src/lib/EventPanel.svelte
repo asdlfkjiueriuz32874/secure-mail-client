@@ -9,6 +9,7 @@
   let {
     itemId,
     day,
+    slot = null,
     calendars,
     onclose,
     onchanged,
@@ -16,6 +17,8 @@
   }: {
     itemId: number | null;
     day: Date | null;
+    /** Neuer Termin: vorgegebener Zeitraum (Klick/Ziehen im Kalender). */
+    slot?: { start: Date; end: Date } | null;
     calendars: api.DavCollection[];
     onclose: () => void;
     /** Nach Speichern/Löschen: neue ID oder null (gelöscht). */
@@ -84,10 +87,17 @@
       item = null;
       editing = true;
       fill(null);
-      const d = day ?? new Date();
-      sDate = eDate = isoDate(d);
-      sTime = "09:00";
-      eTime = "10:00";
+      if (slot) {
+        sDate = isoDate(slot.start);
+        sTime = isoTime(slot.start);
+        eDate = isoDate(slot.end);
+        eTime = isoTime(slot.end);
+      } else {
+        const d = day ?? new Date();
+        sDate = eDate = isoDate(d);
+        sTime = "09:00";
+        eTime = "10:00";
+      }
       collectionId = writable[0]?.id ?? null;
     }
   });
@@ -284,8 +294,9 @@
         <label>Notiz <textarea bind:value={description} rows="5" maxlength="10000"></textarea></label>
         {#if !item}
           <label>Kalender
-            <select bind:value={collectionId}>
-              {#each calendars as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
+            <select bind:value={collectionId} data-testid="kalender-wahl">
+              <!-- Nur beschreibbare Kalender (keine Abos) -->
+              {#each writable as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
             </select>
           </label>
         {/if}
