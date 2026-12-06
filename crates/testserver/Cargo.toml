@@ -10,6 +10,8 @@ publish = false
 
 [dependencies]
 futures = "0.3"
+# Prüfung der Digest-Anmeldung (RFC 7616) im nachgestellten DAV-Server.
+md-5 = "0.10"
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = "1"

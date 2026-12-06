@@ -1062,3 +1062,70 @@ impl From<&String> for ContactInputOf {
         })
     }
 }
+
+// ---------------------------------------------------------------------------
+// Digest-Anmeldung (Issue #96, z. B. all-inkl CalDAV): Basic wird mit 401
+// und `WWW-Authenticate: Digest …` abgelehnt.
+
+#[tokio::test]
+async fn digest_anmeldung_suche_und_abgleich() {
+    let e = env().await;
+    e.server.require_digest(testserver::http::Digest::new(
+        "alice@example.org",
+        &e.password,
+    ));
+    let client = e.client();
+    let id = e.account();
+    dav::sync_account(&client, &e.db, &id).await.unwrap();
+    let colls = e.db.run(|c| store::list_collections(c)).unwrap();
+    assert_eq!(colls.len(), 2);
+    let reqs = e.server.requests();
+    // Erste Anfrage mit Basic (abgelehnt), danach nur noch Digest.
+    assert!(
+        reqs[0]
+            .header("authorization")
+            .is_some_and(|a| a.starts_with("Basic "))
+    );
+    assert!(reqs[1..].iter().all(|r| {
+        r.header("authorization")
+            .is_some_and(|a| a.starts_with("Digest "))
+    }));
+    // Zähler steigt (nc), Passwort steht nie im Klartext in einer Kopfzeile.
+    let nc: Vec<&str> = reqs[1..]
+        .iter()
+        .filter_map(|r| r.header("authorization"))
+        .filter_map(|a| a.split(", ").find_map(|p| p.strip_prefix("nc=")))
+        .collect();
+    assert!(nc.len() >= 3 && nc[0] == "00000001" && nc[1] == "00000002");
+    assert!(
+        reqs.iter()
+            .all(|r| !r.headers.iter().any(|(_, v)| v.contains(&e.password)))
+    );
+}
+
+#[tokio::test]
+async fn digest_abgelaufene_nonce_wird_erneuert() {
+    let e = env().await;
+    let mut d = testserver::http::Digest::new("alice@example.org", &e.password);
+    d.rotate_after = Some(2);
+    e.server.require_digest(d);
+    let id = e.account();
+    dav::sync_account(&e.client(), &e.db, &id).await.unwrap();
+    assert_eq!(e.db.run(|c| store::list_collections(c)).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn digest_falsches_passwort_wird_abgelehnt() {
+    let e = env().await;
+    // Anderes, zur Laufzeit erzeugtes Passwort als das des Clients.
+    let anderes = testserver::random_secret();
+    assert_ne!(anderes, e.password);
+    e.server
+        .require_digest(testserver::http::Digest::new("alice@example.org", &anderes));
+    assert!(matches!(
+        e.client().discover().await,
+        Err(Error::LoginRejected)
+    ));
+    // Höchstens: Basic, Digest – dann Abbruch (keine Schleife).
+    assert_eq!(e.server.requests().len(), 2);
+}

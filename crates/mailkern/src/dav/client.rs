@@ -111,7 +111,15 @@ pub struct DavClient {
     base: Url,
     username: String,
     password: Zeroizing<String>,
+    /// Digest-Zustand (Nonce, Zähler), sobald der Server Digest verlangt
+    /// (RFC 7616; z. B. all-inkl für CalDAV, Issue #96). Danach wird nur
+    /// noch Digest gesendet, kein Basic mehr.
+    digest: std::sync::Mutex<Option<http_auth::digest::DigestClient>>,
 }
+
+/// Höchstzahl neuer Digest-Aufforderungen je Anfrage (erste Aufforderung,
+/// abgelaufene Nonce).
+const MAX_DIGEST_RETRIES: u32 = 2;
 
 impl DavClient {
     pub fn new(
@@ -135,7 +143,55 @@ impl DavClient {
             base,
             username: username.to_owned(),
             password,
+            digest: std::sync::Mutex::new(None),
         })
+    }
+
+    /// `Authorization` für Digest, falls der Server Digest verlangt hat.
+    fn digest_header(&self, method: &str, url: &Url, body: &[u8]) -> Result<Option<String>> {
+        let mut guard = self.digest.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(d) = guard.as_mut() else {
+            return Ok(None);
+        };
+        let uri = match url.query() {
+            Some(q) => format!("{}?{q}", url.path()),
+            None => url.path().to_owned(),
+        };
+        d.respond(&http_auth::PasswordParams {
+            username: &self.username,
+            password: &self.password,
+            uri: &uri,
+            method,
+            body: Some(body),
+        })
+        .map(Some)
+        .map_err(|_| Error::Protocol)
+    }
+
+    /// Wertet eine 401 aus: Bietet der Server Digest an, wird der Zustand
+    /// übernommen und `true` zurückgegeben (Anfrage wiederholen). Hatten
+    /// wir schon Digest, nur bei abgelaufener Nonce (`stale=true`); sonst
+    /// sind die Zugangsdaten falsch.
+    fn accept_digest(&self, headers: &reqwest::header::HeaderMap) -> bool {
+        let mut guard = self.digest.lock().unwrap_or_else(|e| e.into_inner());
+        let had = guard.is_some();
+        for v in headers.get_all(reqwest::header::WWW_AUTHENTICATE) {
+            let Ok(v) = v.to_str() else { continue };
+            let Ok(challenges) = http_auth::parse_challenges(v) else {
+                continue;
+            };
+            for c in &challenges {
+                let Ok(d) = http_auth::digest::DigestClient::try_from(c) else {
+                    continue;
+                };
+                if had && !d.stale() {
+                    return false;
+                }
+                *guard = Some(d);
+                return true;
+            }
+        }
+        false
     }
 
     pub fn base(&self) -> &Url {
@@ -166,14 +222,18 @@ impl DavClient {
     ) -> Result<Resp> {
         let method = Method::from_bytes(method.as_bytes()).map_err(|_| Error::Protocol)?;
         let mut url = url;
-        for _ in 0..=MAX_REDIRECTS {
+        let mut redirects = 0;
+        let mut digest_retries = 0;
+        loop {
             if url.origin() != self.base.origin() {
                 return Err(Error::DavRedirect);
             }
-            let mut req = self
-                .http
-                .request(method.clone(), url.clone())
-                .basic_auth(&self.username, Some(self.password.as_str()));
+            let body_bytes = body.as_ref().map(|(b, _)| b.as_bytes()).unwrap_or(&[]);
+            let mut req = self.http.request(method.clone(), url.clone());
+            req = match self.digest_header(method.as_str(), &url, body_bytes)? {
+                Some(h) => req.header(reqwest::header::AUTHORIZATION, h),
+                None => req.basic_auth(&self.username, Some(self.password.as_str())),
+            };
             if let Some(d) = depth {
                 req = req.header("Depth", d);
             }
@@ -195,7 +255,19 @@ impl DavClient {
                 if next.origin() != self.base.origin() {
                     return Err(Error::DavRedirect);
                 }
+                redirects += 1;
+                if redirects > MAX_REDIRECTS {
+                    return Err(Error::DavRedirect);
+                }
                 url = next;
+                continue;
+            }
+            if status == StatusCode::UNAUTHORIZED
+                && digest_retries < MAX_DIGEST_RETRIES
+                && self.accept_digest(resp.headers())
+            {
+                // Gleiche Anfrage mit Digest wiederholen (nur dieselbe Origin).
+                digest_retries += 1;
                 continue;
             }
             if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
@@ -219,7 +291,6 @@ impl DavClient {
                 body: out,
             });
         }
-        Err(Error::DavRedirect)
     }
 
     async fn propfind(
