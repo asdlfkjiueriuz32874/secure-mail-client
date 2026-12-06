@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
   import * as api from "./api";
   import { fingerprint, keyProblemLabel, size as fmtSize, splitRecipients, textToHtml, type ComposeDraft } from "./format";
   import HtmlEditor from "./HtmlEditor.svelte";
@@ -191,18 +191,61 @@
   );
 
   let attaching = $state(false);
+  // Hinweis zu abgelehnten Dateien (Duplikate, leer, zu groß).
+  let attachNote = $state("");
+  // Dateien werden gerade über das Fenster gezogen.
+  let dragging = $state(false);
+
+  /** Neue Anhänge übernehmen; Duplikate (gleicher Name und Größe) werden
+   *  wieder entfernt und gemeldet. */
+  async function addAttachments(neu: api.AttachmentRef[], errors: string[] = []) {
+    const notes = [...errors];
+    const seen = new Set(attachments.map((a) => `${a.name}\u0000${a.size}`));
+    const keep: typeof attachments = [];
+    for (const a of neu) {
+      const key = `${a.name}\u0000${a.size}`;
+      if (seen.has(key)) {
+        notes.push(`${a.name}: ist bereits angehängt.`);
+        api.removeAttachment(accountId, a.id).catch(() => {});
+        continue;
+      }
+      seen.add(key);
+      keep.push(a);
+    }
+    attachments = [...attachments, ...keep];
+    attachNote = notes.join(" ");
+  }
+
   async function attach() {
     attaching = true;
     error = "";
+    attachNote = "";
     try {
-      const neu = await api.pickAttachments(accountId);
-      attachments = [...attachments, ...neu];
+      await addAttachments(await api.pickAttachments(accountId));
     } catch (e) {
       error = api.errorText(e);
     } finally {
       attaching = false;
     }
   }
+
+  // Abgelegte Dateien: Das System meldet die Pfade dem Kern, der sie liest
+  // und im Tresor ablegt; hier kommen nur Nummer, Name und Größe an.
+  onMount(() => {
+    const noop = () => {};
+    api.setComposeDrop(accountId).catch(noop);
+    const unlisten = [
+      api.onAttachmentsDropped((e) => {
+        dragging = false;
+        if (e.accountId === accountId) void addAttachments(e.attachments, e.errors);
+      }),
+      api.onFileDrag((over) => (dragging = over)),
+    ].map((p) => p.catch(() => noop));
+    return () => {
+      api.setComposeDrop(null).catch(noop);
+      for (const u of unlisten) void u.then((f) => f());
+    };
+  });
   async function detach(id: number) {
     attachments = attachments.filter((a) => a.id !== id);
     try {
@@ -354,9 +397,20 @@
   {/if}
 
   <div class="atts" data-testid="anhaenge">
-    <button type="button" class="small secondary" onclick={attach} disabled={attaching || busy} data-testid="datei-anhaengen">
-      <Icon name="clip" size="s" />{attaching ? "Wird angehängt …" : "Datei anhängen …"}
+    <button
+      type="button"
+      class="dropzone"
+      class:active={dragging}
+      onclick={attach}
+      disabled={attaching || busy}
+      aria-describedby="dropzone-hinweis"
+      data-testid="datei-anhaengen"
+    >
+      <Icon name="clip" size="s" />
+      <span>{attaching ? "Wird angehängt …" : dragging ? "Loslassen zum Anhängen" : "Dateien hierher ziehen oder klicken"}</span>
     </button>
+    <small class="hint" id="dropzone-hinweis">Mehrere Dateien möglich, je höchstens 20 MB, zusammen höchstens 20 MB.</small>
+    {#if attachNote}<p class="warning" role="status" data-testid="anhang-hinweis">{attachNote}</p>{/if}
     {#if attachments.length > 0}
       <ul aria-label="Anhänge">
         {#each attachments as a (a.id)}
@@ -532,10 +586,43 @@
     color: var(--ok);
   }
   .atts {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+    display: grid;
     gap: var(--sp-2);
+  }
+  /* Ablagefläche für Anhänge: gestrichelter Rahmen, beim Ziehen Akzent. */
+  .dropzone {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+    width: 100%;
+    min-height: 56px;
+    padding: var(--sp-3);
+    border: 1.5px dashed var(--line-strong);
+    border-radius: var(--radius-m);
+    background: var(--bg-field);
+    color: var(--text-2);
+    font: inherit;
+    font-size: var(--fs-s);
+    cursor: pointer;
+    box-shadow: none;
+  }
+  .dropzone:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--text-2);
+  }
+  .dropzone.active {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .dropzone:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .atts .hint,
+  .atts .warning {
+    margin: 0;
   }
   .atts ul {
     display: flex;

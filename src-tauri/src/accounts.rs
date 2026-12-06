@@ -433,3 +433,27 @@ pub fn account_signature_set(
         .run(|c| mailkern::account::set_signature(c, &account_id, &text))
         .map_err(|e| e.to_string())
 }
+
+/// Betreff verschlüsselter Nachrichten außen verbergen (je Konto).
+#[tauri::command]
+pub fn account_protect_subject_get(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+) -> CmdResult<bool> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| mailkern::account::protect_subject(c, &account_id))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn account_protect_subject_set(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    on: bool,
+) -> CmdResult<()> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| mailkern::account::set_protect_subject(c, &account_id, on))
+        .map_err(|e| e.to_string())
+}
