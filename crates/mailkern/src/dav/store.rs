@@ -18,10 +18,13 @@ pub struct DavAccount {
     pub url: String,
     pub username: String,
     pub last_sync: Option<i64>,
-    /// Abgleich-Takt in Minuten (1, 5, 10, 30 oder 60).
+    /// Abgleich-Takt in Minuten (1, 5, 10, 30 oder 60; bei Abos
+    /// 15, 30, 60, 180, 360 oder 1440).
     pub sync_minutes: u32,
     /// Nur auf diesem Gerät (kein Server, nie abgeglichen).
     pub local: bool,
+    /// Abonnierter Kalender (iCal-Adresse, nur lesbar).
+    pub subscription: bool,
 }
 
 /// Erlaubte Abgleich-Takte in Minuten.
@@ -65,12 +68,16 @@ fn account_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DavAccount> {
         last_sync: r.get(4)?,
         sync_minutes: r.get(5)?,
         local: r.get(6)?,
+        subscription: r.get(7)?,
     })
 }
 
 pub fn get_account(conn: &Connection, id: &str) -> Result<DavAccount> {
     conn.query_row(
-        "SELECT id, name, url, username, last_sync, sync_minutes, local FROM dav_accounts WHERE id = ?1",
+        "SELECT id, name, url, username, last_sync,
+                CASE WHEN subscription = 1 THEN refresh_minutes ELSE sync_minutes END,
+                local, subscription
+         FROM dav_accounts WHERE id = ?1",
         [id],
         account_row,
     )
@@ -81,8 +88,10 @@ pub fn get_account(conn: &Connection, id: &str) -> Result<DavAccount> {
 /// DAV-Konten mit Server (ohne das Konto für Daten nur auf diesem Gerät).
 pub fn list_accounts(conn: &Connection) -> Result<Vec<DavAccount>> {
     let mut st = conn.prepare(
-        "SELECT id, name, url, username, last_sync, sync_minutes, local FROM dav_accounts
-         WHERE local = 0 ORDER BY created, name",
+        "SELECT id, name, url, username, last_sync,
+                CASE WHEN subscription = 1 THEN refresh_minutes ELSE sync_minutes END,
+                local, subscription
+         FROM dav_accounts WHERE local = 0 ORDER BY created, name",
     )?;
     Ok(st
         .query_map([], account_row)?
@@ -97,14 +106,21 @@ pub fn delete_account(conn: &Connection, id: &str) -> Result<()> {
 }
 
 pub fn set_sync_minutes(conn: &Connection, id: &str, minutes: u32) -> Result<()> {
-    if !SYNC_MINUTES.contains(&minutes) {
+    let acc = get_account(conn, id)?;
+    let allowed: &[u32] = if acc.subscription {
+        &super::subscription::REFRESH_MINUTES
+    } else {
+        &SYNC_MINUTES
+    };
+    if !allowed.contains(&minutes) {
         return Err(Error::InvalidInput("Abgleich-Takt ist ungültig"));
     }
-    if conn.execute(
-        "UPDATE dav_accounts SET sync_minutes = ?2 WHERE id = ?1",
-        params![id, minutes],
-    )? == 0
-    {
+    let sql = if acc.subscription {
+        "UPDATE dav_accounts SET refresh_minutes = ?2 WHERE id = ?1"
+    } else {
+        "UPDATE dav_accounts SET sync_minutes = ?2 WHERE id = ?1"
+    };
+    if conn.execute(sql, params![id, minutes])? == 0 {
         return Err(Error::AccountNotFound);
     }
     Ok(())
@@ -168,12 +184,15 @@ pub struct CollectionView {
     pub count: i64,
     /// Nur auf diesem Gerät.
     pub local: bool,
+    /// Nur lesbar (abonnierter Kalender).
+    pub readonly: bool,
 }
 
 pub fn list_collections(conn: &Connection) -> Result<Vec<CollectionView>> {
     let mut st = conn.prepare(
         "SELECT c.id, c.account_id, c.kind, c.name, c.color, c.enabled,
-                (SELECT count(*) FROM dav_items i WHERE i.collection_id = c.id), a.local
+                (SELECT count(*) FROM dav_items i WHERE i.collection_id = c.id), a.local,
+                a.subscription
          FROM dav_collections c JOIN dav_accounts a ON a.id = c.account_id
          WHERE a.active = 1
          ORDER BY a.local DESC, a.created, c.kind, c.name",
@@ -192,6 +211,7 @@ pub fn list_collections(conn: &Connection) -> Result<Vec<CollectionView>> {
                 enabled: r.get(5)?,
                 count: r.get(6)?,
                 local: r.get(7)?,
+                readonly: r.get(8)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
@@ -220,6 +240,19 @@ pub struct Collection {
     pub local: bool,
     /// Letzter `sync-token` (RFC 6578), falls der Server ihn anbietet.
     pub sync_token: Option<String>,
+    /// Abonnierter Kalender: nur lesbar, nie per DAV abgeglichen.
+    pub subscription: bool,
+}
+
+impl Collection {
+    /// Sperrt Änderungen durch den Nutzer an abonnierten Kalendern.
+    pub fn require_writable(&self) -> Result<()> {
+        if self.subscription {
+            Err(Error::InvalidInput("Abonnierte Kalender sind nur lesbar"))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 fn collection_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Collection> {
@@ -232,12 +265,13 @@ fn collection_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Collection> {
         ctag: r.get(4)?,
         local: r.get(5)?,
         sync_token: r.get(6)?,
+        subscription: r.get(7)?,
     })
 }
 
 pub fn collection(conn: &Connection, id: i64) -> Result<Collection> {
     conn.query_row(
-        "SELECT c.id, c.account_id, c.kind, c.href, c.ctag, a.local, c.sync_token
+        "SELECT c.id, c.account_id, c.kind, c.href, c.ctag, a.local, c.sync_token, a.subscription
          FROM dav_collections c JOIN dav_accounts a ON a.id = c.account_id WHERE c.id = ?1",
         [id],
         collection_row,
@@ -248,7 +282,7 @@ pub fn collection(conn: &Connection, id: i64) -> Result<Collection> {
 
 pub fn collections_of(conn: &Connection, account_id: &str) -> Result<Vec<Collection>> {
     let mut st = conn.prepare(
-        "SELECT c.id, c.account_id, c.kind, c.href, c.ctag, a.local, c.sync_token
+        "SELECT c.id, c.account_id, c.kind, c.href, c.ctag, a.local, c.sync_token, a.subscription
          FROM dav_collections c JOIN dav_accounts a ON a.id = c.account_id
          WHERE c.account_id = ?1",
     )?;
@@ -493,6 +527,8 @@ fn write_fields(conn: &Connection, id: i64, kind: CollectionKind, raw: &str) -> 
 
 /// Neuer Eintrag, lokal angelegt; wird beim nächsten Senden übertragen.
 pub fn local_create(conn: &Connection, coll: &Collection, href: &str, raw: &str) -> Result<i64> {
+    coll.require_writable()?;
+
     if raw.len() > ical::MAX_OBJECT {
         return Err(Error::MessageTooLarge);
     }
@@ -508,6 +544,8 @@ pub fn local_create(conn: &Connection, coll: &Collection, href: &str, raw: &str)
 /// Lokale Änderung vormerken. Die Serverfassung bleibt als Grundlage für
 /// das Zusammenführen erhalten.
 pub fn local_update(conn: &Connection, item: &Item, raw: &str) -> Result<()> {
+    item.collection.require_writable()?;
+
     if raw.len() > ical::MAX_OBJECT {
         return Err(Error::MessageTooLarge);
     }
@@ -525,6 +563,8 @@ pub fn local_update(conn: &Connection, item: &Item, raw: &str) -> Result<()> {
 /// Lokales Löschen vormerken. Nie gesendete Einträge verschwinden sofort.
 /// Gibt `true` zurück, wenn der Eintrag noch an den Server gemeldet werden muss.
 pub fn local_delete(conn: &Connection, item: &Item) -> Result<bool> {
+    item.collection.require_writable()?;
+
     if item.pending == Some(Pending::Create) {
         delete_item(conn, item.id)?;
         return Ok(false);
@@ -707,8 +747,8 @@ pub fn events_between(
             out.push(EventOccurrence {
                 item_id: id,
                 collection_id: cid,
-                title: e.summary.clone(),
-                location: e.location.clone(),
+                title: o.summary.unwrap_or_else(|| e.summary.clone()),
+                location: o.location.unwrap_or_else(|| e.location.clone()),
                 start: o.start,
                 end: o.end,
                 all_day: e.all_day(),
@@ -907,6 +947,8 @@ fn require_local(coll: &Collection) -> Result<()> {
 
 /// Neuer Eintrag in einer lokalen Sammlung (sofort gültig, nichts vorgemerkt).
 pub fn local_store_new(conn: &Connection, coll: &Collection, uid: &str, raw: &str) -> Result<i64> {
+    coll.require_writable()?;
+
     require_local(coll)?;
     let ext = match coll.kind {
         CollectionKind::Calendar => "ics",
@@ -917,6 +959,8 @@ pub fn local_store_new(conn: &Connection, coll: &Collection, uid: &str, raw: &st
 
 /// Geänderte Fassung eines lokalen Eintrags.
 pub fn local_store_update(conn: &Connection, item: &Item, raw: &str) -> Result<()> {
+    item.collection.require_writable()?;
+
     require_local(&item.collection)?;
     if raw.len() > ical::MAX_OBJECT {
         return Err(Error::MessageTooLarge);
@@ -926,6 +970,8 @@ pub fn local_store_update(conn: &Connection, item: &Item, raw: &str) -> Result<(
 
 /// Lokalen Eintrag löschen.
 pub fn local_store_delete(conn: &Connection, item: &Item) -> Result<()> {
+    item.collection.require_writable()?;
+
     require_local(&item.collection)?;
     delete_item(conn, item.id)
 }
@@ -1069,9 +1115,11 @@ pub fn set_invite_calendar(conn: &Connection, account_id: &str, id: Option<i64>)
             )?;
         }
         Some(id) => {
-            if collection(conn, id)?.kind != CollectionKind::Calendar {
+            let coll = collection(conn, id)?;
+            if coll.kind != CollectionKind::Calendar {
                 return Err(Error::InvalidInput("Kein Kalender"));
             }
+            coll.require_writable()?;
             conn.execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value",

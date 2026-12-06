@@ -50,14 +50,29 @@ npm run tauri build    # Installer bauen (unsigniert)
 
 ## Testbuilds installieren
 
-Die CI-Builds sind unsigniert (Signatur erst ab Pilot). Download unter „Actions“ → Lauf → „Artifacts“.
+Die Builds sind unsigniert (Signatur erst ab Pilot). Download unter „Releases“ oder „Actions“ → Lauf → „Artifacts“.
 
 - **macOS** (Intel und Apple Silicon): `Secure-Mailclient-macOS-universal.tar.gz` entpacken (Doppelklick), dann im Terminal die Quarantäne-Markierung entfernen und per Rechtsklick → „Öffnen“ starten:
   ```sh
   xattr -dr com.apple.quarantine "Secure Mailclient.app"
   ```
 - **Windows:** `*-setup.exe` ausführen; SmartScreen warnt, „Weitere Informationen“ → „Trotzdem ausführen“.
-- **Linux:** `.deb` mit `sudo apt install ./<datei>.deb` installieren.
+- **Linux** – drei Wege:
+  - **.deb (mit root):** `sudo apt install ./<datei>.deb`
+  - **AppImage (ohne root):** `chmod +x Secure-Mailclient-*.AppImage`, dann starten. Fehlt FUSE (Meldung „dlopen(): error loading libfuse.so.2“), so starten: `./Secure-Mailclient-*.AppImage --appimage-extract-and-run`
+  - **tar.gz (ohne root, mit Startmenü-Eintrag):** entpacken, dann `./install.sh` im entpackten Ordner. Installiert nach `~/.local/bin`, `~/.local/share/applications` und `~/.local/share/icons`. Erneutes Ausführen aktualisiert. Entfernen: `./install.sh --uninstall` (Einstellungen und Tresor bleiben).
+
+  AppImage und tar.gz brauchen WebKitGTK 4.1 auf dem System (Debian/Ubuntu: `libwebkit2gtk-4.1-0`).
+
+## Releases
+
+Versionen vergibt der Workflow `release.yml` mit [H2-invent/action-compute-tag](https://github.com/H2-invent/action-compute-tag) (kein Upmerge):
+
+- **Pull Request gegen `main`:** Vorschau-Version `<letzter Tag>-<run_id>` in der Zusammenfassung des Laufs; kein Tag, kein Release.
+- **Merge nach `main`:** nächste Patch-Version (aus `release/X.Y`: `X.Y.0`). Gebaut werden `.deb`, AppImage, tar.gz, Windows-Setup und macOS-tar.gz; danach Tag `X.Y.Z` und GitHub-Release (Vorabversion, unsigniert) mit SHA-256-Prüfsummen.
+- **Manuell** („Actions“ → „Release“ → „Run workflow“ auf `main`): Vorschau-Build aller Dateien als Artefakte, ohne Tag.
+
+Die App-Version setzt der Build; `tauri.conf.json` bleibt `0.0.0`. Erster Tag: `0.1.0`.
 
 ## Mitarbeit
 

@@ -46,13 +46,10 @@
     | { kind: "drafts"; accountId: string }
     | { kind: "outbox"; accountId: string };
 
-  // Rechter Bereich: Lesen, Schreiben, Entwürfe oder Postausgang.
-  let pane = $state<
-    | { kind: "read" }
-    | { kind: "compose"; accountId: string; draft: ComposeDraft }
-    | { kind: "outbox"; accountId: string }
-    | { kind: "drafts"; accountId: string }
-  >({ kind: "read" });
+  // Rechter Bereich: Lesen oder Schreiben.
+  let pane = $state<{ kind: "read" } | { kind: "compose"; accountId: string; draft: ComposeDraft }>({ kind: "read" });
+  // Postausgang oder lokale Entwürfe stehen in der Liste (statt eines Ordners).
+  let special = $state<{ kind: "drafts" | "outbox"; accountId: string } | null>(null);
 
   let accounts = $state<api.Account[]>([]);
   let folders = $state<Record<string, api.Folder[]>>({});
@@ -219,21 +216,24 @@
   );
 
   const current = $derived<Place | null>(
-    pane.kind === "drafts" || pane.kind === "outbox"
-      ? { kind: pane.kind, accountId: pane.accountId }
-      : selected
-        ? { kind: "folder", ...selected }
-        : null,
+    special ? { ...special } : selected ? { kind: "folder", ...selected } : null,
   );
 
   const folder = $derived(selected ? folders[selected.accountId]?.find((f) => f.id === selected!.folderId) : undefined);
   const account = $derived(selected ? accounts.find((a) => a.id === selected!.accountId) : undefined);
-  const listTitle = $derived(folder ? folderLabel(folder) : "Nachrichten");
+  const specialAccount = $derived(special ? accounts.find((a) => a.id === special!.accountId) : undefined);
+  const listTitle = $derived(
+    special ? (special.kind === "outbox" ? "Postausgang" : "Entwürfe (lokal)") : folder ? folderLabel(folder) : "Nachrichten",
+  );
   const listSubtitle = $derived(
-    account ? `${account.name}${folder && folder.unread > 0 ? ` · ${folder.unread} ungelesen` : ""}` : "",
+    special
+      ? (specialAccount?.name ?? "")
+      : account
+        ? `${account.name}${folder && folder.unread > 0 ? ` · ${folder.unread} ungelesen` : ""}`
+        : "",
   );
 
-  // Schreiben, Entwürfe und Postausgang brauchen den Lesebereich.
+  // Schreiben braucht den Lesebereich.
   function showPane(p: typeof pane) {
     pane = p;
     if (p.kind !== "read" && prefs.readerCollapsed) prefs.setReaderCollapsed(false);
@@ -426,6 +426,7 @@
 
   async function selectFolder(accountId: string, folderId: number, save = true) {
     pane = { kind: "read" };
+    special = null;
     selected = { accountId, folderId };
     openId = null;
     openAt = null;
@@ -447,7 +448,13 @@
       const f = folders[p.accountId]?.find((x) => x.id === p.folderId);
       if (f && (f.specialUse === "sent" || f.specialUse === "trash")) void api.syncSoon(p.accountId).catch(() => {});
     } else {
-      showPane({ kind: p.kind, accountId: p.accountId });
+      // Liste zeigt Postausgang bzw. lokale Entwürfe; nichts Altes stehen lassen.
+      special = { kind: p.kind, accountId: p.accountId };
+      pane = { kind: "read" };
+      openId = null;
+      openAt = null;
+      reading = null;
+      query = "";
       if (p.kind === "outbox") void api.syncSoon(p.accountId).catch(() => {});
     }
   }
@@ -608,12 +615,28 @@
     }}
   />
 
+  {#snippet specialBody()}
+    {#if special?.kind === "outbox"}
+      {#key special.accountId}
+        <Outbox accountId={special.accountId} onpassword={() => (askPassword = special!.accountId)} />
+      {/key}
+    {:else if special?.kind === "drafts"}
+      {#key special.accountId}
+        <Drafts
+          accountId={special.accountId}
+          onOpen={(d) => showPane({ kind: "compose", accountId: special!.accountId, draft: fromStoredDraft(d) })}
+        />
+      {/key}
+    {/if}
+  {/snippet}
+
   <MessageList
     bind:this={listRef}
     {labels}
     title={listTitle}
     subtitle={listSubtitle}
-    messages={rows}
+    body={special ? specialBody : undefined}
+    messages={special ? [] : rows}
     selectedId={openId}
     readerCollapsed={prefs.readerCollapsed}
     onopen={(m) => void open(m)}
@@ -696,7 +719,7 @@
           </button>
           {#if moveOpen}
             <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-            <ul class="movelist" role="listbox" aria-label="Zielordner" tabindex="-1" onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); moveOpen = false; } }}>
+            <ul class="movelist menu" role="listbox" aria-label="Zielordner" tabindex="-1" onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); moveOpen = false; } }}>
               {#each moveTargets as f (f.id)}
                 <li role="option" aria-selected="false">
                   <button type="button" onclick={() => moveOpenTo(f.id)} data-testid="ziel-ordner">{folderLabel(f)}</button>
@@ -791,17 +814,6 @@
               onCancel={() => (pane = { kind: "read" })}
             />
           {/key}
-        {:else if pane.kind === "drafts"}
-          {#key pane.accountId}
-            <Drafts
-              accountId={pane.accountId}
-              onOpen={(d) => showPane({ kind: "compose", accountId: (pane as { accountId: string }).accountId, draft: fromStoredDraft(d) })}
-            />
-          {/key}
-        {:else if pane.kind === "outbox"}
-          {#key pane.accountId}
-            <Outbox accountId={pane.accountId} onpassword={() => (askPassword = (pane as { accountId: string }).accountId)} />
-          {/key}
         {:else if reading}
           <MessageView
             result={reading}
@@ -864,6 +876,9 @@
   .mailbox {
     display: grid;
     grid-template-columns: var(--col-sidebar) var(--col-list) auto minmax(0, 1fr);
+    /* Zeile nie höher als das Fenster: Inhalt (z. B. HTML-Rahmen) scrollt
+     * in seiner Spalte, nicht die ganze App. */
+    grid-template-rows: minmax(0, 1fr);
     height: 100%;
     min-height: 0;
     background: var(--bg-content);
@@ -901,7 +916,9 @@
   }
   .content {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: var(--sp-5) var(--sp-6);
   }
   .empty {
@@ -923,6 +940,7 @@
     position: relative;
     display: inline-flex;
   }
+  /* Aussehen aus .menu (app.css); hier nur Lage und Größe. */
   .movelist {
     position: absolute;
     top: 100%;
@@ -931,13 +949,6 @@
     min-width: 200px;
     max-height: 320px;
     overflow: auto;
-    margin: 4px 0 0;
-    padding: var(--sp-1);
-    list-style: none;
-    background: var(--bg-content);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-m);
-    box-shadow: var(--shadow-dialog);
   }
   .labelmenu {
     min-width: 220px;
@@ -972,8 +983,8 @@
     box-sizing: border-box;
     display: block;
     width: 100%;
-    padding: var(--sp-1) var(--sp-2);
-    border-radius: var(--radius-s);
+    padding: 4px 10px;
+    border-radius: 5px;
     cursor: pointer;
     color: var(--text);
   }

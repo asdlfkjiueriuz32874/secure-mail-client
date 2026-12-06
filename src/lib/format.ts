@@ -363,11 +363,26 @@ export function lastRecipientToken(field: string): string {
   return field.slice(i + 1).trim();
 }
 
+/** Adressen (klein geschrieben) der fertigen Einträge vor dem letzten. */
+export function enteredRecipients(field: string): Set<string> {
+  const i = Math.max(field.lastIndexOf(","), field.lastIndexOf(";"));
+  const found = new Set<string>();
+  if (i < 0) return found;
+  for (const part of field.slice(0, i).split(/[,;]/)) {
+    const m = part.match(/<([^<>]+)>/);
+    const a = (m ? m[1]! : part).trim().toLowerCase();
+    if (a.includes("@")) found.add(a);
+  }
+  return found;
+}
+
 /** Ersetzt den letzten Eintrag durch „Name <adresse>, “. Anführungszeichen
- *  um Namen mit Sonderzeichen, Steuerzeichen entfernt. */
+ *  um Namen mit Sonderzeichen, Steuerzeichen entfernt. Steht die Adresse
+ *  schon im Feld, wird nur der angefangene Eintrag entfernt (keine Dublette). */
 export function applyRecipient(field: string, s: { name: string; email: string }): string {
   const i = Math.max(field.lastIndexOf(","), field.lastIndexOf(";"));
   const head = i >= 0 ? field.slice(0, i + 1) + " " : "";
+  if (enteredRecipients(field).has(s.email.toLowerCase())) return head;
   // eslint-disable-next-line no-control-regex
   const name = s.name.replace(/[\u0000-\u001f"<>]/g, "").trim();
   const entry = name && name !== s.email ? (/[,;@()]/.test(name) ? `"${name}" <${s.email}>` : `${name} <${s.email}>`) : s.email;
