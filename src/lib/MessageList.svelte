@@ -75,6 +75,8 @@
   function pressRow(e: PointerEvent, m: ListRow) {
     if (!canDrag || e.button !== 0 || (e.target as HTMLElement).closest("input")) return;
     press = { id: m.id, x: e.clientX, y: e.clientY };
+    // Kein Markieren von Text, solange die Taste gedrückt ist.
+    document.addEventListener("selectstart", noSelect);
     window.addEventListener("pointermove", movePress);
     window.addEventListener("pointerup", releasePress);
     window.addEventListener("pointercancel", cancelPress);
@@ -91,6 +93,8 @@
       msgDrag.label = ids.length > 1 ? `${ids.length} Nachrichten` : listSubject(first?.subject ?? "");
       msgDrag.active = true;
       window.getSelection()?.removeAllRanges();
+      // Hand-Zeiger und keine Auswahl im ganzen Fenster (app.css).
+      document.documentElement.classList.add("msg-dragging");
     }
     msgDrag.x = e.clientX;
     msgDrag.y = e.clientY;
@@ -117,9 +121,15 @@
     }
   }
 
+  function noSelect(e: Event) {
+    e.preventDefault();
+  }
+
   function cancelPress() {
     press = null;
     resetDrag();
+    document.removeEventListener("selectstart", noSelect);
+    document.documentElement.classList.remove("msg-dragging");
     window.removeEventListener("pointermove", movePress);
     window.removeEventListener("pointerup", releasePress);
     window.removeEventListener("pointercancel", cancelPress);
@@ -711,10 +721,12 @@
     opacity: 0.85;
   }
   /* Auswahlkästchen: beim Überfahren oder während einer Mehrfachauswahl. */
+  /* Auswahlkästchen senkrecht mittig (Issue #91). */
   .pick {
     position: absolute;
     left: 5px;
-    bottom: 10px;
+    top: 50%;
+    transform: translateY(-50%);
     width: 13px;
     height: 13px;
     min-height: 0;
@@ -739,10 +751,11 @@
   .sel .dot {
     background: var(--on-accent);
   }
+  /* Fahne unten links, damit sie das mittige Auswahlkästchen nicht verdeckt. */
   .flag {
     position: absolute;
     left: 6px;
-    top: 34px;
+    bottom: 10px;
     color: var(--flag);
     display: flex;
   }

@@ -141,4 +141,17 @@ describe("Verfassen, Variante B", () => {
     expect(screen.getByRole("combobox", { name: "Cc" })).toBeTruthy();
     expect(screen.getByTestId("cc-bcc").getAttribute("aria-expanded")).toBe("true");
   });
+
+  it("ohne Beschriftung „Text“ über dem Textbereich; „Nur Text“ steht darunter (Issue #89)", async () => {
+    render(Compose, { accountId: "a", initial: { ...emptyDraft(), to: "bob@example.org" }, onDone: () => {}, onCancel: () => {} });
+    const form = document.querySelector("form.compose")!;
+    expect([...form.querySelectorAll(".lbl, span")].some((e) => e.textContent?.trim() === "Text")).toBe(false);
+    const editor = screen.getByTestId("html-editor");
+    const zeile = screen.getByTestId("nur-text-zeile");
+    // Die Checkbox folgt im Dokument nach dem Editor.
+    expect(editor.compareDocumentPosition(zeile) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await fireEvent.click(screen.getByTestId("nur-text"));
+    const text = screen.getByLabelText("Text");
+    expect(text.compareDocumentPosition(zeile) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });

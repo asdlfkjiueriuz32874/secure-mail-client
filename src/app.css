@@ -452,3 +452,16 @@ textarea:focus-visible {
   flex-wrap: wrap;
   gap: var(--sp-2);
 }
+
+/* Nachricht auf einen Ordner ziehen (MessageList, messageDrag.svelte.ts):
+   keine Textauswahl, greifende Hand; über erlaubten Zielordnern Zeigehand. */
+html.msg-dragging,
+html.msg-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+html.msg-dragging [data-drop-folder],
+html.msg-dragging [data-drop-folder] * {
+  cursor: pointer !important;
+}
