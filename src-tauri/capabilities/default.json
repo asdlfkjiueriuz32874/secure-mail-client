@@ -71,6 +71,7 @@
     "allow-dav-item",
     "allow-dav-save-event",
     "allow-dav-save-contact",
+    "allow-dav-contact-key-import",
     "allow-dav-delete-item",
     "allow-dav-resolve-conflict",
     "allow-dav-set-sync-interval",
