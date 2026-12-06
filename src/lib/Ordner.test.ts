@@ -75,6 +75,32 @@ describe("Ordner anlegen", () => {
   });
 });
 
+describe("Ordnerbaum (Issue #79)", () => {
+  it("Unterordner des Posteingangs stehen eingerückt direkt unter dem Posteingang", async () => {
+    const vorher = ordner;
+    const f = (id: number, name: string, specialUse: string | null = null) => ({
+      id, name, displayName: name, delimiter: "/", specialUse, selectable: true, total: 0, unread: 0,
+    });
+    ordner = [
+      f(1, "INBOX", "inbox"), f(2, "Archiv", "archive"), f(5, "Kunden"),
+      f(6, "INBOX/Projekte"), f(7, "INBOX/Projekte/Müller"), f(8, "Archiv/2025"), f(9, "Kunden/Alt"),
+    ];
+    try {
+      render(Mailbox);
+      await screen.findByText("Angebot");
+      const items = [...screen.getByRole("list", { name: "Ordner von Alice" }).querySelectorAll(".item")];
+      // Ohne die lokalen Einträge (Entwürfe, Postausgang).
+      const zeilen = items
+        .map((el) => [el.querySelector(".lbl")?.textContent?.trim(), (el as HTMLElement).style.getPropertyValue("--depth")])
+        .filter((z) => z[0] !== "Entwürfe (lokal)" && z[0] !== "Postausgang");
+      expect(zeilen.map((z) => z[0])).toEqual(["Posteingang", "Projekte", "Müller", "Archiv", "2025", "Kunden", "Alt"]);
+      expect(zeilen.map((z) => z[1])).toEqual(["0", "1", "2", "0", "1", "0", "1"]);
+    } finally {
+      ordner = vorher;
+    }
+  });
+});
+
 // Ziehen mit Pointer-Ereignissen (HTML5-Drag-&-Drop kommt im Tauri-Fenster
 // nicht an, weil Tauri Datei-Drops nativ abfängt; Issue #75).
 describe("Ziehen auf einen Ordner", () => {
