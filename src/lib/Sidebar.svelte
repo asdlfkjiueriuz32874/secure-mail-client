@@ -99,7 +99,16 @@
     return n;
   };
 
-  type Node = { f: api.Folder; depth: number; label: string; hasChildren: boolean; hidden: boolean };
+  type Node = {
+    f: api.Folder;
+    depth: number;
+    label: string;
+    hasChildren: boolean;
+    hidden: boolean;
+    /** Danach folgen „Entwürfe (lokal)“ und „Postausgang“: letzter Eintrag
+     *  des Posteingangs samt Unterordnern. */
+    localAfter: boolean;
+  };
 
   /** Ordner als Baum (Sonderordner zuerst in Serverreihenfolge, dann alphabetisch). */
   function tree(accountId: string, list: api.Folder[]): Node[] {
@@ -148,7 +157,21 @@
     }
     placeChildren(null);
     for (const f of normal) if (!ordered.includes(f)) ordered.push(f);
-    return ordered.map((f) => {
+    // Lokale Einträge nach dem ganzen Posteingang-Teilbaum, nicht dazwischen.
+    const inInbox = (f: api.Folder): boolean => {
+      let p = parentOf(f);
+      while (p) {
+        const pf = list.find((x) => x.name === p);
+        if (!pf) return false;
+        if (pf.specialUse === "inbox") return true;
+        p = parentOf(pf);
+      }
+      return false;
+    };
+    const inbox = ordered.findIndex((f) => f.specialUse === "inbox");
+    let last = inbox;
+    while (inbox >= 0 && last + 1 < ordered.length && inInbox(ordered[last + 1]!)) last++;
+    return ordered.map((f, i) => {
       const d = f.delimiter;
       const label = f.specialUse ? folderLabel(f) : d && f.displayName.includes(d) ? f.displayName.slice(f.displayName.lastIndexOf(d) + 1) : f.displayName;
       return {
@@ -157,6 +180,7 @@
         label,
         hasChildren: list.some((x) => parentOf(x) === f.name),
         hidden: hiddenBy(f),
+        localAfter: inbox >= 0 && i === last,
       };
     });
   }
@@ -294,7 +318,8 @@
                     </button>
                   </div>
                 </li>
-                {#if n.f.specialUse === "inbox"}
+              {/if}
+              {#if n.localAfter}
                   {@const ob = { kind: "outbox", accountId: a.id } as const}
                   {@const dr = { kind: "drafts", accountId: a.id } as const}
                   <li>
@@ -313,7 +338,6 @@
                       </button>
                     </div>
                   </li>
-                {/if}
               {/if}
             {/each}
           </ul>
