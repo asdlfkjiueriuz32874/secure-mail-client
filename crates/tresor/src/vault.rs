@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -545,6 +545,10 @@ const MIGRATIONS: &[&str] = &[
          CHECK (subscription IN (0, 1));
      ALTER TABLE dav_accounts ADD COLUMN refresh_minutes INTEGER NOT NULL DEFAULT 60
          CHECK (refresh_minutes IN (15, 30, 60, 180, 360, 1440));",
+    // 18: Betreff verschlüsselter Nachrichten außen verbergen (je Konto,
+    // Standard aus: außen steht der volle Betreff).
+    "ALTER TABLE accounts ADD COLUMN protect_subject INTEGER NOT NULL DEFAULT 0
+         CHECK (protect_subject IN (0, 1));",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

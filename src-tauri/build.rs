@@ -99,6 +99,8 @@ const COMMANDS: &[&str] = &[
     "set_message_flag",
     "account_signature_get",
     "account_signature_set",
+    "account_protect_subject_get",
+    "account_protect_subject_set",
     "notify_preferences_get",
     "mark_read",
     "mail_sync_info",
