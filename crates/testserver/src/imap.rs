@@ -103,6 +103,9 @@ pub struct Mailstore {
     pub no_keywords: bool,
     /// Jedes STORE scheitert mit NO.
     pub store_fails: bool,
+    /// STORE ohne `.SILENT` meldet keine Markierungen (wie Dovecot, wenn
+    /// sich nichts ändert, oder Server, die nur über NOOP melden).
+    pub quiet_store: bool,
 }
 
 impl Default for Mailstore {
@@ -126,6 +129,7 @@ impl Default for Mailstore {
             subscribed: Vec::new(),
             no_keywords: false,
             store_fails: false,
+            quiet_store: false,
         };
         s.create("INBOX", &[]);
         s
@@ -830,10 +834,10 @@ fn uid_write(
             if st.store_fails || (st.no_keywords && flags.iter().any(|f| !f.starts_with('\\'))) {
                 return None;
             }
+            let silent = op.contains(".SILENT") || st.quiet_store;
             let mb = st.mailbox(selected);
             mb.highest_modseq += 1;
             let modseq = mb.highest_modseq;
-            let silent = op.contains(".SILENT");
             for (i, m) in mb
                 .messages
                 .iter_mut()

@@ -12,7 +12,6 @@
 //!   `labels`), höchstens 100 Labels.
 //! - Lokal erst nach Erfolg auf dem Server (wie bei Markierungen).
 
-use futures::TryStreamExt;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -214,26 +213,17 @@ pub async fn set<D: Db>(
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let op = if on { "+" } else { "-" };
-    // Ohne .SILENT: Der Server meldet die Markierungen danach. Nur wenn sie
-    // für alle Nachrichten stimmen, gilt die Änderung (manche Server lehnen
-    // eigene Schlüsselwörter ab oder speichern sie nicht dauerhaft).
-    let fetched: Vec<async_imap::types::Fetch> = match session
-        .uid_store(&set, format!("{op}FLAGS ({keyword})"))
-        .await
-    {
-        Ok(stream) => stream.try_collect().await.map_err(store_err)?,
-        Err(e) => return Err(store_err(e)),
-    };
-    let confirmed = plan.uids.iter().all(|uid| {
-        fetched.iter().any(|f| {
-            f.uid == Some(*uid)
-                && f.flags().any(|fl| match fl {
-                    async_imap::types::Flag::Custom(k) => k.eq_ignore_ascii_case(keyword),
-                    _ => false,
-                }) == on
-        })
-    });
+    // Setzen und mit eigenem FETCH prüfen (manche Server lehnen eigene
+    // Schlüsselwörter ab oder speichern sie nicht dauerhaft).
+    let confirmed = crate::actions::store_verified(
+        session,
+        &set,
+        &plan.uids,
+        keyword,
+        on,
+        |fl| matches!(fl, async_imap::types::Flag::Custom(k) if k.eq_ignore_ascii_case(keyword)),
+    )
+    .await?;
     if !confirmed {
         return Err(invalid(
             "Der Server hat das Label nicht übernommen (eigene Labels werden dort nicht unterstützt)",
@@ -250,15 +240,6 @@ pub async fn set<D: Db>(
             on,
         )
     })
-}
-
-fn store_err(e: async_imap::error::Error) -> Error {
-    match e {
-        async_imap::error::Error::No(_) | async_imap::error::Error::Bad(_) => {
-            invalid("Der Server erlaubt keine eigenen Labels in diesem Ordner")
-        }
-        other => imap_err(other),
-    }
 }
 
 /// Label lokal setzen oder entfernen.
