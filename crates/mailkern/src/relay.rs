@@ -292,7 +292,8 @@ fn record(r: &Result<()>) {
 
 type Ws = tokio_tungstenite::WebSocketStream<Conn>;
 
-async fn handshake(cfg: &RelayConfig) -> Result<Ws> {
+/// TCP (und TLS) zum Relay; `ws://` nur mit Gegenstelle auf Loopback.
+async fn connect_relay(cfg: &RelayConfig) -> Result<Conn> {
     let host = cfg.url.host_str().ok_or(Error::Protocol)?.to_owned();
     let port = cfg
         .url
@@ -311,7 +312,7 @@ async fn handshake(cfg: &RelayConfig) -> Result<Ws> {
     .map_err(|_| Error::RelayUnavailable("Zeitüberschreitung".into()))?
     .map_err(|_| Error::RelayUnavailable("nicht erreichbar".into()))?;
     let _ = tcp.set_nodelay(true);
-    let stream: Conn = if cfg.url.scheme() == "ws" {
+    Ok(if cfg.url.scheme() == "ws" {
         // Nur Loopback (parse_url); zusätzlich die tatsächliche Gegenstelle prüfen.
         let peer = tcp.peer_addr().map_err(|_| Error::Connect)?;
         if !peer.ip().is_loopback() {
@@ -320,7 +321,11 @@ async fn handshake(cfg: &RelayConfig) -> Result<Ws> {
         Box::new(tcp)
     } else {
         Box::new(tls_to_relay(cfg, &dial_host, tcp).await?)
-    };
+    })
+}
+
+async fn handshake(cfg: &RelayConfig) -> Result<Ws> {
+    let stream = connect_relay(cfg).await?;
     let mut req = cfg
         .url
         .as_str()
@@ -424,6 +429,121 @@ async fn control(ws: &mut Ws, msg: String) -> Result<()> {
         Some("limit") => Error::RelayUnavailable("zu viele Verbindungen".into()),
         _ => Error::RelayRejected("Anfrage abgelehnt"),
     })
+}
+
+// ------------------------------------------------- Konfiguration (Client)
+
+/// Höchstgröße der Antwort von `GET /v1/config` (Inhalt 256 KiB plus Kopf).
+const MAX_CONFIG_RESPONSE: usize = 256 * 1024 + 16 * 1024;
+
+/// Pfad des Config-Abrufs zur Tunnel-Adresse (`…/v1/tunnel` → `…/v1/config`).
+pub fn config_path(u: &url::Url) -> Result<String> {
+    u.path()
+        .strip_suffix("/v1/tunnel")
+        .map(|p| format!("{p}/v1/config"))
+        .ok_or(Error::InvalidInput(
+            "Relay-Adresse endet nicht auf /v1/tunnel; Konfiguration nicht abrufbar",
+        ))
+}
+
+/// Liest Status und Inhalt einer HTTP/1.x-Antwort. Ohne `chunked`
+/// (Anfrage ist HTTP/1.0); `Content-Length` wird, wenn vorhanden, beachtet.
+pub fn parse_http_response(raw: &[u8]) -> Result<(u16, &[u8])> {
+    let end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or(Error::Protocol)?;
+    let head = std::str::from_utf8(&raw[..end]).map_err(|_| Error::Protocol)?;
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().ok_or(Error::Protocol)?;
+    let mut parts = status_line.split(' ');
+    let version = parts.next().unwrap_or("");
+    if !version.starts_with("HTTP/1.") {
+        return Err(Error::Protocol);
+    }
+    let status: u16 = parts
+        .next()
+        .and_then(|c| c.parse().ok())
+        .filter(|c| (100..600).contains(c))
+        .ok_or(Error::Protocol)?;
+    let mut body = &raw[end + 4..];
+    for l in lines {
+        let Some((k, v)) = l.split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        if k.eq_ignore_ascii_case("transfer-encoding") && !v.eq_ignore_ascii_case("identity") {
+            return Err(Error::Protocol);
+        }
+        if k.eq_ignore_ascii_case("content-length") {
+            let n: usize = v.parse().map_err(|_| Error::Protocol)?;
+            if n > body.len() {
+                return Err(Error::RelayUnavailable("Antwort unvollständig".into()));
+            }
+            body = &body[..n];
+        }
+    }
+    Ok((status, body))
+}
+
+/// Lädt die Client-Konfiguration vom Relay (`GET /v1/config`, PROTOCOL.md
+/// des Relays). Gleiche Verbindung und Prüfung wie der Tunnel (TLS mit
+/// System-CA und optionalem Pin; `ws://` nur Loopback). Der Inhalt
+/// enthält Zugangsdaten und wird nur im Arbeitsspeicher gehalten.
+pub async fn fetch_config(cfg: &RelayConfig) -> Result<Zeroizing<Vec<u8>>> {
+    let path = config_path(&cfg.url)?;
+    let host = cfg.url.host_str().ok_or(Error::Protocol)?;
+    let host_header = match cfg.url.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_owned(),
+    };
+    let run = async {
+        let mut stream = connect_relay(cfg).await?;
+        let req = Zeroizing::new(format!(
+            "GET {path} HTTP/1.0\r\nHost: {host_header}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+            cfg.token.as_str()
+        ));
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .map_err(|_| Error::RelayUnavailable("Verbindung abgebrochen".into()))?;
+        stream
+            .flush()
+            .await
+            .map_err(|_| Error::RelayUnavailable("Verbindung abgebrochen".into()))?;
+        let mut raw = Zeroizing::new(Vec::new());
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = match stream.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => n,
+                // TLS ohne close_notify: Ende wie EOF behandeln, Inhalt prüft
+                // Content-Length bzw. der JSON-Parser.
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(_) => return Err(Error::RelayUnavailable("Verbindung abgebrochen".into())),
+            };
+            if raw.len() + n > MAX_CONFIG_RESPONSE {
+                return Err(Error::RelayUnavailable("Antwort zu groß".into()));
+            }
+            raw.extend_from_slice(&buf[..n]);
+        }
+        Ok(raw)
+    };
+    let raw = timeout(CONNECT_TIMEOUT, run)
+        .await
+        .map_err(|_| Error::RelayUnavailable("Zeitüberschreitung".into()))??;
+    let (status, body) = parse_http_response(&raw)?;
+    match status {
+        200 => Ok(Zeroizing::new(body.to_vec())),
+        401 => Err(Error::RelayAuth),
+        404 => Err(Error::InvalidInput(
+            "Für dieses Token liegt am Relay keine Konfiguration vor",
+        )),
+        429 => Err(Error::RelayUnavailable("zu viele Fehlversuche".into())),
+        n => Err(Error::RelayUnavailable(format!(
+            "Konfiguration nicht abrufbar (HTTP {n})"
+        ))),
+    }
 }
 
 /// Prüft Erreichbarkeit und Token (für die Statusanzeige).

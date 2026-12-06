@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-relay-managed"
+description = "Enables the relay_managed command without any pre-configured scope."
+commands.allow = ["relay_managed"]
+
+[[permission]]
+identifier = "deny-relay-managed"
+description = "Denies the relay_managed command without any pre-configured scope."
+commands.deny = ["relay_managed"]

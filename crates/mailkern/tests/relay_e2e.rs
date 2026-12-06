@@ -266,3 +266,70 @@ async fn echter_relay_lokal_ohne_tls() {
     assert_eq!(imap_srv.log().logins, 1);
     relay::set_mode(Mode::Direct);
 }
+
+/// `GET /v1/config` gegen den echten Relay (lokal ohne TLS): Config je
+/// Token, 401 mit falschem Token, 404 ohne Zuordnung.
+#[tokio::test]
+async fn echter_relay_config_abruf() {
+    let Ok(bin) = std::env::var("SMC_RELAY_BIN") else {
+        eprintln!("SMC_RELAY_BIN nicht gesetzt: übersprungen");
+        return;
+    };
+    let _g = SERIELL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let token = format!("{}{}", random_secret(), random_secret());
+    let ohne = format!("{}{}", random_secret(), random_secret());
+    let pw = random_secret();
+    let client_cfg = serde_json::json!({
+        "version": 1,
+        "accounts": [{
+            "id": "alice-mail", "name": "Alice", "email": "alice@example.org",
+            "username": "alice", "password": pw,
+            "imap": {"host": "imap.example.org", "port": 993, "security": "tls"},
+            "smtp": {"host": "smtp.example.org", "port": 465, "security": "tls"}
+        }],
+        "dav": [{"id": "alice-dav", "name": "Kalender", "url": "https://dav.example.org/", "username": "alice", "password": pw}]
+    });
+    std::fs::write(dir.path().join("alice.json"), client_cfg.to_string()).unwrap();
+    let cfg = serde_json::json!({
+        "listen": format!("127.0.0.1:{port}"),
+        "tokens": [
+            { "name": "alice", "sha256": hex(&Sha256::digest(token.as_bytes())) },
+            { "name": "ohne", "sha256": hex(&Sha256::digest(ohne.as_bytes())) }
+        ],
+        "configs": { "alice": dir.path().join("alice.json") }
+    });
+    std::fs::write(dir.path().join("relay.json"), cfg.to_string()).unwrap();
+    let _relay = Relay(
+        Command::new(bin)
+            .args(["serve", "-config"])
+            .arg(dir.path().join("relay.json"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("Relay starten"),
+    );
+    let url = format!("ws://127.0.0.1:{port}");
+    let mit = |t: &str| RelayConfig::new(&url, t, None, Trust::Platform).unwrap();
+    let mut data = None;
+    for _ in 0..50 {
+        if let Ok(d) = relay::fetch_config(&mit(&token)).await {
+            data = Some(d);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let c = mailkern::autoconfig::parse(&data.expect("Relay nicht erreichbar")).unwrap();
+    assert_eq!(c.accounts[0].password.as_str(), pw);
+    assert_eq!(c.dav[0].id, "alice-dav");
+    let falsch = format!("{}{}", random_secret(), random_secret());
+    assert!(matches!(
+        relay::fetch_config(&mit(&falsch)).await,
+        Err(Error::RelayAuth)
+    ));
+    assert!(matches!(
+        relay::fetch_config(&mit(&ohne)).await,
+        Err(Error::InvalidInput(_))
+    ));
+}

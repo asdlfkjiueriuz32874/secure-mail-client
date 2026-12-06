@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-relay-config-fetch"
+description = "Enables the relay_config_fetch command without any pre-configured scope."
+commands.allow = ["relay_config_fetch"]
+
+[[permission]]
+identifier = "deny-relay-config-fetch"
+description = "Denies the relay_config_fetch command without any pre-configured scope."
+commands.deny = ["relay_config_fetch"]
