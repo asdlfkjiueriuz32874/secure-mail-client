@@ -1,0 +1,681 @@
+//! Regeln: mehrere Bedingungen (alle/eine), mehrere Aktionen.
+//!
+//! - Bedingungen: Absender, Empfänger, Betreff, Text (enthält, ohne
+//!   Groß-/Kleinschreibung), Ordner, Label, gelesen/ungelesen. Der Text
+//!   verschlüsselter Nachrichten wird nicht geprüft (passt nie).
+//! - Aktionen: als gelesen markieren, Label setzen, als Spam (Schlüssel-
+//!   wort `$Junk`, dann in den Spam-Ordner), in Ordner verschieben. Erst
+//!   Markierungen, dann höchstens eine Verschiebung je Nachricht (erste
+//!   zutreffende Regel). Alles über die geprüften Wege (`actions`, `labels`)
+//!   – auf dem Server zuerst, lokal danach.
+//! - Ausführung: nach dem Abgleich für neue Nachrichten im Posteingang (nicht
+//!   beim ersten Abgleich eines Kontos) und auf Wunsch für einen Ordner.
+//! - Regeln und Protokoll liegen verschlüsselt im Tresor (`settings`). Das
+//!   Protokoll nennt Regel, Anzahl und Fehler, keine Betreffe oder Absender.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::imap::ImapSession;
+use crate::store::Db;
+use crate::{actions, labels, remove};
+
+const RULES: &str = "rules";
+const LOG: &str = "rules_log";
+pub const MAX_RULES: usize = 100;
+pub const MAX_CONDITIONS: usize = 10;
+pub const MAX_ACTIONS: usize = 5;
+pub const MAX_LOG: usize = 200;
+/// Höchstzahl Nachrichten je Lauf (manuell).
+pub const MAX_BATCH: u32 = 2000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Field {
+    From,
+    To,
+    Subject,
+    Text,
+    Folder,
+    Label,
+    Unread,
+    Read,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Condition {
+    pub field: Field,
+    /// Suchtext; bei `folder` die Ordner-ID, bei `label` das Schlüsselwort,
+    /// bei `unread`/`read` leer.
+    #[serde(default)]
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind",
+    deny_unknown_fields
+)]
+pub enum Action {
+    MarkRead,
+    Label { keyword: String },
+    Spam,
+    Move { folder_id: i64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Match {
+    All,
+    Any,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Rule {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub account_id: String,
+    #[serde(rename = "match")]
+    pub matching: Match,
+    pub conditions: Vec<Condition>,
+    pub actions: Vec<Action>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    pub at: i64,
+    pub rule: String,
+    pub account_id: String,
+    /// `new` (nach dem Abgleich) oder `manual`.
+    pub trigger: String,
+    pub messages: usize,
+    pub error: Option<String>,
+}
+
+fn invalid(m: &'static str) -> Error {
+    Error::InvalidInput(m)
+}
+
+fn get_json<T: for<'de> Deserialize<'de> + Default>(conn: &Connection, key: &str) -> Result<T> {
+    let v: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(v.and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default())
+}
+
+fn put_json<T: Serialize>(conn: &Connection, key: &str, v: &T) -> Result<()> {
+    let json = serde_json::to_string(v).map_err(|_| Error::Protocol)?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, json],
+    )?;
+    Ok(())
+}
+
+pub fn list(conn: &Connection) -> Result<Vec<Rule>> {
+    get_json(conn, RULES)
+}
+
+pub fn log(conn: &Connection) -> Result<Vec<LogEntry>> {
+    get_json(conn, LOG)
+}
+
+fn folder_of(conn: &Connection, account: &str, id: i64) -> Result<(String, Option<String>)> {
+    conn.query_row(
+        "SELECT name, special_use FROM folders WHERE id = ?1 AND account_id = ?2 AND selectable = 1",
+        params![id, account],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()?
+    .ok_or(invalid("Ordner der Regel gehört nicht zum Konto"))
+}
+
+/// Prüft eine Regel (Nutzereingabe) gegen Konto, Ordner und Grenzen.
+pub fn validate(conn: &Connection, r: &Rule) -> Result<()> {
+    let name = r.name.trim();
+    if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+        return Err(invalid("Regelname fehlt oder ist zu lang"));
+    }
+    crate::account::get(conn, &r.account_id)?;
+    if r.conditions.is_empty() || r.conditions.len() > MAX_CONDITIONS {
+        return Err(invalid("1 bis 10 Bedingungen"));
+    }
+    if r.actions.is_empty() || r.actions.len() > MAX_ACTIONS {
+        return Err(invalid("1 bis 5 Aktionen"));
+    }
+    for c in &r.conditions {
+        match c.field {
+            Field::From | Field::To | Field::Subject | Field::Text => {
+                let v = c.value.trim();
+                if v.is_empty() || v.chars().count() > 200 || v.chars().any(char::is_control) {
+                    return Err(invalid("Suchtext fehlt oder ist zu lang"));
+                }
+            }
+            Field::Folder => {
+                let id: i64 = c.value.parse().map_err(|_| invalid("Ordner fehlt"))?;
+                folder_of(conn, &r.account_id, id)?;
+            }
+            Field::Label => {
+                if !labels::valid_keyword(&c.value) || c.value.starts_with('$') {
+                    return Err(invalid("Ungültiges Label in der Bedingung"));
+                }
+            }
+            Field::Unread | Field::Read => {}
+        }
+    }
+    let mut moves = 0;
+    for a in &r.actions {
+        match a {
+            Action::MarkRead => {}
+            Action::Label { keyword } => {
+                if !labels::valid_keyword(keyword) || keyword.starts_with('$') {
+                    return Err(invalid("Ungültiges Label in der Aktion"));
+                }
+            }
+            Action::Spam => {
+                moves += 1;
+                junk_folder(conn, &r.account_id)?
+                    .ok_or(invalid("Dieses Konto hat keinen Spam-Ordner"))?;
+            }
+            Action::Move { folder_id } => {
+                moves += 1;
+                folder_of(conn, &r.account_id, *folder_id)?;
+            }
+        }
+    }
+    if moves > 1 {
+        return Err(invalid(
+            "Höchstens eine Verschiebung (Ordner oder Spam) je Regel",
+        ));
+    }
+    Ok(())
+}
+
+fn junk_folder(conn: &Connection, account: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND special_use = 'junk' AND selectable = 1
+             ORDER BY id LIMIT 1",
+            [account],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Speichert eine Regel (neu oder ersetzt nach `id`). Gibt sie zurück.
+pub fn save(conn: &Connection, mut r: Rule) -> Result<Rule> {
+    validate(conn, &r)?;
+    r.name = r.name.trim().to_owned();
+    for c in &mut r.conditions {
+        c.value = c.value.trim().to_owned();
+    }
+    let mut all = list(conn)?;
+    if r.id.is_empty() {
+        if all.len() >= MAX_RULES {
+            return Err(invalid("Zu viele Regeln (höchstens 100)"));
+        }
+        r.id = crate::account::new_id();
+        all.push(r.clone());
+    } else {
+        let slot = all
+            .iter_mut()
+            .find(|x| x.id == r.id)
+            .ok_or(Error::NotFound)?;
+        *slot = r.clone();
+    }
+    put_json(conn, RULES, &all)?;
+    Ok(r)
+}
+
+pub fn delete(conn: &Connection, id: &str) -> Result<()> {
+    let mut all = list(conn)?;
+    let n = all.len();
+    all.retain(|r| r.id != id);
+    if all.len() == n {
+        return Err(Error::NotFound);
+    }
+    put_json(conn, RULES, &all)
+}
+
+/// Verschiebt eine Regel in der Reihenfolge (`up`: früher prüfen).
+pub fn reorder(conn: &Connection, id: &str, up: bool) -> Result<()> {
+    let mut all = list(conn)?;
+    let i = all.iter().position(|r| r.id == id).ok_or(Error::NotFound)?;
+    let j = if up {
+        i.checked_sub(1)
+    } else {
+        (i + 1 < all.len()).then_some(i + 1)
+    };
+    if let Some(j) = j {
+        all.swap(i, j);
+        put_json(conn, RULES, &all)?;
+    }
+    Ok(())
+}
+
+fn append_log(conn: &Connection, e: LogEntry) -> Result<()> {
+    let mut l = log(conn)?;
+    l.insert(0, e);
+    l.truncate(MAX_LOG);
+    put_json(conn, LOG, &l)
+}
+
+/// Daten einer Nachricht für die Prüfung.
+#[derive(Clone, Debug, Default)]
+pub struct Candidate {
+    pub id: i64,
+    pub folder_id: i64,
+    pub from: String,
+    pub to: String,
+    pub subject: String,
+    pub flags: String,
+    pub encrypted: bool,
+    /// Nur geladen, wenn eine Regel den Text prüft.
+    pub text: Option<String>,
+}
+
+fn contains(hay: &str, needle: &str) -> bool {
+    hay.to_lowercase().contains(&needle.to_lowercase())
+}
+
+/// Passt die Regel auf die Nachricht?
+pub fn matches(r: &Rule, m: &Candidate) -> bool {
+    let test = |c: &Condition| match c.field {
+        Field::From => contains(&m.from, &c.value),
+        Field::To => contains(&m.to, &c.value),
+        Field::Subject => contains(&m.subject, &c.value),
+        Field::Text => !m.encrypted && m.text.as_deref().is_some_and(|t| contains(t, &c.value)),
+        Field::Folder => c.value.parse::<i64>().is_ok_and(|f| f == m.folder_id),
+        Field::Label => m
+            .flags
+            .split_whitespace()
+            .any(|f| f.eq_ignore_ascii_case(&c.value)),
+        Field::Unread => !m.flags.split_whitespace().any(|f| f == "\\Seen"),
+        Field::Read => m.flags.split_whitespace().any(|f| f == "\\Seen"),
+    };
+    match r.matching {
+        Match::All => r.conditions.iter().all(test),
+        Match::Any => r.conditions.iter().any(test),
+    }
+}
+
+fn candidates(
+    conn: &Connection,
+    account: &str,
+    where_sql: &str,
+    arg: i64,
+    need_text: bool,
+) -> Result<Vec<Candidate>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT id, folder_id, from_addr, to_addrs, subject, flags, encrypted, raw
+         FROM messages WHERE account_id = ?1 AND {where_sql} ORDER BY id LIMIT ?3"
+    ))?;
+    let rows = st.query_map(params![account, arg, MAX_BATCH], |r| {
+        let raw: Option<Vec<u8>> = if need_text { r.get(7)? } else { None };
+        Ok((
+            Candidate {
+                id: r.get(0)?,
+                folder_id: r.get(1)?,
+                from: r.get(2)?,
+                to: r.get(3)?,
+                subject: r.get(4)?,
+                flags: r.get(5)?,
+                encrypted: r.get(6)?,
+                text: None,
+            },
+            raw,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (mut c, raw) = row?;
+        if let Some(raw) = raw.map(zeroize::Zeroizing::new)
+            && !c.encrypted
+        {
+            c.text = crate::mime::summarize(&raw).ok().map(|s| s.search_text);
+        }
+        out.push(c);
+    }
+    Ok(out)
+}
+
+/// Treffer einer Regel: Name, (Ordner, Nachricht) und Aktionen.
+#[derive(Debug)]
+struct Hit {
+    rule: String,
+    ids: Vec<(i64, i64)>,
+    actions: Vec<Action>,
+}
+
+/// Geplante Änderungen in Regelreihenfolge.
+#[derive(Debug, Default)]
+struct Work {
+    hits: Vec<Hit>,
+}
+
+fn plan(conn: &Connection, account: &str, cands: &[Candidate]) -> Result<Work> {
+    let rules: Vec<Rule> = list(conn)?
+        .into_iter()
+        .filter(|r| r.enabled && r.account_id == account)
+        .collect();
+    let mut moved: Vec<i64> = Vec::new();
+    let mut work = Work::default();
+    for r in &rules {
+        let ids: Vec<(i64, i64)> = cands
+            .iter()
+            .filter(|m| !moved.contains(&m.id) && matches(r, m))
+            .map(|m| (m.folder_id, m.id))
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        if r.actions
+            .iter()
+            .any(|a| matches!(a, Action::Move { .. } | Action::Spam))
+        {
+            moved.extend(ids.iter().map(|(_, id)| *id));
+        }
+        work.hits.push(Hit {
+            rule: r.name.clone(),
+            ids,
+            actions: r.actions.clone(),
+        });
+    }
+    Ok(work)
+}
+
+/// Ergebnis eines Laufs.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunReport {
+    pub rules: usize,
+    pub messages: usize,
+    pub errors: usize,
+}
+
+async fn apply<D: Db>(
+    db: &D,
+    session: &mut ImapSession,
+    account: &str,
+    work: Work,
+    trigger: &str,
+) -> Result<RunReport> {
+    let mut rep = RunReport::default();
+    for Hit {
+        rule,
+        ids,
+        actions: acts,
+    } in work.hits
+    {
+        let mut by_folder: Vec<(i64, Vec<i64>)> = Vec::new();
+        for (f, id) in ids {
+            match by_folder.iter_mut().find(|(x, _)| *x == f) {
+                Some((_, v)) => v.push(id),
+                None => by_folder.push((f, vec![id])),
+            }
+        }
+        let mut count = 0;
+        let mut error = None;
+        for (folder, ids) in by_folder {
+            let r = async {
+                // Erst Markierungen, dann Verschieben.
+                for a in &acts {
+                    match a {
+                        Action::MarkRead => {
+                            actions::set_flag(
+                                db,
+                                session,
+                                account,
+                                folder,
+                                &ids,
+                                actions::Flag::Seen,
+                                true,
+                            )
+                            .await?;
+                        }
+                        Action::Label { keyword } => {
+                            labels::set(db, session, account, folder, &ids, keyword, true).await?;
+                        }
+                        Action::Spam => {
+                            // Schlüsselwort ist Zusatz; lehnt der Server es ab,
+                            // wird trotzdem verschoben.
+                            let _ = set_junk(db, session, account, folder, &ids).await;
+                        }
+                        Action::Move { .. } => {}
+                    }
+                }
+                let target = acts.iter().find_map(|a| match a {
+                    Action::Move { folder_id } => Some(Ok(*folder_id)),
+                    Action::Spam => Some(
+                        db.run(|c| junk_folder(c, account))
+                            .and_then(|j| j.ok_or(invalid("Dieses Konto hat keinen Spam-Ordner"))),
+                    ),
+                    _ => None,
+                });
+                if let Some(t) = target {
+                    let t = t?;
+                    if t != folder {
+                        let p = db.run(|c| actions::move_plan(c, account, folder, &ids, t))?;
+                        actions::execute_move(db, session, account, &p).await?;
+                    }
+                }
+                Ok::<usize, Error>(ids.len())
+            }
+            .await;
+            match r {
+                Ok(n) => count += n,
+                Err(e) => {
+                    rep.errors += 1;
+                    error = Some(e.to_string());
+                }
+            }
+        }
+        rep.rules += 1;
+        rep.messages += count;
+        db.run(|c| {
+            append_log(
+                c,
+                LogEntry {
+                    at: now(),
+                    rule: rule.clone(),
+                    account_id: account.to_owned(),
+                    trigger: trigger.to_owned(),
+                    messages: count,
+                    error: error.clone(),
+                },
+            )
+        })?;
+    }
+    Ok(rep)
+}
+
+async fn set_junk<D: Db>(
+    db: &D,
+    session: &mut ImapSession,
+    account: &str,
+    folder: i64,
+    ids: &[i64],
+) -> Result<()> {
+    let p = db.run(|c| remove::plan(c, account, folder, ids, true))?;
+    let set = p
+        .uids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    session
+        .select(&p.folder)
+        .await
+        .map_err(crate::sync::imap_err)?;
+    use futures::TryStreamExt;
+    let _: Vec<_> = session
+        .uid_store(&set, "+FLAGS.SILENT ($Junk)")
+        .await
+        .map_err(crate::sync::imap_err)?
+        .try_collect()
+        .await
+        .map_err(crate::sync::imap_err)?;
+    Ok(())
+}
+
+fn needs_text(conn: &Connection, account: &str) -> Result<bool> {
+    Ok(list(conn)?.iter().any(|r| {
+        r.enabled && r.account_id == account && r.conditions.iter().any(|c| c.field == Field::Text)
+    }))
+}
+
+fn has_rules(conn: &Connection, account: &str) -> Result<bool> {
+    Ok(list(conn)?
+        .iter()
+        .any(|r| r.enabled && r.account_id == account))
+}
+
+/// Nach dem Abgleich: Regeln für neue Nachrichten im Posteingang (ID größer
+/// als `after`, vor dem Abgleich ermittelt).
+pub async fn run_new<D: Db>(
+    db: &D,
+    session: &mut ImapSession,
+    account: &str,
+    after: i64,
+) -> Result<RunReport> {
+    if !db.run(|c| has_rules(c, account))? {
+        return Ok(RunReport::default());
+    }
+    let work = db.run(|c| {
+        let text = needs_text(c, account)?;
+        let cands = candidates(
+            c,
+            account,
+            "id > ?2 AND folder_id IN (SELECT id FROM folders WHERE account_id = ?1
+                AND (special_use = 'inbox' OR upper(name) = 'INBOX'))",
+            after,
+            text,
+        )?;
+        plan(c, account, &cands)
+    })?;
+    apply(db, session, account, work, "new").await
+}
+
+/// Auf Wunsch: Regeln auf einen Ordner anwenden (höchstens [`MAX_BATCH`]).
+pub async fn run_folder<D: Db>(
+    db: &D,
+    session: &mut ImapSession,
+    account: &str,
+    folder_id: i64,
+) -> Result<RunReport> {
+    let work = db.run(|c| {
+        folder_of(c, account, folder_id)?;
+        let text = needs_text(c, account)?;
+        let cands = candidates(c, account, "folder_id = ?2", folder_id, text)?;
+        plan(c, account, &cands)
+    })?;
+    apply(db, session, account, work, "manual").await
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(m: Match, conds: Vec<Condition>) -> Rule {
+        Rule {
+            id: "r".into(),
+            name: "R".into(),
+            enabled: true,
+            account_id: "a".into(),
+            matching: m,
+            conditions: conds,
+            actions: vec![Action::MarkRead],
+        }
+    }
+
+    fn c(field: Field, value: &str) -> Condition {
+        Condition {
+            field,
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn bedingungen() {
+        let m = Candidate {
+            id: 1,
+            folder_id: 3,
+            from: "Bob <bob@Example.org>".into(),
+            to: "alice@example.org".into(),
+            subject: "Rechnung Dezember".into(),
+            flags: "Wichtig".into(),
+            encrypted: false,
+            text: Some("Bitte bis Freitag zahlen".into()),
+        };
+        assert!(matches(
+            &rule(
+                Match::All,
+                vec![c(Field::From, "bob@example"), c(Field::Subject, "rechnung")]
+            ),
+            &m
+        ));
+        assert!(!matches(
+            &rule(
+                Match::All,
+                vec![c(Field::From, "bob"), c(Field::Subject, "Angebot")]
+            ),
+            &m
+        ));
+        assert!(matches(
+            &rule(
+                Match::Any,
+                vec![c(Field::From, "carol"), c(Field::Text, "FREITAG")]
+            ),
+            &m
+        ));
+        assert!(matches(
+            &rule(
+                Match::All,
+                vec![
+                    c(Field::Folder, "3"),
+                    c(Field::Label, "wichtig"),
+                    c(Field::Unread, "")
+                ]
+            ),
+            &m
+        ));
+        assert!(!matches(&rule(Match::All, vec![c(Field::Read, "")]), &m));
+        let enc = Candidate {
+            encrypted: true,
+            ..m.clone()
+        };
+        assert!(!matches(
+            &rule(Match::All, vec![c(Field::Text, "Freitag")]),
+            &enc
+        ));
+    }
+
+    #[test]
+    fn format_unbekannte_felder() {
+        assert!(serde_json::from_str::<Rule>(
+            r#"{"name":"x","enabled":true,"accountId":"a","match":"all","conditions":[],"actions":[],"x":1}"#
+        )
+        .is_err());
+        let a: Action = serde_json::from_str(r#"{"kind":"move","folderId":4}"#).unwrap();
+        assert_eq!(a, Action::Move { folder_id: 4 });
+    }
+}
