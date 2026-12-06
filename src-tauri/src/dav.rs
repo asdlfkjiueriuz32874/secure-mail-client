@@ -60,7 +60,7 @@ fn client_for(state: &AppState, acc: &DavAccount) -> CmdResult<DavClient> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DavAddResult {
-    account: DavAccount,
+    pub(crate) account: DavAccount,
     collections: usize,
     credentials_persistent: bool,
 }
@@ -79,18 +79,30 @@ pub async fn dav_add_account(
     username: String,
     password: String,
 ) -> CmdResult<DavAddResult> {
-    let password = Zeroizing::new(password);
+    dav_add_account_impl(&app, &state, name, url, username, Zeroizing::new(password)).await
+}
+
+/// DAV-Konto anlegen (auch für die Konfiguration vom Relay): erst
+/// Anmeldung und Sammlungen prüfen, dann speichern.
+pub(crate) async fn dav_add_account_impl(
+    app: &AppHandle,
+    state: &AppState,
+    name: String,
+    url: String,
+    username: String,
+    password: Zeroizing<String>,
+) -> CmdResult<DavAddResult> {
     if password.is_empty() || password.len() > MAX_PASSWORD {
         return Err("Passwort fehlt oder ist zu lang.".into());
     }
     dstore::validate(&name, &username).map_err(kern)?;
     let base = client::parse_base(&url).map_err(kern)?;
-    let db = db(&state)?;
+    let db = db(state)?;
     let username = username.trim().to_owned();
     // Erst prüfen (Anmeldung, Sammlungen), dann speichern.
     let probe =
         DavClient::new(&state.trust, base.clone(), &username, password.clone()).map_err(kern)?;
-    let found = crate::cancellable(&state, probe.discover()).await?;
+    let found = crate::cancellable(state, probe.discover()).await?;
     let acc = db
         .run(|c| {
             let acc = dstore::create_account(c, &name, base.as_str(), &username)?;
@@ -157,6 +169,15 @@ pub async fn dav_subscribe(
 
 #[tauri::command]
 pub fn dav_delete_account(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
+    db(&state)?
+        .run(|c| mailkern::autoconfig::ensure_not_managed_dav(c, &id))
+        .map_err(kern)?;
+    dav_delete_account_impl(&state, &id)
+}
+
+/// DAV-Konto löschen (auch beim Ersetzen durch die Relay-Konfiguration).
+pub(crate) fn dav_delete_account_impl(state: &AppState, id: &str) -> CmdResult<()> {
+    let id = id.to_owned();
     let key = format!("dav:{id}");
     if !state.running.start(&key) {
         return Err(
@@ -164,7 +185,7 @@ pub fn dav_delete_account(state: State<'_, Arc<AppState>>, id: String) -> CmdRes
         );
     }
     let r = (|| {
-        let db = db(&state)?;
+        let db = db(state)?;
         let acc = db.run(|c| dstore::get_account(c, &id)).map_err(kern)?;
         if acc.subscription {
             // Abos haben keine Zugangsdaten im Schlüsselbund.
@@ -453,9 +474,18 @@ pub async fn dav_save_contact(
     state: State<'_, Arc<AppState>>,
     collection_id: i64,
     id: Option<i64>,
-    contact: ContactInput,
+    mut contact: ContactInput,
 ) -> CmdResult<SaveResult> {
     let db = db(&state)?;
+    // Schlüssel aus dem Schlüsselbund: öffentliche Daten setzt der Kern ein.
+    for k in contact.keys.iter_mut().flatten() {
+        if let Some(fp) = &k.fingerprint {
+            k.data = Some(
+                db.run(|c| mailkern::openpgp::keystore::export_public_binary(c, fp))
+                    .map_err(kern)?,
+            );
+        }
+    }
     match id {
         None => {
             let coll = collection_of_kind(&db, collection_id, client::CollectionKind::Addressbook)?;
@@ -474,6 +504,23 @@ pub async fn dav_save_contact(
             Ok(SaveResult { id, outcome })
         }
     }
+}
+
+/// Öffentlichen Schlüssel aus einem Kontakt in den Schlüsselbund übernehmen
+/// (nur auf ausdrücklichen Wunsch; private Teile werden abgelehnt).
+#[tauri::command]
+pub fn dav_contact_key_import(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    index: usize,
+) -> CmdResult<crate::keys::ImportOutcome> {
+    let db = db(&state)?;
+    let item = db.run(|c| dstore::item(c, id)).map_err(kern)?;
+    if item.collection.kind != client::CollectionKind::Addressbook {
+        return Err(kern(mailkern::Error::InvalidInput("Kein Kontakt")));
+    }
+    let key = dav::contact_public_key(&item.raw, index).map_err(kern)?;
+    crate::keys::run_import(&state, Zeroizing::new(key), None, None)
 }
 
 #[tauri::command]

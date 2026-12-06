@@ -432,6 +432,8 @@
     openAt = null;
     reading = null;
     query = "";
+    marked = [];
+    confirmMany = false;
     await loadMessages();
     if (save) remember();
   }
@@ -496,6 +498,66 @@
       deleting = false;
       confirmDelete = false;
     }
+  }
+
+  // Mehrfachauswahl in der Ordneransicht (MessageList): Entf, Sammelaktionen.
+  let marked = $state<number[]>([]);
+  let confirmMany = $state(false);
+
+  /** Nach dem Entfernen: Fokus auf die nächste verbleibende Zeile. */
+  async function focusAfter(ids: number[]) {
+    const idx = messages.findIndex((m) => ids.includes(m.id));
+    const rest = messages.filter((m) => !ids.includes(m.id));
+    messages = rest;
+    hits = hits.filter((m) => !ids.includes(m.id));
+    marked = [];
+    if (openId !== null && ids.includes(openId)) {
+      openId = null;
+      reading = null;
+      remember();
+    }
+    await tick();
+    const next = rest[Math.min(Math.max(idx, 0), rest.length - 1)];
+    if (next) document.querySelector<HTMLElement>(`[role="option"][data-id="${next.id}"]`)?.focus();
+    else listRef?.focusList();
+  }
+
+  async function removeIds(ids: number[]) {
+    if (ids.length === 1 && ids[0] === openId) return removeOpen();
+    const sel = selected;
+    if (!sel || ids.length === 0 || query.trim()) return;
+    if (permanentHere && !confirmMany) {
+      marked = ids;
+      confirmMany = true;
+      return;
+    }
+    deleting = true;
+    error = "";
+    try {
+      await api.deleteMessages(sel.accountId, sel.folderId, ids, permanentHere);
+      await focusAfter(ids);
+      await loadFolders(sel.accountId);
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      deleting = false;
+      confirmMany = false;
+    }
+  }
+
+  async function moveIds(target: number) {
+    const sel = selected;
+    const ids = marked;
+    if (!sel || ids.length === 0) return;
+    acting = true;
+    await guard(async () => {
+      await api.moveMessages(sel.accountId, sel.folderId, ids, target);
+      await focusAfter(ids);
+      moveOpen = false;
+      await loadMessages();
+      await loadFolders(sel.accountId);
+    });
+    acting = false;
   }
 
   async function open(m: ListRow | api.SearchHit) {
@@ -638,6 +700,8 @@
     body={special ? specialBody : undefined}
     messages={special ? [] : rows}
     selectedId={openId}
+    bind:marked
+    ondelete={(ids) => void removeIds(ids)}
     readerCollapsed={prefs.readerCollapsed}
     onopen={(m) => void open(m)}
     ontogglereader={toggleReader}
@@ -686,9 +750,9 @@
         <button
           type="button"
           class="iconbtn"
-          class:danger={confirmDelete}
-          onclick={removeOpen}
-          disabled={deleting || openId === null || !reading || pane.kind !== "read"}
+          class:danger={confirmDelete || confirmMany}
+          onclick={() => (marked.length > 1 ? removeIds(marked) : removeOpen())}
+          disabled={deleting || (marked.length > 1 ? pane.kind !== "read" : openId === null || !reading || pane.kind !== "read")}
           title={permanentHere ? "Endgültig löschen" : "In den Papierkorb"}
           data-testid="loeschen"
         >
@@ -711,7 +775,7 @@
             title="In Ordner verschieben"
             aria-haspopup="listbox"
             aria-expanded={moveOpen}
-            disabled={acting || openId === null || !reading || pane.kind !== "read" || moveTargets.length === 0}
+            disabled={acting || (marked.length > 1 ? false : openId === null || !reading) || pane.kind !== "read" || moveTargets.length === 0}
             onclick={() => (moveOpen = !moveOpen)}
             data-testid="verschieben"
           >
@@ -722,7 +786,7 @@
             <ul class="movelist menu" role="listbox" aria-label="Zielordner" tabindex="-1" onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); moveOpen = false; } }}>
               {#each moveTargets as f (f.id)}
                 <li role="option" aria-selected="false">
-                  <button type="button" onclick={() => moveOpenTo(f.id)} data-testid="ziel-ordner">{folderLabel(f)}</button>
+                  <button type="button" onclick={() => (marked.length > 1 ? moveIds(f.id) : moveOpenTo(f.id))} data-testid="ziel-ordner">{folderLabel(f)}</button>
                 </li>
               {/each}
             </ul>
@@ -798,6 +862,33 @@
 
       <div class="content">
         {#if error}<p class="error" role="alert">{error}</p>{/if}
+        {#if confirmMany}
+          <div class="confirm" role="alertdialog" aria-label="Endgültig löschen">
+            <span data-testid="loeschen-hinweis-mehrere">{marked.length} Nachrichten werden auf dem Server unwiderruflich entfernt.</span>
+            <button type="button" class="small danger" onclick={() => removeIds(marked)} disabled={deleting}>Endgültig löschen</button>
+            <button type="button" class="small secondary" onclick={() => (confirmMany = false)}>Abbrechen</button>
+          </div>
+        {/if}
+        {#if marked.length > 1 && pane.kind === "read"}
+          <div class="bulk" data-testid="mehrfachauswahl">
+            <Icon name="mail" />
+            <p><b>{marked.length} Nachrichten ausgewählt</b></p>
+            <div class="bulkactions">
+              <button type="button" class="danger" onclick={() => removeIds(marked)} disabled={deleting} data-testid="mehrere-loeschen">
+                {permanentHere ? `${marked.length} endgültig löschen …` : `${marked.length} löschen`}
+              </button>
+              {#if moveTargets.length > 0}
+                <label for="mehrere-ziel">{marked.length} verschieben nach</label>
+                <select id="mehrere-ziel" onchange={(e) => { const v = Number(e.currentTarget.value); if (v) void moveIds(v); }} disabled={acting} data-testid="mehrere-verschieben">
+                  <option value="">Ordner wählen …</option>
+                  {#each moveTargets as f (f.id)}<option value={f.id}>{folderLabel(f)}</option>{/each}
+                </select>
+              {/if}
+              <button type="button" class="secondary" onclick={() => { marked = []; confirmMany = false; }}>Auswahl aufheben</button>
+            </div>
+            <p class="hint">Umschalt: Bereich · Strg/⌘: einzeln · Strg/⌘+A: alle · Esc: aufheben · Entf: löschen</p>
+          </div>
+        {:else}
         {#if confirmDelete}
           <div class="confirm" role="alertdialog" aria-label="Endgültig löschen">
             <span data-testid="loeschen-hinweis">Die Nachricht wird auf dem Server unwiderruflich entfernt.</span>
@@ -840,6 +931,7 @@
           <p class="hint">Wird geladen …</p>
         {:else}
           <p class="hint empty">Keine Nachricht ausgewählt.</p>
+        {/if}
         {/if}
       </div>
     </section>
@@ -993,5 +1085,29 @@
     background: var(--sel-bg);
     color: var(--on-accent);
     outline: none;
+  }
+  .bulk {
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: var(--sp-3);
+    min-height: 60%;
+    color: var(--text-2);
+    text-align: center;
+  }
+  .bulk p {
+    margin: 0;
+  }
+  .bulk b {
+    color: var(--text);
+  }
+  .bulkactions {
+    display: grid;
+    gap: var(--sp-2);
+    width: min(100%, var(--field-w));
+  }
+  .bulkactions label {
+    font-size: var(--fs-s);
+    text-align: left;
   }
 </style>

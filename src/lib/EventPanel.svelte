@@ -173,6 +173,13 @@
     }
   }
 
+  /** Entf-Taste im Kalender: wie der Papierkorb-Knopf (erst nachfragen,
+   *  dann löschen); nicht bei Abo-Kalendern und während der Bearbeitung. */
+  export function requestDelete() {
+    if (!item || editing || busy || calendar?.readonly) return;
+    void remove();
+  }
+
   async function discard() {
     if (!item) return;
     busy = true;

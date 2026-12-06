@@ -82,11 +82,19 @@
   let takt = $state<Record<string, number>>({});
   let confirmForget = $state<string | null>(null);
 
+  // Vom Relay eingerichtete Konten: schreibgeschützt.
+  let managed = $state<string[]>([]);
+
   async function load() {
     try {
       accounts = await api.listAccounts();
     } catch (e) {
       error = api.errorText(e);
+    }
+    try {
+      managed = (await api.relayManaged()).accounts;
+    } catch {
+      managed = [];
     }
     try {
       const info = await api.mailSyncInfo();
@@ -264,6 +272,11 @@
     {@const a = current}
     <div class="detail">
       <h3>{a.name}</h3>
+      {#if managed.includes(a.id)}
+        <p class="managed" data-testid="vom-relay">
+          <Icon name="lock" size="s" /> Vom Relay eingerichtet. Server, Zugangsdaten und Löschen verwaltet der Relay-Betreiber.
+        </p>
+      {/if}
       <dl>
         <dt>E-Mail-Adresse</dt><dd>{a.email}</dd>
         <dt>Benutzername</dt><dd>{a.username}</dd>
@@ -272,9 +285,11 @@
         <dt>Passwort</dt>
         <dd class="pw">
           im Schlüsselbund des Systems
-          <button type="button" class="link" onclick={() => forget(a)} data-testid="passwort-entfernen">
-            {confirmForget === a.id ? "Wirklich entfernen?" : "Gespeichertes Passwort entfernen"}
-          </button>
+          {#if !managed.includes(a.id)}
+            <button type="button" class="link" onclick={() => forget(a)} data-testid="passwort-entfernen">
+              {confirmForget === a.id ? "Wirklich entfernen?" : "Gespeichertes Passwort entfernen"}
+            </button>
+          {/if}
         </dd>
       </dl>
       <div class="opts">
@@ -319,12 +334,14 @@
       </div>
       <div class="actions">
         <button type="button" class="secondary" onclick={() => test(a)} disabled={busy}>Testen</button>
-        <button type="button" class="secondary" onclick={() => startEdit(a)} disabled={busy || showForm}>Bearbeiten</button>
-        {#if confirmDelete === a.id}
-          <button type="button" class="danger" onclick={() => remove(a)} disabled={busy}>Konto und lokale Daten löschen</button>
-          <button type="button" class="secondary" onclick={() => { confirmDelete = null; summary = null; }}>Abbrechen</button>
-        {:else}
-          <button type="button" class="danger" onclick={() => askDelete(a)} disabled={busy}>Löschen …</button>
+        {#if !managed.includes(a.id)}
+          <button type="button" class="secondary" onclick={() => startEdit(a)} disabled={busy || showForm}>Bearbeiten</button>
+          {#if confirmDelete === a.id}
+            <button type="button" class="danger" onclick={() => remove(a)} disabled={busy}>Konto und lokale Daten löschen</button>
+            <button type="button" class="secondary" onclick={() => { confirmDelete = null; summary = null; }}>Abbrechen</button>
+          {:else}
+            <button type="button" class="danger" onclick={() => askDelete(a)} disabled={busy}>Löschen …</button>
+          {/if}
         {/if}
       </div>
       {#if confirmDelete === a.id && summary}
@@ -562,6 +579,14 @@
     font-weight: 600;
   }
   /* Einstellungen des Kontos: Beschriftung oben, Feld darunter (Feature 20). */
+  .managed {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0;
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
   .opts {
     display: grid;
     gap: var(--sp-1);

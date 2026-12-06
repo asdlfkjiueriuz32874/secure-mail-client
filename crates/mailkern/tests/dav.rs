@@ -933,3 +933,132 @@ async fn sync_token_ungueltig_409_vollstaendig() {
     assert_eq!(r.changed, 1, "Rückfall auf den vollständigen Abgleich");
     assert_eq!(sync_token(&e).as_deref(), Some("t9"));
 }
+
+#[tokio::test]
+async fn kontakt_schluessel_rundlauf() {
+    use mailkern::dav::ical::{self, KeyInput};
+    use mailkern::openpgp::keystore;
+    use sequoia_openpgp::cert::CertBuilder;
+    use sequoia_openpgp::parse::Parse;
+    use sequoia_openpgp::serialize::SerializeInto;
+
+    let e = env().await;
+    let id = e.synced().await;
+    let k = "/dav/card/alice/kontakte/k1.vcf";
+    // Öffentlicher Schlüssel von Bob im lokalen Schlüsselbund.
+    let (bob, _) = CertBuilder::general_purpose(Some("Bob Beispiel <bob@example.org>"))
+        .generate()
+        .unwrap();
+    let fp = bob.fingerprint().to_hex();
+    let public = bob
+        .clone()
+        .strip_secret_key_material()
+        .armored()
+        .to_vec()
+        .unwrap();
+    e.db.run(|c| keystore::import(c, &public, None, None))
+        .unwrap();
+
+    // Schlüssel aus dem Schlüsselbund in den Kontakt (vCard 3.0) schreiben.
+    let item = e.item(k);
+    let ContactInputOf(mut input) = ContactInputOf::from(&item.raw);
+    input.keys = Some(vec![KeyInput {
+        fingerprint: Some(fp.clone()),
+        data: Some(
+            e.db.run(|c| keystore::export_public_binary(c, &fp))
+                .unwrap(),
+        ),
+        ..Default::default()
+    }]);
+    let neu = ical::update_contact(&item.raw, &input, 1_796_000_000).unwrap();
+    e.server
+        .route("PUT", k, Reply::status(204).header("ETag", "\"k2\""));
+    dav::update(&e.client(), &e.db, &item, &neu).await.unwrap();
+    let put = e
+        .server
+        .requests()
+        .into_iter()
+        .rfind(|r| r.method == "PUT")
+        .unwrap();
+    assert_eq!(put.header("if-match"), Some("\"k1\""));
+    let gesendet = String::from_utf8(put.body).unwrap();
+    assert!(gesendet.contains("VERSION:3.0"));
+    assert!(gesendet.contains("KEY;TYPE=PGP;ENCODING=b:"));
+    assert!(!gesendet.contains("PRIVATE"), "nur öffentliche Teile");
+
+    // Server liefert die gespeicherte Karte zurück: nach dem Abgleich ist der
+    // Schlüssel mit demselben Fingerabdruck sichtbar.
+    e.server.route(
+        "PROPFIND",
+        BOOK,
+        Reply::multistatus(&listing(BOOK, "b2", &[(k, "\"k3\"")])),
+    );
+    e.server.route(
+        "REPORT",
+        BOOK,
+        Reply::multistatus(&multiget(
+            "urn:ietf:params:xml:ns:carddav",
+            "address-data",
+            &[(k, "\"k3\"", &gesendet)],
+        )),
+    );
+    dav::sync_account(&e.client(), &e.db, &id).await.unwrap();
+    let it = e.item(k);
+    assert_eq!(it.etag.as_deref(), Some("\"k3\""));
+    match dav::view(&it, &jiff::tz::TimeZone::UTC) {
+        ItemView::Contact { server, .. } => {
+            let keys = server.unwrap().keys;
+            assert_eq!(keys.len(), 1);
+            assert_eq!(keys[0].fingerprint.as_deref(), Some(fp.as_str()));
+            assert!(keys[0].emails.contains(&"bob@example.org".to_owned()));
+            assert!(!keys[0].secret);
+        }
+        _ => panic!(),
+    }
+    // Übernahme in den Schlüsselbund liefert dieselben Daten.
+    let daten = dav::contact_public_key(&it.raw, 0).unwrap();
+    assert_eq!(
+        sequoia_openpgp::Cert::from_bytes(&daten)
+            .unwrap()
+            .fingerprint()
+            .to_hex(),
+        fp
+    );
+    // Privater Schlüssel in einer Karte wird nicht übernommen.
+    let privat = bob.as_tsk().to_vec().unwrap();
+    let mit_privat = ical::update_contact(
+        &it.raw,
+        &mailkern::dav::ical::ContactInput {
+            keys: Some(vec![KeyInput {
+                fingerprint: Some(fp.clone()),
+                data: Some(privat),
+                ..Default::default()
+            }]),
+            ..ContactInputOf::from(&it.raw).0
+        },
+        1_796_000_100,
+    )
+    .unwrap();
+    assert!(matches!(
+        dav::contact_public_key(&mit_privat, 0),
+        Err(Error::InvalidInput(_))
+    ));
+}
+
+/// Eingabe aus einer vorhandenen Karte (unveränderte Felder).
+struct ContactInputOf(mailkern::dav::ical::ContactInput);
+
+impl From<&String> for ContactInputOf {
+    fn from(raw: &String) -> Self {
+        let c = mailkern::dav::ical::contact(raw).unwrap();
+        ContactInputOf(mailkern::dav::ical::ContactInput {
+            given: c.given,
+            family: c.family,
+            org: c.org,
+            emails: c.emails,
+            phones: c.phones,
+            note: c.note,
+            keys: None,
+        })
+    }
+}

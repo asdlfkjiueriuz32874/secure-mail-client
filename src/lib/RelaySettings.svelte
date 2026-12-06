@@ -67,6 +67,44 @@
     }
   }
 
+  // Konfiguration vom Relay: Laden → Vorschau → Anwenden → Neustart.
+  let preview = $state<api.RelayConfigPreview | null>(null);
+  let report = $state<api.RelayConfigReport | null>(null);
+  let cfgBusy = $state(false);
+  const failed = $derived(report?.entries.filter((e) => !e.ok) ?? []);
+
+  async function fetchConfig() {
+    cfgBusy = true;
+    error = "";
+    info = "";
+    preview = null;
+    report = null;
+    try {
+      preview = await api.relayConfigFetch();
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      cfgBusy = false;
+    }
+  }
+
+  async function applyConfig() {
+    cfgBusy = true;
+    error = "";
+    try {
+      report = await api.relayConfigApply();
+      preview = null;
+      if (report.entries.every((e) => e.ok)) {
+        info = "Konfiguration übernommen. Die App startet neu …";
+        await api.appRestart();
+      }
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      cfgBusy = false;
+    }
+  }
+
   function save(e: SubmitEvent) {
     e.preventDefault();
     if (enabled && !keepsToken && token.trim() === "") {
@@ -159,10 +197,93 @@
     </p>
   {/if}
 {/if}
+{#if loaded}
+  <section class="autocfg" aria-labelledby="autocfg-titel" data-testid="relay-config">
+    <h3 id="autocfg-titel">Konfiguration vom Relay</h3>
+    <p class="hint">
+      Lädt Mailkonten sowie Kalender- und Kontaktserver vom Relay und richtet sie ein. Passwörter kommen in den
+      Schlüsselbund. So eingerichtete Einträge sind schreibgeschützt; eigene Konten bleiben unverändert.
+    </p>
+    {#if !hasToken}
+      <p class="hint" data-testid="relay-config-token">Dafür zuerst Adresse und Token speichern.</p>
+    {/if}
+    <div class="actions">
+      <button type="button" class="secondary" disabled={cfgBusy || busy || !hasToken} onclick={fetchConfig} data-testid="relay-config-laden">
+        {cfgBusy && !preview ? "Wird geladen …" : "Konfiguration laden"}
+      </button>
+    </div>
+    {#if preview}
+      <div class="preview" data-testid="relay-config-vorschau">
+        <p>Wird eingerichtet:</p>
+        <ul>
+          {#each preview.accounts as a (a.id)}
+            <li>Mailkonto <b>{a.name}</b> ({a.email}) · IMAP {a.imap} · SMTP {a.smtp}{a.exists ? " – wird aktualisiert" : ""}</li>
+          {/each}
+          {#each preview.dav as d (d.id)}
+            <li>Kalender und Kontakte <b>{d.name}</b> ({d.url}){d.exists ? " – wird aktualisiert" : ""}</li>
+          {/each}
+        </ul>
+        {#if preview.released > 0}
+          <p class="hint">{preview.released} bisher vom Relay eingerichtete Einträge sind nicht mehr enthalten. Sie bleiben erhalten und sind danach wieder bearbeitbar.</p>
+        {/if}
+        <p class="hint">Vor dem Speichern meldet sich die App bei jedem Server an. Danach startet sie neu.</p>
+        <div class="actions">
+          <button type="button" disabled={cfgBusy} onclick={applyConfig} data-testid="relay-config-anwenden">
+            {cfgBusy ? "Wird angewendet …" : "Anwenden und neu starten"}
+          </button>
+          <button type="button" class="secondary" disabled={cfgBusy} onclick={() => (preview = null)}>Abbrechen</button>
+        </div>
+      </div>
+    {/if}
+    {#if report && failed.length > 0}
+      <div class="preview" role="alert" data-testid="relay-config-fehler">
+        <p>Nicht alles konnte eingerichtet werden:</p>
+        <ul>
+          {#each failed as f (f.kind + f.id)}<li><b>{f.name}</b>: {f.error}</li>{/each}
+        </ul>
+        <div class="actions">
+          <button type="button" onclick={() => api.appRestart()} data-testid="relay-config-neustart">Trotzdem neu starten</button>
+        </div>
+      </div>
+    {/if}
+  </section>
+{/if}
 {#if info}<p class="info" role="status">{info}</p>{/if}
 {#if error}<p class="error" role="alert">{error}</p>{/if}
 
 <style>
+  .autocfg {
+    margin-top: var(--sp-5);
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--line);
+    display: grid;
+    gap: var(--sp-2);
+  }
+  .autocfg h3 {
+    margin: 0;
+    font-size: var(--fs-base);
+  }
+  .autocfg .hint {
+    margin: 0;
+  }
+  .preview {
+    display: grid;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-m);
+    background: var(--bg-field);
+  }
+  .preview p,
+  .preview ul {
+    margin: 0;
+  }
+  .preview ul {
+    padding-left: var(--sp-4);
+    display: grid;
+    gap: var(--sp-1);
+    overflow-wrap: anywhere;
+  }
   h2 {
     margin: 0 0 var(--sp-2);
   }

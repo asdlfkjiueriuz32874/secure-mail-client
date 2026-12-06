@@ -402,6 +402,14 @@ pub fn export_public(conn: &Connection, fingerprint: &str) -> Result<Vec<u8>> {
         .map_err(|_| Error::InvalidKey("Export fehlgeschlagen"))
 }
 
+/// Öffentlicher Schlüssel binär (ohne private Teile), z. B. für vCard KEY.
+pub fn export_public_binary(conn: &Connection, fingerprint: &str) -> Result<Vec<u8>> {
+    use sequoia_openpgp::serialize::SerializeInto;
+    let (cert, _) = stored_cert(conn, fingerprint)?;
+    cert.to_vec()
+        .map_err(|_| Error::InvalidKey("Export fehlgeschlagen"))
+}
+
 /// Privater Schlüssel als ASCII-Armor, alle privaten Teile mit der
 /// Passphrase verschlüsselt (Sequoia, S2K). Ohne ausreichend lange
 /// Passphrase kein Export.
