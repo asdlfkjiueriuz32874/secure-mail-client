@@ -2,6 +2,8 @@
   import CryptoSettings from "./CryptoSettings.svelte";
   import BackupSettings from "./BackupSettings.svelte";
   import RelaySettings from "./RelaySettings.svelte";
+  import LabelSettings from "./LabelSettings.svelte";
+  import RulesSettings from "./RulesSettings.svelte";
   import StartSettings from "./StartSettings.svelte";
   // Einstellungen als Dialog mit Reitern: Konten, Schlüssel, Sicherheit, Relay, Darstellung.
   import { onMount } from "svelte";
@@ -16,7 +18,7 @@
 
   let props: { autoLockMinutes: number; onclose?: () => void; initialTab?: Tab } = $props();
 
-  type Tab = "konten" | "kalender" | "schluessel" | "mitteilungen" | "sicherheit" | "relay" | "darstellung";
+  type Tab = "konten" | "kalender" | "schluessel" | "mitteilungen" | "sicherheit" | "relay" | "regeln" | "darstellung";
   const TABS: { id: Tab; label: string; icon: string }[] = [
     { id: "konten", label: "Konten", icon: "user" },
     { id: "kalender", label: "Kalender & Kontakte", icon: "calendar" },
@@ -24,6 +26,7 @@
     { id: "mitteilungen", label: "Mitteilungen", icon: "bell" },
     { id: "sicherheit", label: "Sicherheit", icon: "lock" },
     { id: "relay", label: "Relay", icon: "relay" },
+    { id: "regeln", label: "Regeln", icon: "rules" },
     { id: "darstellung", label: "Darstellung", icon: "eye" },
   ];
   let tab = $state<Tab>("konten");
@@ -129,6 +132,8 @@
         <Notifications />
       {:else if tab === "schluessel"}
         <Keys />
+      {:else if tab === "regeln"}
+        <RulesSettings />
       {:else if tab === "relay"}
         <div class="cards">
           <section class="card" aria-labelledby="relay-titel"><RelaySettings /></section>
@@ -196,6 +201,7 @@
               <dd>Vorherige oder nächste Nachricht</dd>
             </dl>
           </section>
+          <section class="card" aria-labelledby="labels-titel"><LabelSettings /></section>
         </div>
       {/if}
     </div>
@@ -289,6 +295,13 @@
   }
   /* Spalte, damit Master-Detail-Seiten (Konten, Kalender & Kontakte) die
    * volle Höhe füllen: die graue Liste reicht bis zum Fuß. */
+  /* Auswahllisten in allen Reitern: unter ihrer Beschriftung, einheitlich
+   * breit, nie direkt hinter dem Text (Feature 20). */
+  .panel :global(label > select) {
+    display: block;
+    width: 100%;
+    max-width: var(--field-w);
+  }
   .panel {
     flex: 1 1 auto;
     min-height: 0;

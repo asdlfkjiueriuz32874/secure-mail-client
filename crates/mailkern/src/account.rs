@@ -358,6 +358,31 @@ pub fn set_last_sync(conn: &Connection, id: &str, at: i64) -> Result<()> {
     Ok(())
 }
 
+/// Betreff verschlüsselter Nachrichten außen verbergen (`[...]`).
+/// Standard aus: außen steht der volle Betreff, der Inhalt bleibt
+/// verschlüsselt.
+pub fn protect_subject(conn: &Connection, id: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT protect_subject FROM accounts WHERE id = ?1",
+        [id],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()?
+    .map(|v| v == 1)
+    .ok_or(Error::AccountNotFound)
+}
+
+pub fn set_protect_subject(conn: &Connection, id: &str, on: bool) -> Result<()> {
+    if conn.execute(
+        "UPDATE accounts SET protect_subject = ?2 WHERE id = ?1",
+        rusqlite::params![id, i64::from(on)],
+    )? == 0
+    {
+        return Err(Error::AccountNotFound);
+    }
+    Ok(())
+}
+
 /// Höchstlänge einer Signatur (Zeichen).
 pub const MAX_SIGNATURE: usize = 4000;
 

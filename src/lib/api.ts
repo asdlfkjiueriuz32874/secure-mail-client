@@ -154,7 +154,56 @@ export interface MessageRow {
   /** Einzeilige Vorschau; leer bei verschlüsselten Nachrichten. */
   preview: string;
   encrypted: boolean;
+  /** Labels als Schlüsselwörter des Servers (Anzeige über labelName). */
+  labels: string[];
 }
+
+export interface Label {
+  name: string;
+  keyword: string;
+}
+
+export const labelsList = () => invoke<Label[]>("labels_list");
+export const labelCreate = (name: string) => invoke<Label>("label_create", { name });
+export const labelRename = (keyword: string, name: string) => invoke<Label>("label_rename", { keyword, name });
+export const labelDelete = (keyword: string) => invoke<void>("label_delete", { keyword });
+export const setMessageLabel = (accountId: string, folderId: number, messageIds: number[], keyword: string, on: boolean) =>
+  invoke<number>("set_message_label", { accountId, folderId, messageIds, keyword, on });
+
+export type RuleField = "from" | "to" | "subject" | "text" | "folder" | "label" | "unread" | "read";
+export interface RuleCondition {
+  field: RuleField;
+  value: string;
+}
+export type RuleAction =
+  | { kind: "markRead" }
+  | { kind: "label"; keyword: string }
+  | { kind: "spam" }
+  | { kind: "move"; folderId: number };
+export interface Rule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  accountId: string;
+  match: "all" | "any";
+  conditions: RuleCondition[];
+  actions: RuleAction[];
+}
+export interface RuleLogEntry {
+  at: number;
+  rule: string;
+  accountId: string;
+  trigger: "new" | "manual";
+  messages: number;
+  error: string | null;
+}
+export const rulesList = () => invoke<Rule[]>("rules_list");
+export const rulesSave = (rule: Rule) => invoke<Rule>("rules_save", { rule });
+export const rulesDelete = (id: string) => invoke<void>("rules_delete", { id });
+export const rulesReorder = (id: string, up: boolean) => invoke<void>("rules_reorder", { id, up });
+export const rulesLog = () => invoke<RuleLogEntry[]>("rules_log");
+export const rulesRun = (accountId: string, folderId: number) =>
+  invoke<{ rules: number; messages: number; errors: number }>("rules_run", { accountId, folderId });
 
 export interface AttachmentInfo {
   index: number;
@@ -415,6 +464,12 @@ export const accountSignatureGet = (accountId: string) => invoke<string>("accoun
 export const accountSignatureSet = (accountId: string, text: string) =>
   invoke<void>("account_signature_set", { accountId, text });
 
+/** Betreff verschlüsselter Nachrichten außen verbergen (je Konto, Standard aus). */
+export const accountProtectSubjectGet = (accountId: string) =>
+  invoke<boolean>("account_protect_subject_get", { accountId });
+export const accountProtectSubjectSet = (accountId: string, on: boolean) =>
+  invoke<void>("account_protect_subject_set", { accountId, on });
+
 export const sendMessage = (accountId: string, draft: DraftInput) =>
   invoke<number>("send_message", { accountId, draft });
 export const listOutbox = (accountId: string) => invoke<OutboxItem[]>("list_outbox", { accountId });
@@ -545,6 +600,20 @@ export const lookupKeys = (email: string) => invoke<FoundKey[]>("lookup_keys", {
 export const importFoundKey = (fingerprint: string) => invoke<ImportOutcome>("import_found_key", { fingerprint });
 /** Veröffentlicht den eigenen öffentlichen Schlüssel eines Kontos bei keys.openpgp.org. */
 export const publishKey = (accountId: string) => invoke<PublishStatus>("publish_key", { accountId });
+/** Konto des offenen Verfassen-Fensters: abgelegte Dateien werden Anhänge. */
+export const setComposeDrop = (accountId: string | null) => invoke<void>("set_compose_drop", { accountId });
+export const onAttachmentsDropped = (
+  cb: (e: { accountId: string; attachments: AttachmentRef[]; errors: string[] }) => void,
+): Promise<UnlistenFn> =>
+  listen<{ accountId: string; attachments: AttachmentRef[]; errors: string[] }>("anhaenge-abgelegt", (e) => cb(e.payload));
+/** Dateien werden über das Fenster gezogen (true) oder nicht mehr (false). */
+export const onFileDrag = (cb: (over: boolean) => void): Promise<UnlistenFn> =>
+  Promise.all([
+    listen("tauri://drag-enter", () => cb(true)),
+    listen("tauri://drag-over", () => cb(true)),
+    listen("tauri://drag-leave", () => cb(false)),
+    listen("tauri://drag-drop", () => cb(false)),
+  ]).then((fs) => () => fs.forEach((f) => f()));
 export const setKeyDrop = (enabled: boolean) => invoke<void>("set_key_drop", { enabled });
 export const onKeysDropped = (cb: (e: { results: ImportResult[]; errors: string[] }) => void): Promise<UnlistenFn> =>
   listen<{ results: ImportResult[]; errors: string[] }>("schluessel-abgelegt", (e) => cb(e.payload));

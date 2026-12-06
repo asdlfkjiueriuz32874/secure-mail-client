@@ -65,6 +65,11 @@ fn anhaenge_im_tresor_und_an_entwurf_gebunden() {
     );
     assert_eq!(r.mime, "application/pdf");
     assert_eq!(r.size, 15);
+    // Leere Datei wird abgelehnt.
+    assert!(matches!(
+        db.run(|c| drafts::add_attachment(c, &a.id, "leer.txt", b"")),
+        Err(Error::InvalidInput(_))
+    ));
     // Fremdes Konto kann den Anhang weder laden noch löschen.
     assert!(matches!(
         db.run(|c| drafts::load_attachments(c, &b.id, &[r.id])),

@@ -30,6 +30,29 @@
     }
   }
 
+  // Betreff verschlüsselter Nachrichten außen verbergen (je Konto).
+  let hideSubject = $state<Record<string, boolean>>({});
+  $effect(() => {
+    const id = current?.id;
+    if (!id || hideSubject[id] !== undefined) return;
+    api.accountProtectSubjectGet(id).then(
+      (v) => (hideSubject = { ...hideSubject, [id]: v }),
+      () => {},
+    );
+  });
+  async function setHideSubject(a: { id: string }, box: HTMLInputElement) {
+    const on = box.checked;
+    error = "";
+    try {
+      await api.accountProtectSubjectSet(a.id, on);
+      hideSubject = { ...hideSubject, [a.id]: on };
+      info = on ? "Betreff wird bei Verschlüsselung verborgen." : "Betreff bleibt bei Verschlüsselung sichtbar.";
+    } catch (e) {
+      box.checked = !on; // gespeicherten Stand wieder anzeigen
+      error = api.errorText(e);
+    }
+  }
+
   const current = $derived(accounts.find((a) => a.id === selectedId) ?? accounts[0] ?? null);
   let busy = $state(false);
   let error = $state("");
@@ -253,16 +276,31 @@
             {confirmForget === a.id ? "Wirklich entfernen?" : "Gespeichertes Passwort entfernen"}
           </button>
         </dd>
-        <dt><label for={`takt-${a.id}`}>Automatisch abgleichen</label></dt>
-        <dd>
-          <select id={`takt-${a.id}`} value={takt[a.id] ?? 1} onchange={(e) => setTakt(a, Number(e.currentTarget.value))} data-testid="mail-takt">
-            {#each [1, 5, 10, 30, 60] as m (m)}
-              <option value={m}>{m === 1 ? "jede Minute" : `alle ${m} Minuten`}</option>
-            {/each}
-          </select>
-        </dd>
-        <dt><label for={`sig-${a.id}`}>Signatur</label></dt>
-        <dd class="sig">
+      </dl>
+      <div class="opts">
+        <label for={`takt-${a.id}`}>Automatisch abgleichen</label>
+        <select id={`takt-${a.id}`} value={takt[a.id] ?? 1} onchange={(e) => setTakt(a, Number(e.currentTarget.value))} data-testid="mail-takt">
+          {#each [1, 5, 10, 30, 60] as m (m)}
+            <option value={m}>{m === 1 ? "jede Minute" : `alle ${m} Minuten`}</option>
+          {/each}
+        </select>
+        <label class="check" for={`betreff-${a.id}`}>
+          <input
+            type="checkbox"
+            id={`betreff-${a.id}`}
+            checked={hideSubject[a.id] ?? false}
+            onchange={(e) => setHideSubject(a, e.currentTarget)}
+            aria-describedby={`betreff-hinweis-${a.id}`}
+            data-testid="betreff-verbergen"
+          />
+          Betreff verschlüsseln
+        </label>
+        <small class="hint" id={`betreff-hinweis-${a.id}`}>
+          Bei verschlüsselten Nachrichten steht außen dann nur „[...]“. Aus: Der Betreff ist für
+          Mailserver und Empfänger vor dem Entschlüsseln lesbar, der Inhalt bleibt verschlüsselt.
+        </small>
+        <label for={`sig-${a.id}`}>Signatur</label>
+        <div class="sig">
           {#key a.id}
             <textarea
               id={`sig-${a.id}`}
@@ -277,8 +315,8 @@
             <button type="button" class="small secondary" onclick={() => saveSig(a)} disabled={sigDraft?.id !== a.id} data-testid="signatur-speichern">Signatur speichern</button>
             <small class="hint">Wird neuen Nachrichten, Antworten und Weiterleitungen angefügt (mit „-- “ davor).</small>
           </div>
-        </dd>
-      </dl>
+        </div>
+      </div>
       <div class="actions">
         <button type="button" class="secondary" onclick={() => test(a)} disabled={busy}>Testen</button>
         <button type="button" class="secondary" onclick={() => startEdit(a)} disabled={busy || showForm}>Bearbeiten</button>
@@ -522,6 +560,32 @@
   .summary li.warn {
     color: var(--danger);
     font-weight: 600;
+  }
+  /* Einstellungen des Kontos: Beschriftung oben, Feld darunter (Feature 20). */
+  .opts {
+    display: grid;
+    gap: var(--sp-1);
+    max-width: 520px;
+  }
+  .opts > label {
+    margin-top: var(--sp-2);
+  }
+  .opts > label:first-child {
+    margin-top: 0;
+  }
+  .opts > label.check {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    color: var(--text);
+    font-size: var(--fs-base);
+  }
+  .opts > .hint {
+    margin: 0;
+  }
+  .opts > select {
+    width: 100%;
+    max-width: var(--field-w);
   }
   .sig textarea {
     width: 100%;

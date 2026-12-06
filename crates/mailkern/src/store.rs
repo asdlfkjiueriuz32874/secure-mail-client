@@ -448,6 +448,8 @@ pub struct MessageRow {
     /// Einzeilige Vorschau; leer bei verschlüsselten Nachrichten.
     pub preview: String,
     pub encrypted: bool,
+    /// Labels (Schlüsselwörter des Servers, ohne System-Schlüsselwörter).
+    pub labels: Vec<String>,
 }
 
 /// Höchstzahl an Vorschauen, die je Listenabruf nachberechnet werden.
@@ -518,6 +520,7 @@ pub fn list_messages(
             state: r.get(7)?,
             preview: r.get(8)?,
             encrypted: r.get(9)?,
+            labels: crate::labels::user_keywords(&flags),
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

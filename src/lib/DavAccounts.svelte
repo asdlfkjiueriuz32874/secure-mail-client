@@ -423,10 +423,11 @@
 </div>
 
 <style>
+  /* Einstellungen über der Kontenliste: Beschriftung oben, Auswahlliste
+   * darunter in eigener Zeile, einheitlich breit (Feature 20). */
   .alarm {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
+    display: grid;
+    gap: var(--sp-1);
     padding: var(--sp-3) var(--sp-5);
     border-bottom: 1px solid var(--line);
   }
@@ -436,12 +437,8 @@
     font-weight: 400;
   }
   .alarm select {
-    width: auto;
-  }
-  .alarm.local,
-  .alarm.invites {
-    display: grid;
-    gap: var(--sp-1);
+    width: 100%;
+    max-width: var(--field-w);
   }
   .alarm .check {
     display: flex;
@@ -459,12 +456,15 @@
     margin: 0;
     padding: 0;
     display: grid;
-    gap: var(--sp-1);
+    gap: var(--sp-2);
   }
   .invites li {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
+    display: grid;
+    gap: var(--sp-1);
+  }
+  .invites li label {
+    color: var(--text-2);
+    font-size: var(--fs-s);
   }
   .md {
     display: grid;

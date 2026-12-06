@@ -112,13 +112,32 @@ pub async fn set_flag<D: Db>(
         .collect::<Vec<_>>()
         .join(",");
     let op = if on { "+" } else { "-" };
-    let _: Vec<_> = session
-        .uid_store(&set, format!("{op}FLAGS.SILENT ({})", flag.imap()))
+    // Ohne .SILENT: Der Server meldet die Markierungen danach. Ein `NO`
+    // liefert keine Meldungen; dann bleibt es lokal wie es war.
+    let fetched: Vec<async_imap::types::Fetch> = session
+        .uid_store(&set, format!("{op}FLAGS ({})", flag.imap()))
         .await
         .map_err(imap_err)?
         .try_collect()
         .await
         .map_err(imap_err)?;
+    let want = |f: &async_imap::types::Flag<'_>| {
+        matches!(
+            (flag, f),
+            (Flag::Flagged, async_imap::types::Flag::Flagged)
+                | (Flag::Seen, async_imap::types::Flag::Seen)
+        )
+    };
+    let confirmed = plan.uids.iter().all(|uid| {
+        fetched
+            .iter()
+            .any(|f| f.uid == Some(*uid) && f.flags().any(|x| want(&x)) == on)
+    });
+    if !confirmed {
+        return Err(Error::InvalidInput(
+            "Der Server hat die Markierung nicht übernommen",
+        ));
+    }
     db.run(|c| {
         set_local_flag(
             c,

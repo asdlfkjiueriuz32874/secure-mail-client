@@ -27,6 +27,9 @@
   --sp-5: 24px;
   --sp-6: 32px;
 
+  /* Einheitliche Breite für Auswahllisten in Formularen/Einstellungen */
+  --field-w: 360px;
+
   /* Radien */
   --radius-s: 6px;
   --radius-m: 8px;

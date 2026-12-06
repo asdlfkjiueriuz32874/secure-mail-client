@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-account-protect-subject-get"
+description = "Enables the account_protect_subject_get command without any pre-configured scope."
+commands.allow = ["account_protect_subject_get"]
+
+[[permission]]
+identifier = "deny-account-protect-subject-get"
+description = "Denies the account_protect_subject_get command without any pre-configured scope."
+commands.deny = ["account_protect_subject_get"]
