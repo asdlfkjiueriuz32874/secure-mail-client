@@ -210,6 +210,62 @@ async fn regel_auf_ordner_anwenden() {
     assert!(!json.contains("4711") && !json.contains("shop.example.org"));
 }
 
+/// Regressionstest (Issue #73): Server, die auf `STORE` keine Markierungen
+/// melden (z. B. Dovecot für schon gelesene Nachrichten), führten zu
+/// „Der Server hat die Markierung nicht übernommen“; die Regel brach ab.
+#[tokio::test]
+async fn regel_mit_server_ohne_store_antwort() {
+    let e = env().await;
+    {
+        let mut st = e.store.lock().unwrap();
+        st.add(
+            "INBOX",
+            &mail(
+                "rechnung@shop.example.org",
+                "Rechnung 4712",
+                "Schon gelesen",
+            ),
+            &["\\Seen"],
+        );
+        st.quiet_store = true;
+    }
+    e.sync().await;
+    let rech = e.folder_id("Rechnungen");
+    e.db()
+        .run(|cn| {
+            rules::save(
+                cn,
+                e.rule(
+                    "Rechnungen ablegen",
+                    vec![c(Field::From, "rechnung@shop")],
+                    vec![
+                        Action::MarkRead,
+                        Action::Label {
+                            keyword: "Buchhaltung".into(),
+                        },
+                        Action::Move { folder_id: rech },
+                    ],
+                ),
+            )
+        })
+        .unwrap();
+    let inbox = e.folder_id("INBOX");
+    let mut s = e.session().await;
+    let rep = rules::run_folder(&e.db(), &mut s, &e.account, inbox)
+        .await
+        .unwrap();
+    let _ = s.logout().await;
+    assert_eq!((rep.rules, rep.messages, rep.errors), (1, 2, 0));
+    let moved = e.server_box("Rechnungen");
+    assert_eq!(moved.len(), 2);
+    for (_, flags) in &moved {
+        assert!(flags.contains(&"\\Seen".to_owned()), "{flags:?}");
+        assert!(flags.contains(&"Buchhaltung".to_owned()), "{flags:?}");
+    }
+    let log = e.db().run(|cn| rules::log(cn)).unwrap();
+    assert!(log[0].error.is_none(), "{:?}", log[0].error);
+}
+
 #[tokio::test]
 async fn neue_nachrichten_spam_und_abgeschaltete_regel() {
     let e = env().await;
