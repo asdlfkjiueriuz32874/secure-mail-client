@@ -8,11 +8,10 @@
   import { labelName, listDate, listSubject, senderName, snippetParts } from "./format";
   import { tick, type Snippet } from "svelte";
   import Icon from "./Icon.svelte";
+  import { DRAG_THRESHOLD, dropTargetAt, msgDrag, resetDrag } from "./messageDrag.svelte";
 
   export type ListRow = api.MessageRow & { place?: string; snippet?: string };
   export type SearchScope = "folder" | "account" | "all";
-  /** Datentyp beim Ziehen einer Nachricht (nur ihre lokale ID). */
-  export const DRAG_TYPE = "application/x-smc-message";
 
   let {
     title,
@@ -34,6 +33,7 @@
     body,
     marked = $bindable<number[]>([]),
     ondelete,
+    ondropto,
   }: {
     title: string;
     subtitle: string;
@@ -61,7 +61,72 @@
     marked?: number[];
     /** Entf/Rücktaste: Auswahl löschen. */
     ondelete?: (ids: number[]) => void;
+    /** Nachrichten auf einen Ordner der Seitenleiste gezogen. */
+    ondropto?: (accountId: string, folderId: number, ids: number[]) => void;
   } = $props();
+
+  // Ziehen auf einen Ordner (Pointer-Ereignisse, siehe messageDrag.svelte.ts).
+  // Unter der Schwelle bleibt es ein Klick. Ist die gezogene Zeile Teil der
+  // Mehrfachauswahl, werden alle markierten Nachrichten gezogen.
+  let press: { id: number; x: number; y: number } | null = null;
+  let swallowClick = false;
+  const canDrag = $derived(!!ondropto && query.trim() === "" && !body);
+
+  function pressRow(e: PointerEvent, m: ListRow) {
+    if (!canDrag || e.button !== 0 || (e.target as HTMLElement).closest("input")) return;
+    press = { id: m.id, x: e.clientX, y: e.clientY };
+    window.addEventListener("pointermove", movePress);
+    window.addEventListener("pointerup", releasePress);
+    window.addEventListener("pointercancel", cancelPress);
+    window.addEventListener("keydown", escPress, true);
+  }
+
+  function movePress(e: PointerEvent) {
+    if (!press) return;
+    if (!msgDrag.active) {
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < DRAG_THRESHOLD) return;
+      const ids = marked.length > 1 && marked.includes(press.id) ? [...marked] : [press.id];
+      const first = messages.find((m) => m.id === press!.id);
+      msgDrag.ids = ids;
+      msgDrag.label = ids.length > 1 ? `${ids.length} Nachrichten` : listSubject(first?.subject ?? "");
+      msgDrag.active = true;
+      window.getSelection()?.removeAllRanges();
+    }
+    msgDrag.x = e.clientX;
+    msgDrag.y = e.clientY;
+    msgDrag.over = dropTargetAt(e.clientX, e.clientY);
+  }
+
+  function releasePress(e: PointerEvent) {
+    if (msgDrag.active) {
+      const target = dropTargetAt(e.clientX, e.clientY);
+      const ids = msgDrag.ids;
+      // Der folgende Klick gehört zum Ziehen, nicht zur Zeile.
+      swallowClick = true;
+      setTimeout(() => (swallowClick = false), 0);
+      if (target) ondropto?.(target.accountId, target.folderId, ids);
+    }
+    cancelPress();
+  }
+
+  function escPress(e: KeyboardEvent) {
+    if (e.key === "Escape" && msgDrag.active) {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelPress();
+    }
+  }
+
+  function cancelPress() {
+    press = null;
+    resetDrag();
+    window.removeEventListener("pointermove", movePress);
+    window.removeEventListener("pointerup", releasePress);
+    window.removeEventListener("pointercancel", cancelPress);
+    window.removeEventListener("keydown", escPress, true);
+  }
+
+  $effect(() => cancelPress);
 
   // Mehrfachauswahl nur in der Ordneransicht (nicht in Suchtreffern).
   const multi = $derived(query.trim() === "" && !body);
@@ -302,13 +367,11 @@
         class="row"
         class:sel
         class:unread={!m.seen}
-        draggable={!inSearch}
-        ondragstart={(e) => {
-          // Ziehen auf einen Ordner der Seitenleiste verschiebt (gleiches Konto).
-          e.dataTransfer?.setData(DRAG_TYPE, String(m.id));
-          if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        class:dragged={msgDrag.active && msgDrag.ids.includes(m.id)}
+        onpointerdown={(e) => pressRow(e, m)}
+        onclick={(e) => {
+          if (!swallowClick) rowClick(e, m);
         }}
-        onclick={(e) => rowClick(e, m)}
         onkeydown={(e) => {
           if (multi && e.key === " " && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
@@ -360,6 +423,11 @@
       </li>
     {/each}
   </ul>
+  {/if}
+  {#if msgDrag.active}
+    <div class="dragghost" aria-hidden="true" style:left="{msgDrag.x + 12}px" style:top="{msgDrag.y + 12}px" data-testid="zieh-hinweis">
+      <Icon name="folder" size="s" />{msgDrag.label}
+    </div>
   {/if}
 </section>
 
@@ -558,6 +626,28 @@
   .row.sel {
     background: var(--sel-bg);
     color: var(--on-accent);
+  }
+  .row.dragged {
+    opacity: 0.6;
+  }
+  /* Hinweis am Zeiger beim Ziehen auf einen Ordner (keine Übergänge). */
+  .dragghost {
+    position: fixed;
+    z-index: 50;
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    max-width: 280px;
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--radius-s);
+    background: var(--sel-bg);
+    color: var(--on-accent);
+    font-size: var(--fs-s);
+    box-shadow: var(--shadow-s);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .from {
     font-weight: 500;
