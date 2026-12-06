@@ -186,3 +186,52 @@ fn fehlertexte_ohne_geheimnisse() {
         "PIN falsch. Noch 3 Versuche."
     );
 }
+
+/// Wie Windows: PIN fragt das System, die App gibt keine weiter.
+struct SystemDialog(Token);
+
+impl Authenticator for SystemDialog {
+    fn info(&self) -> Result<DeviceInfo, Error> {
+        self.0.info()
+    }
+    fn create(&self, _pin: &str, challenge: &[u8]) -> Result<Vec<u8>, Error> {
+        let pin = self.0.pin.clone().ok_or(Error::PinNotSet)?;
+        self.0.create(&pin, challenge)
+    }
+    fn hmac_secret(
+        &self,
+        c: &[u8],
+        input: &[u8; 32],
+        _pin: &str,
+    ) -> Result<Zeroizing<[u8; 32]>, Error> {
+        let pin = self.0.pin.clone().ok_or(Error::PinNotSet)?;
+        self.0.hmac_secret(c, input, &pin)
+    }
+    fn pin_in_app(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn systemdialog_ohne_pin_in_der_app() {
+    let (_t, v, pw) = tresor();
+    let dev = SystemDialog(Token::neu(Some("2468")));
+    let (req, out) = enroll(&dev, "").unwrap();
+    let id = v.add_factor(&pw, &req, "Windows", out.as_ref()).unwrap().id;
+    v.lock();
+    let req = v.factor_request(&id).unwrap();
+    let out = respond(&dev, &req, "").unwrap();
+    v.unlock_with_factor(&id, out.as_ref()).unwrap();
+}
+
+#[test]
+fn prf_salt_nach_webauthn() {
+    use sha2::Digest;
+    let input = [7u8; 32];
+    let mut erwartet = sha2::Sha256::new();
+    erwartet.update(b"WebAuthn PRF\x00");
+    erwartet.update(input);
+    let e: [u8; 32] = erwartet.finalize().into();
+    assert_eq!(hwtoken::prf_salt(&input), e);
+    assert_ne!(hwtoken::prf_salt(&input), input);
+}

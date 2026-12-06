@@ -54,16 +54,17 @@
   // Hardware-Token (FIDO2): Entsperren mit PIN und Berührung.
   let tokens = $state<api.HwTokenInfo[]>([]);
   let pin = $state("");
+  // Windows: PIN und Berührung im Systemdialog, nicht in der App.
+  let systemDialog = $state(false);
 
   async function refresh() {
     const s = await api.status();
     autoLockMinutes = s.autoLockMinutes;
     view = !s.initialized ? "setup" : s.unlocked ? "unlocked" : "locked";
     if (view === "locked") {
-      tokens = await api.hwtokenStatus().then(
-        (t) => t.factors,
-        () => [],
-      );
+      const t = await api.hwtokenStatus().catch(() => null);
+      tokens = t?.factors ?? [];
+      systemDialog = t?.systemDialog ?? false;
     }
   }
 
@@ -215,11 +216,15 @@
         {#if tokens.length > 0}
           <form class="token" onsubmit={(e) => { e.preventDefault(); doUnlockToken(); }} aria-labelledby="token-titel" data-testid="token-entsperren">
             <h3 id="token-titel">Mit Hardware-Token</h3>
-            <p class="hint" id="token-hinweis">Token anstecken, PIN des Tokens eingeben, danach den Token berühren.</p>
-            <label>PIN des Tokens
-              <input type="password" autocomplete="off" bind:value={pin} required minlength="4" maxlength="63" aria-describedby="token-hinweis" data-testid="token-pin" />
-            </label>
-            <button type="submit" class="secondary" disabled={busy}>{busy ? "Bitte Token berühren …" : "Mit Token entsperren"}</button>
+            {#if systemDialog}
+              <p class="hint" id="token-hinweis">Token anstecken. Windows fragt danach in einem eigenen Fenster nach der PIN und der Berührung.</p>
+            {:else}
+              <p class="hint" id="token-hinweis">Token anstecken, PIN des Tokens eingeben, danach den Token berühren.</p>
+              <label>PIN des Tokens
+                <input type="password" autocomplete="off" bind:value={pin} required minlength="4" maxlength="63" aria-describedby="token-hinweis" data-testid="token-pin" />
+              </label>
+            {/if}
+            <button type="submit" class="secondary" disabled={busy}>{busy ? (systemDialog ? "Bitte im Windows-Fenster bestätigen …" : "Bitte Token berühren …") : "Mit Token entsperren"}</button>
           </form>
         {/if}
         {#if !forgot}

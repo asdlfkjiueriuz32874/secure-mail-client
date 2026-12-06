@@ -8,6 +8,8 @@
 
   let factors = $state<api.HwTokenInfo[]>([]);
   let present = $state<string[]>([]);
+  // Windows: Gerätewahl, PIN und Berührung im Systemdialog.
+  let systemDialog = $state(false);
   let label = $state("");
   let password = $state("");
   let pin = $state("");
@@ -22,6 +24,7 @@
       const s = await api.hwtokenStatus();
       factors = s.factors;
       present = s.present;
+      systemDialog = s.systemDialog;
     } catch (e) {
       error = api.errorText(e);
     }
@@ -98,11 +101,13 @@
 <form class="add" onsubmit={add} data-testid="token-einrichten">
   <h3>Token einrichten</h3>
   <p class="hint" data-testid="token-geraet">
-    {present.length === 0
-      ? "Kein Token erkannt. Bitte einen FIDO2-Token anstecken."
-      : present.length > 1
-        ? "Mehrere Token erkannt. Bitte nur einen anstecken."
-        : `Erkannt: ${present[0] || "FIDO2-Token"}`}
+    {systemDialog
+      ? "Windows führt durch die Einrichtung: Token wählen, PIN eingeben (oder festlegen), Token berühren."
+      : present.length === 0
+        ? "Kein Token erkannt. Bitte einen FIDO2-Token anstecken."
+        : present.length > 1
+          ? "Mehrere Token erkannt. Bitte nur einen anstecken."
+          : `Erkannt: ${present[0] || "FIDO2-Token"}`}
   </p>
   <label>Name
     <input bind:value={label} maxlength="60" required placeholder="z. B. Token2 Büro" data-testid="token-name" />
@@ -110,12 +115,16 @@
   <label>Master-Passwort
     <input type="password" autocomplete="current-password" bind:value={password} required data-testid="token-passwort" />
   </label>
-  <label>PIN des Tokens
-    <input type="password" autocomplete="off" bind:value={pin} required minlength="4" maxlength="63" aria-describedby="token-pin-hinweis" data-testid="token-pin-neu" />
-  </label>
-  <p class="hint" id="token-pin-hinweis">Ohne gesetzte PIN lässt sich der Token nicht einrichten. Beim Einrichten den Token zweimal berühren.</p>
+  {#if systemDialog}
+    <p class="hint">Die PIN ist Pflicht; Windows fragt sie zweimal ab (Einrichten und Prüfen).</p>
+  {:else}
+    <label>PIN des Tokens
+      <input type="password" autocomplete="off" bind:value={pin} required minlength="4" maxlength="63" aria-describedby="token-pin-hinweis" data-testid="token-pin-neu" />
+    </label>
+    <p class="hint" id="token-pin-hinweis">Ohne gesetzte PIN lässt sich der Token nicht einrichten. Beim Einrichten den Token zweimal berühren.</p>
+  {/if}
   <div class="actions">
-    <button type="submit" disabled={busy}>{busy ? "Bitte Token berühren …" : "Einrichten"}</button>
+    <button type="submit" disabled={busy}>{busy ? (systemDialog ? "Bitte im Windows-Fenster bestätigen …" : "Bitte Token berühren …") : "Einrichten"}</button>
     <button type="button" class="secondary" onclick={load} disabled={busy}>Erneut suchen</button>
   </div>
 </form>

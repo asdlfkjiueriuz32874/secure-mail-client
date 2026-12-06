@@ -12,10 +12,17 @@
 //!   gesetzte PIN lehnt die Einrichtung ab. Falsche PINs zählt das Gerät;
 //!   nach mehreren Fehlversuchen sperrt es sich selbst.
 //!
-//! Windows: Seit Windows 10 1903 dürfen nur Programme mit
-//! Administratorrechten direkt mit FIDO-Geräten sprechen; sonst meldet
-//! [`Error::NoDevice`] einen Hinweis (Anbindung über die Windows-WebAuthn-API
-//! ist ein eigener Schritt).
+//! Salt: Der Tresor liefert eine Challenge; daraus wird ein PRF-Eingabewert
+//! (SHA-256) und nach WebAuthn-PRF der eigentliche `hmac-secret`-Salt
+//! (`SHA-256("WebAuthn PRF" || 0x00 || Eingabe)`). So liefert derselbe Token
+//! auf allen Systemen dieselbe Antwort.
+//!
+//! - macOS/Linux: direkt über USB/HID ([`Hid`]); die PIN gibt der Nutzer in
+//!   der App ein.
+//! - Windows: über die Windows-WebAuthn-API (`webauthn.dll`, ohne
+//!   Administratorrechte, ab Windows 11 22H2 bzw. API-Version 4). Windows
+//!   zeigt eigene Dialoge für PIN und Berührung; `userVerification` ist
+//!   `required`, ohne PIN geht es also nicht.
 
 use sha2::{Digest, Sha256};
 use tresor::factor::{Factor, Kind, Request};
@@ -47,6 +54,10 @@ pub enum Error {
     Timeout,
     /// Dieses Gerät kennt die gespeicherte Kennung nicht.
     WrongToken,
+    /// Abgebrochen, falscher Token gewählt oder Zeit abgelaufen (Windows).
+    Cancelled,
+    /// Windows zu alt für hmac-secret über die WebAuthn-API.
+    WindowsTooOld(u32),
     /// Sonstiger Fehler des Geräts (Text ohne Geheimnisse).
     Device(String),
 }
@@ -54,11 +65,9 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::NoDevice => f.write_str(if cfg!(windows) {
-                "Kein FIDO2-Token gefunden. Unter Windows ist der direkte Zugriff nur mit Administratorrechten möglich."
-            } else {
-                "Kein FIDO2-Token gefunden. Bitte den Token anstecken."
-            }),
+            Error::NoDevice => f.write_str("Kein FIDO2-Token gefunden. Bitte den Token anstecken."),
+            Error::Cancelled => f.write_str("Vorgang abgebrochen oder Zeit abgelaufen. Bitte erneut versuchen und den eingerichteten Token verwenden."),
+            Error::WindowsTooOld(v) => write!(f, "Diese Windows-Version unterstützt hmac-secret nicht (WebAuthn-API {v}, nötig 4 ab Windows 11 22H2)."),
             Error::MultipleDevices => f.write_str("Mehrere FIDO2-Token gefunden. Bitte nur einen anstecken."),
             Error::NoHmacSecret => f.write_str("Dieser Token unterstützt hmac-secret nicht und kann den Tresor nicht entsperren."),
             Error::PinNotSet => f.write_str("Auf dem Token ist keine PIN gesetzt. Bitte zuerst eine PIN festlegen (z. B. mit der Software des Herstellers)."),
@@ -85,18 +94,25 @@ pub struct DeviceInfo {
     pub pin_set: bool,
 }
 
-/// Zugriff auf ein FIDO2-Gerät (echt über USB/HID oder nachgestellt).
+/// Zugriff auf ein FIDO2-Gerät (USB/HID, Windows-WebAuthn-API oder
+/// nachgestellt).
 pub trait Authenticator {
     fn info(&self) -> Result<DeviceInfo>;
     /// Neue Kennung mit `hmac-secret` anlegen (PIN, Berührung).
     fn create(&self, pin: &str, challenge: &[u8]) -> Result<Vec<u8>>;
-    /// `hmac-secret` zum Salt (PIN, Berührung).
+    /// `hmac-secret` zum PRF-Eingabewert `input` (PIN, Berührung). Die
+    /// Umrechnung in den Salt ([`prf_salt`]) macht die Implementierung bzw.
+    /// Windows selbst.
     fn hmac_secret(
         &self,
         credential: &[u8],
-        salt: &[u8; 32],
+        input: &[u8; 32],
         pin: &str,
     ) -> Result<Zeroizing<[u8; 32]>>;
+    /// PIN wird in der App eingegeben (sonst fragt das System selbst).
+    fn pin_in_app(&self) -> bool {
+        true
+    }
 }
 
 fn check_pin(pin: &str) -> Result<()> {
@@ -106,9 +122,19 @@ fn check_pin(pin: &str) -> Result<()> {
     Ok(())
 }
 
-/// Salt für `hmac-secret` aus der gespeicherten Challenge.
+/// PRF-Eingabewert aus der gespeicherten Challenge.
 pub fn salt_for(challenge: &[u8]) -> [u8; 32] {
     Sha256::digest(challenge).into()
+}
+
+/// WebAuthn-PRF: `hmac-secret`-Salt aus dem Eingabewert (wie Windows ihn
+/// selbst berechnet).
+pub fn prf_salt(input: &[u8; 32]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"WebAuthn PRF");
+    h.update([0u8]);
+    h.update(input);
+    h.finalize().into()
 }
 
 pub fn to_hex(b: &[u8]) -> String {
@@ -129,7 +155,9 @@ fn from_hex(s: &str) -> Option<Vec<u8>> {
 /// holt die Antwort für eine neue Challenge. Ergebnis geht an
 /// `Vault::add_factor`.
 pub fn enroll(dev: &dyn Authenticator, pin: &str) -> Result<(Request, Zeroizing<[u8; 32]>)> {
-    check_pin(pin)?;
+    if dev.pin_in_app() {
+        check_pin(pin)?;
+    }
     let info = dev.info()?;
     if !info.hmac_secret {
         return Err(Error::NoHmacSecret);
@@ -150,7 +178,9 @@ pub fn enroll(dev: &dyn Authenticator, pin: &str) -> Result<(Request, Zeroizing<
 
 /// Antwort für einen eingerichteten Faktor (Entsperren).
 pub fn respond(dev: &dyn Authenticator, req: &Request, pin: &str) -> Result<Zeroizing<[u8; 32]>> {
-    check_pin(pin)?;
+    if dev.pin_in_app() {
+        check_pin(pin)?;
+    }
     if req.kind != Kind::Fido2HmacSecret {
         return Err(Error::WrongToken);
     }
@@ -158,122 +188,50 @@ pub fn respond(dev: &dyn Authenticator, req: &Request, pin: &str) -> Result<Zero
     dev.hmac_secret(&credential, &salt_for(&req.challenge), pin)
 }
 
-// ----------------------------------------------------------------- USB/HID
+// ------------------------------------------------------------ Plattform
 
-/// Echtes Gerät über USB/HID (`ctap-hid-fido2`).
-pub struct Hid {
-    key: ctap_hid_fido2::FidoKeyHid,
+#[cfg(not(windows))]
+mod hid;
+#[cfg(not(windows))]
+pub use hid::Hid;
+
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use win::WebAuthn;
+
+/// Angesteckte Geräte bzw. Hinweis, dass das System durch den Vorgang führt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Presence {
+    pub names: Vec<String>,
+    /// Windows: Gerätewahl, PIN und Berührung in Systemdialogen.
+    pub system_dialog: bool,
 }
 
-fn cfg() -> ctap_hid_fido2::LibCfg {
-    let mut c = ctap_hid_fido2::LibCfg::init();
-    // Keine Ausgaben der Bibliothek auf stdout/stderr.
-    c.enable_log = false;
-    c.enable_keep_alive_msg = false;
-    c.keep_alive_msg = String::new();
-    c
-}
-
-/// Fehlertexte der Bibliothek (CTAP-Statuscodes) einordnen.
-fn map_err(e: impl std::fmt::Display) -> Error {
-    let m = e.to_string();
-    if m.contains("PIN_INVALID") {
-        Error::WrongPin(None)
-    } else if m.contains("PIN_BLOCKED") || m.contains("PIN_AUTH_BLOCKED") {
-        Error::PinBlocked
-    } else if m.contains("PIN_NOT_SET") {
-        Error::PinNotSet
-    } else if m.contains("NO_CREDENTIALS") || m.contains("INVALID_CREDENTIAL") {
-        Error::WrongToken
-    } else if m.contains("USER_ACTION_TIMEOUT")
-        || m.contains("OPERATION_DENIED")
-        || m.contains("KEEPALIVE_CANCEL")
-    {
-        Error::Timeout
-    } else if m.contains("not found") {
-        Error::NoDevice
-    } else {
-        // Nur die erste Zeile, gekürzt; enthält keine Eingaben.
-        Error::Device(m.lines().next().unwrap_or("").chars().take(120).collect())
+#[cfg(not(windows))]
+pub fn presence() -> Presence {
+    Presence {
+        names: Hid::present(),
+        system_dialog: false,
     }
 }
 
-impl Hid {
-    /// Genau ein angestecktes FIDO-Gerät öffnen.
-    pub fn open() -> Result<Hid> {
-        let mut devs = ctap_hid_fido2::get_fidokey_devices();
-        match devs.len() {
-            0 => Err(Error::NoDevice),
-            1 => {
-                let d = devs.pop().ok_or(Error::NoDevice)?;
-                let key = ctap_hid_fido2::FidoKeyHid::new(&[d.param], &cfg()).map_err(map_err)?;
-                Ok(Hid { key })
-            }
-            _ => Err(Error::MultipleDevices),
-        }
-    }
-
-    /// Name des angesteckten Geräts, ohne es zu öffnen (für die Anzeige).
-    pub fn present() -> Vec<String> {
-        ctap_hid_fido2::get_fidokey_devices()
-            .into_iter()
-            .map(|d| d.product_string)
-            .collect()
+#[cfg(windows)]
+pub fn presence() -> Presence {
+    Presence {
+        names: Vec::new(),
+        system_dialog: true,
     }
 }
 
-impl Authenticator for Hid {
-    fn info(&self) -> Result<DeviceInfo> {
-        let i = self.key.get_info().map_err(map_err)?;
-        let opt = |n: &str| i.options.iter().find(|(k, _)| k == n).map(|(_, v)| *v);
-        Ok(DeviceInfo {
-            name: String::new(),
-            hmac_secret: i.extensions.iter().any(|e| e == "hmac-secret"),
-            pin_set: opt("clientPin") == Some(true),
-        })
-    }
+/// Gerät für einen Vorgang öffnen. `hwnd`: Fenster der App (Windows, für
+/// die Systemdialoge), sonst ohne Bedeutung.
+#[cfg(not(windows))]
+pub fn open(_hwnd: Option<isize>) -> Result<Box<dyn Authenticator>> {
+    Ok(Box::new(Hid::open()?))
+}
 
-    fn create(&self, pin: &str, challenge: &[u8]) -> Result<Vec<u8>> {
-        use ctap_hid_fido2::fidokey::{
-            CredentialExtension as Extension, MakeCredentialArgsBuilder,
-        };
-        let args = MakeCredentialArgsBuilder::new(RP_ID, challenge)
-            .pin(pin)
-            .extensions(&[Extension::HmacSecret(Some(true))])
-            .build();
-        let att = self.key.make_credential_with_args(&args).map_err(map_err)?;
-        Ok(att.credential_descriptor.id)
-    }
-
-    fn hmac_secret(
-        &self,
-        credential: &[u8],
-        salt: &[u8; 32],
-        pin: &str,
-    ) -> Result<Zeroizing<[u8; 32]>> {
-        use ctap_hid_fido2::fidokey::{AssertionExtension as Extension, GetAssertionArgsBuilder};
-        // Prüfwert der Anfrage (clientDataHash); für hmac-secret ohne Bedeutung.
-        let challenge =
-            tresor::kdf::random_bytes::<32>().map_err(|e| Error::Device(e.to_string()))?;
-        let args = GetAssertionArgsBuilder::new(RP_ID, challenge.as_ref())
-            .pin(pin)
-            .credential_id(credential)
-            .extensions(&[Extension::HmacSecret(Some(*salt))])
-            .build();
-        let res = self.key.get_assertion_with_args(&args).map_err(|e| {
-            let m = map_err(e);
-            if m == Error::WrongPin(None) {
-                Error::WrongPin(self.key.get_pin_retries().ok())
-            } else {
-                m
-            }
-        })?;
-        res.into_iter()
-            .flat_map(|a| a.extensions)
-            .find_map(|e| match e {
-                Extension::HmacSecret(Some(out)) => Some(Zeroizing::new(out)),
-                _ => None,
-            })
-            .ok_or(Error::NoHmacSecret)
-    }
+#[cfg(windows)]
+pub fn open(hwnd: Option<isize>) -> Result<Box<dyn Authenticator>> {
+    Ok(Box::new(WebAuthn::new(hwnd)?))
 }

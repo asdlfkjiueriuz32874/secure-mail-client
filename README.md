@@ -31,7 +31,7 @@ Ein Desktop-Client für macOS, Windows und Linux für E-Mail (IMAP/SMTP), Kalend
 
 ```
 crates/tresor/   Rust-Bibliothek: Schlüsselableitung, Datenbank, Sperrlogik
-crates/hwtoken/  Hardware-Token (FIDO2 hmac-secret mit PIN) als Entsperr-Faktor
+crates/hwtoken/  Hardware-Token (FIDO2 hmac-secret mit PIN) als Entsperr-Faktor; USB/HID bzw. Windows-WebAuthn-API
 crates/systemsperre/  Erkennung der Systemsperre (Linux, macOS, Windows)
 src-tauri/       Tauri-App (Rust)
 src/             Oberfläche (Svelte, TypeScript)
@@ -70,7 +70,8 @@ Die Builds sind unsigniert (Signatur erst ab Pilot). Download unter „Releases�
 Einstellungen → Sicherheit → Hardware-Token. Nötig: FIDO2-Token mit `hmac-secret` (z. B. Token2, YubiKey 5, Nitrokey 3) und eine auf dem Token gesetzte PIN. Das Master-Passwort bleibt immer gültig.
 
 - **Linux:** Zugriff auf `/dev/hidraw*` für den angemeldeten Nutzer; die meisten Distributionen bringen passende udev-Regeln mit (systemd `60-fido-id.rules`, Paket `libfido2-1` bzw. `libu2f-udev`).
-- **Windows:** Direkter USB-Zugriff auf FIDO-Token ist nur mit Administratorrechten möglich; die Anbindung über die Windows-WebAuthn-API folgt.
+- **Windows:** über die Windows-WebAuthn-API, ohne Administratorrechte, ab Windows 11 22H2. Windows zeigt eigene Fenster für Token-Auswahl, PIN und Berührung.
+- Derselbe Token funktioniert auf allen Systemen (Salt nach WebAuthn-PRF).
 
 ## Releases
 

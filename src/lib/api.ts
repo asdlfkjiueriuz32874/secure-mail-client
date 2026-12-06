@@ -23,7 +23,9 @@ export interface HwTokenInfo {
   device: string;
   slot: number;
 }
-export const hwtokenStatus = () => invoke<{ factors: HwTokenInfo[]; present: string[] }>("hwtoken_status");
+/** `systemDialog`: Windows fragt Gerät, PIN und Berührung selbst ab. */
+export const hwtokenStatus = () =>
+  invoke<{ factors: HwTokenInfo[]; present: string[]; systemDialog: boolean }>("hwtoken_status");
 export const hwtokenAdd = (password: string, pin: string, label: string) =>
   invoke<HwTokenInfo>("hwtoken_add", { password, pin, label });
 export const hwtokenRemove = (password: string, id: string) => invoke<void>("hwtoken_remove", { password, id });

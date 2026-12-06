@@ -13,7 +13,7 @@ vi.mock("./api", async (orig) => {
     status: vi.fn(async () => ({ initialized: true, unlocked: false, autoLockMinutes: 15 })),
     onLocked: vi.fn(async () => () => {}),
     uiPreferencesGet: vi.fn(async () => ({ theme: "system", listWidth: 340, readerCollapsed: false })),
-    hwtokenStatus: vi.fn(async () => ({ factors: [token], present: ["Token2 FIDO2"] })),
+    hwtokenStatus: vi.fn(async () => ({ factors: [token], present: ["Token2 FIDO2"], systemDialog: false })),
     hwtokenAdd: vi.fn(async (_pw: string, _pin: string, label: string) => ({ ...token, label })),
     hwtokenRemove: vi.fn(async () => {}),
     unlockHwtoken: vi.fn(async () => {}),
@@ -40,7 +40,7 @@ describe("Sperrbildschirm", () => {
   });
 
   it("ohne eingerichteten Token kein Token-Bereich", async () => {
-    vi.mocked(api.hwtokenStatus).mockResolvedValueOnce({ factors: [], present: [] });
+    vi.mocked(api.hwtokenStatus).mockResolvedValueOnce({ factors: [], present: [], systemDialog: false });
     render(App);
     await screen.findByText("Gesperrt");
     await waitFor(() => expect(api.hwtokenStatus).toHaveBeenCalled());
@@ -80,5 +80,28 @@ describe("Einstellungen: Hardware-Token", () => {
     await fireEvent.input(screen.getByTestId("token-entfernen-passwort"), { target: { value: "master-pw" } });
     await fireEvent.click(screen.getByRole("button", { name: "Entfernen" }));
     await waitFor(() => expect(api.hwtokenRemove).toHaveBeenCalledWith("master-pw", token.id));
+  });
+});
+
+describe("Windows (Systemdialog)", () => {
+  it("Entsperren ohne PIN-Feld in der App", async () => {
+    vi.mocked(api.hwtokenStatus).mockResolvedValue({ factors: [token], present: [], systemDialog: true });
+    render(App);
+    const form = await screen.findByTestId("token-entsperren");
+    expect(form.textContent).toContain("Windows fragt");
+    expect(screen.queryByTestId("token-pin")).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Mit Token entsperren" }));
+    await waitFor(() => expect(api.unlockHwtoken).toHaveBeenCalledWith(""));
+  });
+
+  it("Einrichten ohne PIN-Feld, Hinweis auf Windows", async () => {
+    vi.mocked(api.hwtokenStatus).mockResolvedValue({ factors: [], present: [], systemDialog: true });
+    render(HwTokenSettings);
+    await waitFor(() => expect(screen.getByTestId("token-geraet").textContent).toContain("Windows führt"));
+    expect(screen.queryByTestId("token-pin-neu")).toBeNull();
+    await fireEvent.input(screen.getByTestId("token-name"), { target: { value: "Büro" } });
+    await fireEvent.input(screen.getByTestId("token-passwort"), { target: { value: "master-pw" } });
+    await fireEvent.submit(screen.getByTestId("token-einrichten"));
+    await waitFor(() => expect(api.hwtokenAdd).toHaveBeenCalledWith("master-pw", "", "Büro"));
   });
 });
