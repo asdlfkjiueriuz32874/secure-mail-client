@@ -74,8 +74,11 @@ fn flags_string<'a>(flags: impl Iterator<Item = Flag<'a>>) -> String {
             Flag::Flagged => Some("\\Flagged".into()),
             Flag::Deleted => Some("\\Deleted".into()),
             Flag::Draft => Some("\\Draft".into()),
+            // Schlüsselwörter (Labels); nur gültige Atome, begrenzte Zahl.
+            Flag::Custom(k) if crate::labels::valid_keyword(&k) => Some(k.into_owned()),
             _ => None,
         })
+        .take(5 + crate::labels::MAX_KEYWORDS)
         .collect();
     v.sort();
     v.join(" ")

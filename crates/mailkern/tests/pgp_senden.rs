@@ -168,6 +168,9 @@ fn kopf(raw: &[u8]) -> String {
 #[test]
 fn verschluesselt_und_signiert_rundlauf() {
     let e = env();
+    // Konto mit „Betreff verschlüsseln“: außen nur [...].
+    e.db.run(|c| mailkern::account::set_protect_subject(c, &e.konto.id, true))
+        .unwrap();
     let out = e
         .senden(
             entwurf(&["Bob <bob@example.org>"], &["carol@example.org"], &[]),
@@ -217,6 +220,75 @@ fn verschluesselt_und_signiert_rundlauf() {
         assert!(innen.contains(&format!("HP-Outer: Subject: {OBSCURED_SUBJECT}")));
         assert!(innen.contains(&format!("Subject: {BETREFF}")));
     }
+}
+
+#[test]
+fn betreff_standardmaessig_aussen_sichtbar() {
+    let e = env();
+    assert!(
+        !e.db
+            .run(|c| mailkern::account::protect_subject(c, &e.konto.id))
+            .unwrap()
+    );
+    let out = e
+        .senden(entwurf(&["bob@example.org"], &[], &[]), VOLL, false)
+        .unwrap();
+    let o = &out[0];
+    // Außen: voller Betreff, Inhalt weiter verschlüsselt.
+    let k = kopf(&o.raw);
+    assert!(k.contains(&format!("Subject: {BETREFF}")));
+    assert!(!k.contains(OBSCURED_SUBJECT));
+    assert!(k.contains("multipart/encrypted"));
+    assert!(!enthaelt(&o.raw, KANARIE));
+    // Innen: Betreff und Text unverändert, HP-Outer nennt den sichtbaren Betreff.
+    let m = e.oeffnen(&o.raw, &e.bob);
+    assert!(m.crypto.encrypted);
+    assert!(m.view.text.contains(KANARIE));
+    assert_eq!(m.view.subject, BETREFF);
+    let innen = String::from_utf8_lossy(&m.content).to_string();
+    assert!(innen.contains("hp=\"cipher\""));
+    assert!(innen.contains(&format!("HP-Outer: Subject: {BETREFF}")));
+    assert!(innen.contains(&format!("Subject: {BETREFF}")));
+}
+
+#[test]
+fn betreff_verbergen_umschalten() {
+    let e = env();
+    let senden = || {
+        e.senden(entwurf(&["bob@example.org"], &[], &[]), VOLL, false)
+            .unwrap()
+            .remove(0)
+    };
+    e.db.run(|c| mailkern::account::set_protect_subject(c, &e.konto.id, true))
+        .unwrap();
+    let k = kopf(&senden().raw);
+    assert!(k.contains(&format!("Subject: {OBSCURED_SUBJECT}")));
+    assert!(!k.contains(BETREFF));
+    e.db.run(|c| mailkern::account::set_protect_subject(c, &e.konto.id, false))
+        .unwrap();
+    assert!(kopf(&senden().raw).contains(&format!("Subject: {BETREFF}")));
+    // Unbekanntes Konto: Fehler, keine stille Änderung.
+    assert!(
+        e.db.run(|c| mailkern::account::set_protect_subject(c, "gibt-es-nicht", true))
+            .is_err()
+    );
+}
+
+#[test]
+fn unverschluesselt_bleibt_unveraendert_bei_betreff_option() {
+    let e = env();
+    e.db.run(|c| mailkern::account::set_protect_subject(c, &e.konto.id, true))
+        .unwrap();
+    let out = e
+        .senden(
+            entwurf(&["unbekannt@example.org"], &[], &[]),
+            Protection::default(),
+            false,
+        )
+        .unwrap();
+    let k = kopf(&out[0].raw);
+    assert!(k.contains(&format!("Subject: {BETREFF}")));
+    assert!(!k.contains(OBSCURED_SUBJECT));
 }
 
 #[test]
@@ -641,6 +713,7 @@ fn antwortvorlage_aus_entschluesseltem_inhalt() {
             Some(oeffentlich(&e.alice)),
         )],
         autocrypt: false,
+        protect_subject: true,
     };
     let raw = send::compose(
         &bob_konto,
@@ -679,6 +752,9 @@ fn antwortvorlage_aus_entschluesseltem_inhalt() {
 #[test]
 fn postausgang_ohne_klartext_und_alles_oder_nichts() {
     let e = env();
+    // Mit „Betreff verschlüsseln“ steht auch der Betreff nirgends im Klartext.
+    e.db.run(|c| mailkern::account::set_protect_subject(c, &e.konto.id, true))
+        .unwrap();
     let out = e
         .senden(
             entwurf(&["bob@example.org"], &[], &["dave@example.org"]),
