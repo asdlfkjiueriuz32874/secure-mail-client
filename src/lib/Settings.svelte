@@ -203,6 +203,8 @@
               <dd>auf den Trenngriff: Standardbreite</dd>
               <dt><kbd>↑</kbd> <kbd>↓</kbd></dt>
               <dd>Vorherige oder nächste Nachricht</dd>
+              <dt><kbd>Strg/⌘</kbd> <kbd>A</kbd></dt>
+              <dd>In der Nachrichtenliste: alle Nachrichten auswählen (<kbd>Esc</kbd> hebt die Auswahl auf)</dd>
             </dl>
           </section>
           <section class="card" aria-labelledby="labels-titel"><LabelSettings /></section>
