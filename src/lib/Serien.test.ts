@@ -10,14 +10,10 @@ const ansicht = (o: Partial<Record<string, unknown>> = {}) => ({
   start: at(4, 9), end: at(4, 10), startDate: null, endDate: null, recurring: false, ...o,
 });
 
-let seriesOn = true;
-
 vi.mock("./api", async (orig) => {
   const real = await orig<typeof import("./api")>();
   return {
     ...real,
-    seriesEditGet: vi.fn(async () => seriesOn),
-    seriesEditSet: vi.fn(async (on: boolean) => on),
     davListAccounts: vi.fn(async () => [{ id: "d1", name: "Kalender", url: "https://dav.example.org/", username: "alice", lastSync: null }]),
     davListCollections: vi.fn(async () => [
       { id: 1, accountId: "d1", kind: "calendar", name: "Arbeit", color: "#0a64d8", enabled: true, count: 3 },
@@ -51,14 +47,11 @@ vi.mock("./api", async (orig) => {
 
 import * as api from "./api";
 import Calendar from "./Calendar.svelte";
-import SeriesSettings from "./SeriesSettings.svelte";
 
 const now = () => new Date(2026, 11, 4, 8, 0);
 
 beforeEach(() => {
-  seriesOn = true;
   vi.mocked(api.davSaveEvent).mockClear();
-  vi.mocked(api.seriesEditSet).mockClear();
 });
 afterEach(cleanup);
 
@@ -73,17 +66,16 @@ async function openEdit(title: string) {
 const saved = () => vi.mocked(api.davSaveEvent).mock.calls[0]!;
 
 describe("Serientermine", () => {
-  it("Standard aus: nur lesbar, keine Frage, kein Speichern", async () => {
-    seriesOn = false;
+  it("immer bearbeitbar, ohne Einstellung (#134)", async () => {
     render(Calendar, { onmode: () => {}, now });
     await fireEvent.click(await screen.findByText("Stand-up"));
-    expect(await screen.findByText(/nur lesbar/)).toBeTruthy();
+    const hinweis = await screen.findByTestId("serie-hinweis");
+    expect(hinweis.textContent).not.toMatch(/nur lesbar/);
     const edit = screen.getByTestId("termin-bearbeiten");
-    expect(edit.getAttribute("aria-disabled")).toBe("true");
+    expect(edit.getAttribute("aria-disabled")).toBeNull();
+    expect(edit.getAttribute("title")).toBe("Bearbeiten");
     await fireEvent.click(edit);
-    expect(screen.queryByTestId("serie-frage")).toBeNull();
-    expect(screen.queryByTestId("titel")).toBeNull();
-    expect(api.davSaveEvent).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("serie-frage")).toBeTruthy();
   });
 
   it("zeigt die Wiederholung an", async () => {
@@ -190,15 +182,5 @@ describe("Serientermine", () => {
     await fireEvent.keyDown(btn, { key: "Escape" });
     expect(screen.queryByTestId("serie-frage")).toBeNull();
     expect(screen.queryByTestId("titel")).toBeNull();
-  });
-
-  it("Einstellung schaltet um", async () => {
-    seriesOn = false;
-    render(SeriesSettings);
-    const box = (await screen.findByTestId("serien-bearbeiten")) as HTMLInputElement;
-    await waitFor(() => expect(box.checked).toBe(false));
-    await fireEvent.click(box);
-    await waitFor(() => expect(api.seriesEditSet).toHaveBeenCalledWith(true));
-    expect(box.checked).toBe(true);
   });
 });

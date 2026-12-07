@@ -8,7 +8,6 @@
   import Icon from "./Icon.svelte";
   import RecipientInput from "./RecipientInput.svelte";
   import { collectionColor } from "./davcolors";
-  import { loadSeriesEdit, seriesEdit } from "./seriesEdit.svelte";
   import { tick } from "svelte";
 
   let {
@@ -115,8 +114,7 @@
     !!item?.server?.organizer && (item.server.attendees?.length ?? 0) > 0 && ownEmails.includes(item.server.organizer.email),
   );
 
-  // Serien (Feature 36, Einstellung „Serientermine“, Standard aus).
-  void loadSeriesEdit();
+  // Serien (Feature 36): immer bearbeitbar (Vorgabe Andreas 2026-12-07, #134).
   let scope = $state<"series" | "occurrence">("series");
   let askScope = $state(false);
   let scopeBox = $state<HTMLDivElement | null>(null);
@@ -156,7 +154,7 @@
 
   /** Geänderte Wiederholung; `undefined` = unverändert, `null` = ungültig. */
   function recurrenceChange(): api.RecurrenceChange | undefined | null {
-    if (!seriesEdit.on || scope === "occurrence" || repKey() === repStart || repFreq === "custom") return undefined;
+    if (scope === "occurrence" || repKey() === repStart || repFreq === "custom") return undefined;
     if (repFreq === "") return recurringItem ? { kind: "none" } : undefined;
     const interval = Math.trunc(Number(repInterval));
     if (!(interval >= 1 && interval <= 99)) {
@@ -259,7 +257,6 @@
   function startEdit() {
     if (!item?.server || item.mine) return;
     if (item.server.recurring) {
-      if (!seriesEdit.on) return;
       askScope = true;
       void tick().then(() => scopeBox?.querySelector<HTMLButtonElement>("button")?.focus());
       return;
@@ -463,9 +460,9 @@
         type="button"
         class="iconbtn"
         aria-label="Bearbeiten"
-        title={item.server?.recurring && !seriesEdit.on ? "Serientermine bearbeiten: in den Einstellungen unter „Kalender & Kontakte“ einschalten" : "Bearbeiten"}
-        aria-disabled={(item.server?.recurring && !seriesEdit.on) || !!item.mine ? "true" : undefined}
-        aria-expanded={item.server?.recurring && seriesEdit.on ? askScope : undefined}
+        title="Bearbeiten"
+        aria-disabled={item.mine ? "true" : undefined}
+        aria-expanded={item.server?.recurring ? askScope : undefined}
         onclick={startEdit}
         data-testid="termin-bearbeiten"
       >
@@ -557,7 +554,7 @@
             </select>
           </label>
         {/if}
-        {#if seriesEdit.on && scope !== "occurrence"}
+        {#if scope !== "occurrence"}
           <fieldset class="repeat" data-testid="wiederholung">
             <legend>Wiederholung</legend>
             <label>Wiederholen
@@ -664,7 +661,7 @@
         <p class="when">{whenLabel(v)}</p>
         {#if v.recurring}
           <p class="pill" data-testid="serie-hinweis">
-            <Icon name="sync" size="s" /> Wiederkehrend{v.recurrence?.rule ? ` – ${repeatLabel(v.recurrence.rule)}` : ""}{seriesEdit.on ? "" : " – nur lesbar"}
+            <Icon name="sync" size="s" /> Wiederkehrend{v.recurrence?.rule ? ` – ${repeatLabel(v.recurrence.rule)}` : ""}
           </p>
         {/if}
         {#if v.location}<p class="line"><Icon name="pin" size="s" /> {v.location}</p>{/if}

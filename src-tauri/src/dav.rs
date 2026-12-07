@@ -601,10 +601,6 @@ pub async fn dav_save_event(
             "Die Erinnerung gilt für die ganze Serie",
         )));
     }
-    // Feature 36 nur, wenn in den Einstellungen eingeschaltet (Standard aus).
-    if (scope.is_some() || recurrence.is_some()) && !crate::ui::series_edit_on(&db) {
-        return Err("Serientermine bearbeiten ist in den Einstellungen ausgeschaltet.".into());
-    }
     match id {
         None => {
             let coll = collection_of_kind(&db, collection_id, client::CollectionKind::Calendar)?;

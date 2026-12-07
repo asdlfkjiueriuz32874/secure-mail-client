@@ -60,14 +60,18 @@ describe("Kalender", () => {
     expect(screen.getByText(/Raum 2/)).toBeTruthy();
   });
 
-  it("wiederkehrende Termine sind schreibgeschützt", async () => {
+  // Vorgabe Andreas 2026-12-07 (#134): Serientermine sind immer bearbeitbar.
+  // Bearbeiten fragt zuerst nach dem Umfang (nur dieser Termin / ganze Serie).
+  it("wiederkehrende Termine fragen beim Bearbeiten nach dem Umfang", async () => {
     render(Calendar, { onmode: () => {}, now });
     await fireEvent.click(await screen.findByText("Stand-up"));
     const edit = await screen.findByTestId("termin-bearbeiten");
-    await waitFor(() => expect(edit.getAttribute("aria-disabled")).toBe("true"));
+    expect(edit.getAttribute("aria-disabled")).toBeNull();
+    expect(screen.getByTestId("serie-hinweis").textContent).toMatch(/Wiederkehrend/);
     await fireEvent.click(edit);
+    expect(await screen.findByTestId("serie-frage")).toBeTruthy();
+    expect(screen.getByTestId("ganze-serie")).toBeTruthy();
     expect(screen.queryByTestId("titel")).toBeNull();
-    expect(screen.getByText(/Wiederkehrend/)).toBeTruthy();
   });
 
   it("Konflikt zeigt beide Fassungen und lässt wählen", async () => {

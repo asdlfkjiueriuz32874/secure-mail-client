@@ -10,7 +10,6 @@
   import DefaultMailSettings from "./DefaultMailSettings.svelte";
   import ReadSettings from "./ReadSettings.svelte";
   import ConversationSettings from "./ConversationSettings.svelte";
-  import SeriesSettings from "./SeriesSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
   // Einstellungen als Dialog mit Reitern: Konten, Schlüssel, Sicherheit, Relay, Darstellung.
   import { onMount } from "svelte";
@@ -135,9 +134,6 @@
         <Accounts />
       {:else if tab === "kalender"}
         <DavAccounts />
-        <div class="cards">
-          <section class="card" aria-labelledby="serien-titel"><SeriesSettings /></section>
-        </div>
       {:else if tab === "mitteilungen"}
         <Notifications />
       {:else if tab === "schluessel"}
