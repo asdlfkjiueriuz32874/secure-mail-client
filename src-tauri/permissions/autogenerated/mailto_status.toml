@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mailto-status"
+description = "Enables the mailto_status command without any pre-configured scope."
+commands.allow = ["mailto_status"]
+
+[[permission]]
+identifier = "deny-mailto-status"
+description = "Denies the mailto_status command without any pre-configured scope."
+commands.deny = ["mailto_status"]

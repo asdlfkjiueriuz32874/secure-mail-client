@@ -8,6 +8,7 @@
   import Settings from "./lib/Settings.svelte";
   import Icon from "./lib/Icon.svelte";
   import Toasts from "./lib/Toasts.svelte";
+  import { showToast } from "./lib/toast.svelte";
   import UpdateNotice from "./lib/UpdateNotice.svelte";
   import { prefs } from "./lib/prefs.svelte";
   import { followTheme } from "./lib/theme";
@@ -18,7 +19,7 @@
   let settingsOpen = $state(false);
   // Bereich: Mail, Kalender oder Kontakte (nur für diese Sitzung).
   let mode = $state<Mode>("mail");
-  let composeTo = $state<{ address: string } | null>(null);
+  let composeTo = $state<{ address: string; cc?: string; bcc?: string; subject?: string; body?: string } | null>(null);
 
   function setMode(m: Mode) {
     composeTo = null;
@@ -133,7 +134,23 @@
     void api.reportActivity();
   }
 
+  // mailto-Link aus einem anderen Programm: nur entsperrt abholen und als
+  // Schreibfenster öffnen; gesperrt wartet er im Kern bis zum Entsperren.
+  async function takeMailto() {
+    if (view !== "unlocked") return;
+    const d = await api.mailtoTake().catch(() => null);
+    if (!d) return;
+    settingsOpen = false;
+    mode = "mail";
+    composeTo = { address: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject, body: d.body };
+    if (d.ignored.length > 0) showToast(`Aus dem mailto-Link nicht übernommen: ${d.ignored.join(", ")}`, 8000);
+  }
+  $effect(() => {
+    if (view === "unlocked") void takeMailto();
+  });
+
   onMount(() => {
+    const stopMailto = api.onMailto(() => void takeMailto()).catch(() => null);
     // Erscheinungsbild: gespeicherte Wahl laden, „System“ folgt live.
     const stopTheme = followTheme(() => prefs.theme);
     void prefs.load();
@@ -151,6 +168,7 @@
     });
     refresh().catch((e) => (error = api.errorText(e)));
     return () => {
+      void stopMailto.then((f) => f?.());
       stopTheme();
       void unlisten.then((f) => f());
     };
