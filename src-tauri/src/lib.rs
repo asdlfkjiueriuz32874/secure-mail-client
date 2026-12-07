@@ -643,6 +643,7 @@ pub fn run() {
             mail::label_create,
             mail::label_rename,
             mail::label_delete,
+            mail::label_set_color,
             mail::set_message_label,
             mail::archive_messages,
             mail::set_message_flag,

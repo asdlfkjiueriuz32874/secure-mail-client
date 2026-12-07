@@ -743,6 +743,18 @@ pub fn label_rename(
         .map_err(kern)
 }
 
+/// Farbe eines Labels auf diesem Gerät (Palettenschlüssel oder `None`).
+#[tauri::command]
+pub fn label_set_color(
+    state: State<'_, Arc<AppState>>,
+    keyword: String,
+    color: Option<String>,
+) -> CmdResult<mailkern::labels::Label> {
+    db(&state)?
+        .run(|c| mailkern::labels::set_color(c, &keyword, color.as_deref()))
+        .map_err(kern)
+}
+
 #[tauri::command]
 pub fn label_delete(state: State<'_, Arc<AppState>>, keyword: String) -> CmdResult<()> {
     db(&state)?

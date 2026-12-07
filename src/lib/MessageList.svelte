@@ -8,6 +8,7 @@
   import { labelName, listDate, listSubject, senderName, snippetParts } from "./format";
   import { tick, type Snippet } from "svelte";
   import Icon from "./Icon.svelte";
+  import { labelColor } from "./davcolors";
   import { DRAG_THRESHOLD, dropTargetAt, msgDrag, resetDrag } from "./messageDrag.svelte";
 
   export type ListRow = api.MessageRow & { place?: string; snippet?: string };
@@ -419,7 +420,10 @@
         </span>
         {#if m.labels?.length}
           <span class="labels">
-            {#each m.labels as k (k)}<span class="lab">{labelName(k, labels)}</span>{/each}
+            {#each m.labels as k (k)}
+              {@const lc = labelColor(labels.find((l) => l.keyword === k))}
+              <span class="lab" data-testid="label-pille">{#if lc}<span class="ldot" style:--cal-color={lc} aria-hidden="true"></span>{/if}{labelName(k, labels)}</span>
+            {/each}
           </span>
         {/if}
         {#if m.place}<span class="place"><Icon name="folder" size="s" />{m.place}</span>{/if}
@@ -697,6 +701,21 @@
     background: var(--bg-subtle);
     color: var(--text-2);
     white-space: nowrap;
+  }
+  .lab {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .ldot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--cal-color);
+  }
+  .sel .ldot {
+    box-shadow: 0 0 0 1px var(--on-accent);
   }
   .sel .lab {
     background: color-mix(in srgb, var(--on-accent) 22%, transparent);

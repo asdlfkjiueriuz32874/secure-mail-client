@@ -177,9 +177,13 @@ export interface MessageRow {
 export interface Label {
   name: string;
   keyword: string;
+  /** Palettenfarbe nur auf diesem Gerät (Schlüssel aus davcolors.ts) oder keine. */
+  color?: string | null;
 }
 
 export const labelsList = () => invoke<Label[]>("labels_list");
+export const labelSetColor = (keyword: string, color: string | null) =>
+  invoke<Label>("label_set_color", { keyword, color });
 export const labelCreate = (name: string) => invoke<Label>("label_create", { name });
 export const labelRename = (keyword: string, name: string) => invoke<Label>("label_rename", { keyword, name });
 export const labelDelete = (keyword: string) => invoke<void>("label_delete", { keyword });
