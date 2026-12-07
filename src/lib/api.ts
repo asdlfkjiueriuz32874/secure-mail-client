@@ -699,6 +699,8 @@ export interface DavCollection {
   name: string;
   /** `#rrggbb` vom Server oder null. */
   color: string | null;
+  /** Auf diesem Gerät gewählte Palettenfarbe (Feature 29) oder null. */
+  colorKey?: string | null;
   enabled: boolean;
   count: number;
   /** Nur auf diesem Gerät (kein Server). */
@@ -931,6 +933,9 @@ export const davSync = (id: string) => invoke<{ collections: number; changed: nu
 export const davListCollections = () => invoke<DavCollection[]>("dav_list_collections");
 export const davSetCollectionEnabled = (id: number, enabled: boolean) =>
   invoke<void>("dav_set_collection_enabled", { id, enabled });
+/** Farbe einer Sammlung auf diesem Gerät; `null` = Ausgangswert. */
+export const davSetCollectionColor = (id: number, color: string | null) =>
+  invoke<void>("dav_set_collection_color", { id, color });
 export const davEvents = (from: number, to: number) =>
   invoke<EventOccurrence[]>("dav_events", { from, to, tz: localZone() });
 export const davContacts = () => invoke<ContactRow[]>("dav_contacts");

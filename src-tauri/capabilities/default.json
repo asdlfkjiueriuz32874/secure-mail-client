@@ -70,6 +70,7 @@
     "allow-dav-sync",
     "allow-dav-list-collections",
     "allow-dav-set-collection-enabled",
+    "allow-dav-set-collection-color",
     "allow-dav-events",
     "allow-dav-contacts",
     "allow-dav-item",

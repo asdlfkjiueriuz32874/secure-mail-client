@@ -602,6 +602,7 @@ pub fn run() {
             dav::dav_sync,
             dav::dav_list_collections,
             dav::dav_set_collection_enabled,
+            dav::dav_set_collection_color,
             dav::dav_events,
             dav::dav_contacts,
             dav::dav_item,
