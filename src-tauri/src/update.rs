@@ -643,54 +643,59 @@ mod tests {
             Some(Target::WindowsSetup)
         );
 
-        let home = Path::new("/home/alice");
-        let tmp_mount = Path::new("/tmp/.mount_SecureX/usr/bin/secure-mail-client");
-        let app_image = Path::new("/home/alice/Programme/Secure.AppImage");
-        assert_eq!(
-            detect_with("linux", tmp_mount, Some(app_image), Some(home), none),
-            Some(Target::LinuxAppImage)
-        );
-        assert_eq!(
-            detect_with(
-                "linux",
-                tmp_mount,
-                Some(Path::new("relativ.AppImage")),
-                Some(home),
-                none
-            ),
-            None
-        );
-        assert_eq!(
-            detect_with(
-                "linux",
-                Path::new("/home/alice/.local/bin/secure-mail-client"),
-                None,
-                Some(home),
-                none
-            ),
-            Some(Target::LinuxTarball)
-        );
-        assert_eq!(
-            detect_with(
-                "linux",
-                Path::new("/usr/bin/secure-mail-client"),
-                None,
-                Some(home),
-                none
-            ),
-            Some(Target::LinuxDeb)
-        );
-        // Entwicklungs- oder unbekannter Ort: keine Updates.
-        assert_eq!(
-            detect_with(
-                "linux",
-                Path::new("/home/alice/src/target/release/secure-mail-client"),
-                None,
-                Some(home),
-                none
-            ),
-            None
-        );
+        // Linux-Pfade nur unter Unix prüfen (unter Windows ist „/home/…“
+        // kein absoluter Pfad).
+        #[cfg(unix)]
+        {
+            let home = Path::new("/home/alice");
+            let tmp_mount = Path::new("/tmp/.mount_SecureX/usr/bin/secure-mail-client");
+            let app_image = Path::new("/home/alice/Programme/Secure.AppImage");
+            assert_eq!(
+                detect_with("linux", tmp_mount, Some(app_image), Some(home), none),
+                Some(Target::LinuxAppImage)
+            );
+            assert_eq!(
+                detect_with(
+                    "linux",
+                    tmp_mount,
+                    Some(Path::new("relativ.AppImage")),
+                    Some(home),
+                    none
+                ),
+                None
+            );
+            assert_eq!(
+                detect_with(
+                    "linux",
+                    Path::new("/home/alice/.local/bin/secure-mail-client"),
+                    None,
+                    Some(home),
+                    none
+                ),
+                Some(Target::LinuxTarball)
+            );
+            assert_eq!(
+                detect_with(
+                    "linux",
+                    Path::new("/usr/bin/secure-mail-client"),
+                    None,
+                    Some(home),
+                    none
+                ),
+                Some(Target::LinuxDeb)
+            );
+            // Entwicklungs- oder unbekannter Ort: keine Updates.
+            assert_eq!(
+                detect_with(
+                    "linux",
+                    Path::new("/home/alice/src/target/release/secure-mail-client"),
+                    None,
+                    Some(home),
+                    none
+                ),
+                None
+            );
+        }
         assert_eq!(detect_with("freebsd", mac, None, None, none), None);
     }
 
