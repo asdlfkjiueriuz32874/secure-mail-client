@@ -61,8 +61,6 @@
     "allow-conversation-view-get",
     "allow-conversation-view-set",
     "allow-message-threads",
-    "allow-series-edit-get",
-    "allow-series-edit-set",
     "allow-update-account",
     "allow-account-deletion-summary",
     "allow-lookup-keys",

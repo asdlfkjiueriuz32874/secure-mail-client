@@ -1020,9 +1020,6 @@ export const RECURRENCE_FREQS: { id: RecurrenceFreq; label: string; unit: [strin
   { id: "monthly", label: "Monatlich", unit: ["Monat", "Monate"] },
   { id: "yearly", label: "Jährlich", unit: ["Jahr", "Jahre"] },
 ];
-/** Serientermine bearbeiten und anlegen (Einstellung, Standard aus). */
-export const seriesEditGet = () => invoke<boolean>("series_edit_get");
-export const seriesEditSet = (on: boolean) => invoke<boolean>("series_edit_set", { on });
 
 export interface ContactInput {
   given: string;
