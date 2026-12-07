@@ -607,6 +607,8 @@ pub fn run() {
             ui::ui_preferences_set,
             ui::ui_selection_get,
             ui::ui_selection_set,
+            ui::html_default_get,
+            ui::html_default_set,
             ui::read_after_get,
             ui::read_after_set,
             ui::series_edit_get,
