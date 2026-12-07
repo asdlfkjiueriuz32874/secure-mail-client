@@ -7,6 +7,7 @@
   import RulesSettings from "./RulesSettings.svelte";
   import StartSettings from "./StartSettings.svelte";
   import ReadSettings from "./ReadSettings.svelte";
+  import UpdateSettings from "./UpdateSettings.svelte";
   // Einstellungen als Dialog mit Reitern: Konten, Schlüssel, Sicherheit, Relay, Darstellung.
   import { onMount } from "svelte";
   import * as api from "./api";
@@ -144,6 +145,7 @@
         <div class="cards">
           <section class="card" aria-labelledby="krypto-titel"><CryptoSettings /></section>
           <section class="card" aria-labelledby="start-titel"><StartSettings /></section>
+          <section class="card" aria-labelledby="update-titel"><UpdateSettings /></section>
           <section class="card" aria-labelledby="sicherung-titel"><BackupSettings /></section>
           <section class="card" aria-labelledby="hwtoken-titel"><HwTokenSettings /></section>
           <section class="card">

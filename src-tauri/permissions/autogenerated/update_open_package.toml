@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-open-package"
+description = "Enables the update_open_package command without any pre-configured scope."
+commands.allow = ["update_open_package"]
+
+[[permission]]
+identifier = "deny-update-open-package"
+description = "Denies the update_open_package command without any pre-configured scope."
+commands.deny = ["update_open_package"]

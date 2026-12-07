@@ -10,6 +10,7 @@
   import Icon from "./Icon.svelte";
   import type { Mode } from "./ModeSwitch.svelte";
   import Splitter from "./Splitter.svelte";
+  import { collectionColor } from "./davcolors";
 
   let {
     onmode,
@@ -34,6 +35,8 @@
   let selected = $state<{ kind: "item"; id: number } | { kind: "new" } | null>(null);
 
   const books = $derived(collections.filter((c) => c.kind === "addressbook"));
+  // Feature 29: Farbe des Adressbuchs je Zeile.
+  const bookOf = (id: number) => books.find((b) => b.id === id);
 
   const shown = $derived.by(() => {
     const f = filter.trim().toLowerCase();
@@ -271,6 +274,13 @@
               data-testid="kontakt-auswahl"
             />
             <span class="av" aria-hidden="true">{initials(c.name)}</span>
+            <span
+              class="book"
+              style:--cal-color={collectionColor(bookOf(c.collectionId))}
+              title={bookOf(c.collectionId)?.name}
+              aria-hidden="true"
+              data-testid="kontakt-buchfarbe"
+            ></span>
             <span class="txt">
               <span class="name">{c.name || "(ohne Namen)"}</span>
               {#if c.subtitle}<span class="sub">{c.subtitle}</span>{/if}
@@ -433,6 +443,16 @@
     font-weight: 600;
     background: var(--sel-inactive);
     color: var(--text);
+  }
+  .book {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--cal-color);
+  }
+  .sel .book {
+    box-shadow: 0 0 0 1.5px var(--on-accent);
   }
   .sel .av {
     background: rgb(255 255 255 / 25%);

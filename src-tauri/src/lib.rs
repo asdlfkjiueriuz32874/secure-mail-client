@@ -17,6 +17,7 @@ mod outbox;
 mod relay;
 mod tray;
 mod ui;
+mod update;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -468,6 +469,8 @@ pub fn run() {
             Some(vec![tray::HIDDEN_ARG]),
         ))
         .setup(|app| {
+            // Zuerst: geladenes Update installieren (startet dann neu).
+            update::at_start(app.handle());
             let dir = vault_dir(&app.path().app_data_dir()?);
             let vault = if Vault::exists(&dir) {
                 Some(Arc::new(Vault::open(&dir)?))
@@ -510,6 +513,8 @@ pub fn run() {
             spawn_sync_timer(app.handle().clone(), Arc::clone(&state));
             spawn_dav_timer(app.handle().clone(), Arc::clone(&state));
             relay::spawn_monitor(app.handle().clone());
+            // Nach relay::init: Update-Suche läuft über einen eingestellten Relay.
+            update::spawn_check(app.handle());
             app.manage(state);
             notify::init(app.handle());
             tray::init(app.handle());
@@ -583,6 +588,10 @@ pub fn run() {
             outbox::reply_info,
             outbox::check_recipients,
             ui::ui_preferences_get,
+            update::update_status,
+            update::update_set_enabled,
+            update::update_restart,
+            update::update_open_package,
             ui::ui_preferences_set,
             ui::ui_selection_get,
             ui::ui_selection_set,
@@ -604,6 +613,7 @@ pub fn run() {
             dav::dav_sync,
             dav::dav_list_collections,
             dav::dav_set_collection_enabled,
+            dav::dav_set_collection_color,
             dav::dav_events,
             dav::dav_contacts,
             dav::dav_item,
