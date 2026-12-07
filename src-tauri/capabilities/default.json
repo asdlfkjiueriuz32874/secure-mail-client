@@ -54,6 +54,8 @@
     "allow-ui-preferences-set",
     "allow-ui-selection-get",
     "allow-ui-selection-set",
+    "allow-html-default-get",
+    "allow-html-default-set",
     "allow-read-after-get",
     "allow-read-after-set",
     "allow-update-account",

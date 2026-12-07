@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-html-default-get"
+description = "Enables the html_default_get command without any pre-configured scope."
+commands.allow = ["html_default_get"]
+
+[[permission]]
+identifier = "deny-html-default-get"
+description = "Denies the html_default_get command without any pre-configured scope."
+commands.deny = ["html_default_get"]
