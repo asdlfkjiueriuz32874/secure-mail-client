@@ -24,6 +24,11 @@ pub const LIST_WIDTH_MAX: u32 = 600;
 pub const LIST_WIDTH_DEFAULT: u32 = 340;
 const FILE: &str = "ui.json";
 const SELECTION_KEY: &str = "ui.selection";
+/// Verweildauer bis „gelesen“ in Sekunden (Tresor, gehört zum Mailverhalten).
+const READ_AFTER_KEY: &str = "ui.read_after_seconds";
+/// Zulässige Verweildauern; Standard 3 s (AGENTS.md Abschn. 8).
+pub const READ_AFTER_CHOICES: [u32; 4] = [1, 2, 3, 5];
+pub const READ_AFTER_DEFAULT: u32 = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -152,9 +157,47 @@ pub fn ui_selection_set(state: State<'_, Arc<AppState>>, selection: Selection) -
         .map_err(|e| e.to_string())
 }
 
+/// Gespeicherter Wert, nur wenn zulässig; sonst Standard.
+fn read_after_from(v: Option<&str>) -> u32 {
+    v.and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|n| READ_AFTER_CHOICES.contains(n))
+        .unwrap_or(READ_AFTER_DEFAULT)
+}
+
+/// Verweildauer bis „gelesen“ (Sekunden).
+#[tauri::command]
+pub fn read_after_get(state: State<'_, Arc<AppState>>) -> CmdResult<u32> {
+    let v = db(&state)?
+        .run(|c| store::get_setting(c, READ_AFTER_KEY))
+        .map_err(|e| e.to_string())?;
+    Ok(read_after_from(v.as_deref()))
+}
+
+/// Setzt die Verweildauer; nur Werte aus [`READ_AFTER_CHOICES`].
+#[tauri::command]
+pub fn read_after_set(state: State<'_, Arc<AppState>>, seconds: u32) -> CmdResult<u32> {
+    if !READ_AFTER_CHOICES.contains(&seconds) {
+        return Err("Ungültige Eingabe: erlaubt sind 1, 2, 3 oder 5 Sekunden.".into());
+    }
+    db(&state)?
+        .run(|c| store::set_setting(c, READ_AFTER_KEY, &seconds.to_string()))
+        .map_err(|e| e.to_string())?;
+    Ok(seconds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verweildauer_nur_zulaessige_werte() {
+        assert_eq!(read_after_from(None), 3);
+        assert_eq!(read_after_from(Some("1")), 1);
+        assert_eq!(read_after_from(Some("5")), 5);
+        for bad in ["0", "4", "10", "-1", "", "1.5", "abc", "99999999999"] {
+            assert_eq!(read_after_from(Some(bad)), READ_AFTER_DEFAULT, "{bad}");
+        }
+    }
 
     #[test]
     fn standard_ohne_datei_und_bei_ungueltigem_inhalt() {

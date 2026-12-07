@@ -48,6 +48,8 @@ const COMMANDS: &[&str] = &[
     "ui_preferences_set",
     "ui_selection_get",
     "ui_selection_set",
+    "read_after_get",
+    "read_after_set",
     "update_account",
     "account_deletion_summary",
     "lookup_keys",
