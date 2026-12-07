@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -648,6 +648,15 @@ const MIGRATIONS: &[&str] = &[
     // Standard aus: außen steht der volle Betreff).
     "ALTER TABLE accounts ADD COLUMN protect_subject INTEGER NOT NULL DEFAULT 0
          CHECK (protect_subject IN (0, 1));",
+    // 19: Farbe je Kalender/Adressbuch, nur auf diesem Gerät. Eigene
+    // Tabelle, damit der Abgleich (Neuschreiben der Sammlungen) sie nie
+    // überschreibt; mit der Sammlung wird auch ihre Farbe gelöscht. Nur
+    // Schlüssel der festen Palette (CSS-Variablen der Oberfläche).
+    "CREATE TABLE dav_collection_colors (
+         collection_id INTEGER PRIMARY KEY REFERENCES dav_collections(id) ON DELETE CASCADE,
+         color TEXT NOT NULL CHECK (color IN ('red', 'orange', 'yellow', 'green', 'blue',
+                                              'purple', 'brown', 'graphite'))
+     );",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

@@ -5,6 +5,7 @@
   import RelayStatus from "./RelayStatus.svelte";
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
+  import { collectionColor } from "./davcolors";
 
   let {
     mode,
@@ -69,7 +70,7 @@
             <li>
               <label class="item">
                 <input type="checkbox" checked={c.enabled} onchange={() => ontoggle(c)} />
-                <span class="swatch" style:--cal-color={c.color ?? "var(--accent)"} aria-hidden="true"></span>
+                <span class="swatch" style:--cal-color={collectionColor(c)} aria-hidden="true"></span>
                 <span class="lbl">{c.name}</span>
                 <span class="count" aria-label={`${c.count} Einträge`}>{c.count}</span>
               </label>
@@ -91,7 +92,7 @@
               <li>
                 <label class="item">
                   <input type="checkbox" checked={c.enabled} onchange={() => ontoggle(c)} />
-                  <span class="swatch" style:--cal-color={c.color ?? "var(--accent)"} aria-hidden="true"></span>
+                  <span class="swatch" style:--cal-color={collectionColor(c)} aria-hidden="true"></span>
                   <span class="lbl">{c.name}</span>
                   <span class="count" aria-label={`${c.count} Einträge`}>{c.count}</span>
                 </label>
