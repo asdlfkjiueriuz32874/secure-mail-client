@@ -395,8 +395,20 @@ async fn sync_folder<D: Db>(
         db.run(|c| store::update_flags(c, account, folder, uidvalidity, &flags))?;
     }
 
-    // Neue Nachrichten, neueste zuerst.
-    let mut new: Vec<u32> = server.difference(&local).copied().collect();
+    // Neue Nachrichten, neueste zuerst. Mit Umfang „letzte n Monate“ nur
+    // Nachrichten ab dem Stichtag (Feature 35); ältere bleiben auf dem Server.
+    let since = db.run(|c| crate::account::sync_since(c, account))?;
+    let wanted: HashSet<u32> = match since {
+        Some(ts) if !server.is_empty() => session
+            .uid_search(format!("SINCE {}", imap_date(ts)))
+            .await
+            .map_err(imap_err)?
+            .into_iter()
+            .filter(|u| server.contains(u))
+            .collect(),
+        _ => server.clone(),
+    };
+    let mut new: Vec<u32> = wanted.difference(&local).copied().collect();
     new.sort_unstable_by(|a, b| b.cmp(a));
     new.truncate(MAX_NEW_PER_FOLDER);
 
@@ -408,9 +420,21 @@ async fn sync_folder<D: Db>(
     Ok(())
 }
 
+/// Datum für IMAP `SEARCH SINCE` (RFC 3501: `d-Mon-yyyy`, UTC).
+fn imap_date(ts: i64) -> String {
+    let t = jiff::Timestamp::from_second(ts).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    crate::search::imap_date(jiff::tz::TimeZone::UTC.to_datetime(t).date())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imap_datum() {
+        assert_eq!(imap_date(1_796_342_400), "4-Dec-2026");
+        assert_eq!(imap_date(0), "1-Jan-1970");
+    }
 
     #[test]
     fn uid_menge() {

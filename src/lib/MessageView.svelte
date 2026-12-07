@@ -22,6 +22,8 @@
     onWriteTo,
     onAutocryptImport,
     htmlDefault = false,
+    labels = [],
+    onRemoveLabel,
   }: {
     result: ReadResult;
     onExport?: (index: number) => Promise<ExportResult>;
@@ -40,6 +42,10 @@
     /** HTML-Fassung beim Öffnen automatisch zeigen (Feature 31; ohne
      *  fremde Bilder). Standard aus. */
     htmlDefault?: boolean;
+    /** Labels der Nachricht (Feature 32): Name, Schlüsselwort, Farbe. */
+    labels?: { keyword: string; name: string; color: string | null }[];
+    /** Label von der Nachricht entfernen. */
+    onRemoveLabel?: (keyword: string) => void;
   } = $props();
 
   // Autocrypt: nur Anzeige; übernommen wird erst nach „Prüfen …“ und
@@ -289,6 +295,26 @@
             {/if}
           </div>
         {/if}
+        {#if labels.length > 0}
+          <ul class="mlabels" aria-label="Labels" data-testid="nachricht-labels">
+            {#each labels as l (l.keyword)}
+              <li class="mlabel" data-testid="nachricht-label">
+                {#if l.color}<span class="ldot" style:--cal-color={l.color} aria-hidden="true"></span>{/if}
+                <span>{l.name}</span>
+                {#if onRemoveLabel}
+                  <button
+                    type="button"
+                    class="lx"
+                    aria-label={`Label ${l.name} entfernen`}
+                    title="Label entfernen"
+                    onclick={() => onRemoveLabel(l.keyword)}
+                    data-testid="label-entfernen"
+                  ><Icon name="close" size="s" /></button>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </div>
       <time class="when">{fullDate(v.date)}</time>
     </header>
@@ -381,6 +407,46 @@
 {/if}
 
 <style>
+  .mlabels {
+    list-style: none;
+    margin: var(--sp-1) 0 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .mlabel {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--fs-xs);
+    line-height: 18px;
+    padding: 0 4px 0 8px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-subtle);
+    color: var(--text);
+  }
+  .mlabel .ldot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--cal-color);
+  }
+  .mlabel .lx {
+    all: unset;
+    display: inline-flex;
+    border-radius: 50%;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .mlabel .lx:hover {
+    color: var(--text);
+  }
+  .mlabel .lx:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
   .message {
     display: grid;
     gap: var(--sp-4);

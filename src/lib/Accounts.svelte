@@ -30,6 +30,35 @@
     }
   }
 
+  // Umfang des Mail-Abgleichs (Feature 35): beim Anlegen und je Konto.
+  let scopeAll = $state(false);
+  let scopeMonths = $state(12);
+  let since = $state<Record<string, number | null>>({});
+  $effect(() => {
+    const id = current?.id;
+    if (!id || since[id] !== undefined) return;
+    api.accountSyncSinceGet(id).then(
+      (v) => (since = { ...since, [id]: v }),
+      () => {},
+    );
+  });
+  const sinceDate = (t: number) =>
+    new Date(t * 1000).toLocaleDateString("de-DE", { day: "numeric", month: "long", year: "numeric" });
+  async function setScope(a: { id: string }, v: string) {
+    if (v === "keep") return;
+    error = "";
+    try {
+      const t = await api.accountSyncSinceSet(a.id, v === "all" ? null : Number(v));
+      since = { ...since, [a.id]: t };
+      info =
+        t === null
+          ? "Alle Nachrichten werden abgeglichen; ältere werden beim nächsten Abgleich nachgeladen."
+          : `Neue Nachrichten ab ${sinceDate(t)}; ältere werden nicht nachgeladen.`;
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
+
   // Betreff verschlüsselter Nachrichten außen verbergen (je Konto).
   let hideSubject = $state<Record<string, boolean>>({});
   $effect(() => {
@@ -166,6 +195,8 @@
     editing = null;
     password = "";
     form = empty();
+    scopeAll = false;
+    scopeMonths = 12;
   }
 
   const sameHost = (x: string, y: string) => x.trim().toLowerCase() === y.trim().toLowerCase();
@@ -203,7 +234,11 @@
   const add = () =>
     run(async () => {
       try {
-        const r = await api.addAccount($state.snapshot(form), password);
+        const months = scopeAll ? null : Math.round(scopeMonths);
+        if (months !== null && (!Number.isFinite(months) || months < 1 || months > 120)) {
+          throw "Zeitraum: 1 bis 120 Monate.";
+        }
+        const r = await api.addAccount($state.snapshot(form), password, months);
         info = r.credentialsPersistent
           ? `Konto „${r.account.name}“ angelegt. Das Passwort liegt im Schlüsselbund des Systems.`
           : `Konto „${r.account.name}“ angelegt. Kein Schlüsselbund verfügbar: Das Passwort gilt nur bis zur nächsten Sperre.`;
@@ -298,6 +333,12 @@
           {#each [1, 5, 10, 30, 60] as m (m)}
             <option value={m}>{m === 1 ? "jede Minute" : `alle ${m} Minuten`}</option>
           {/each}
+        </select>
+        <label for={`umfang-${a.id}`}>Umfang</label>
+        <select id={`umfang-${a.id}`} value={since[a.id] ? "keep" : "all"} onchange={(e) => setScope(a, e.currentTarget.value)} data-testid="abgleich-umfang">
+          {#if since[a.id]}<option value="keep">Nachrichten ab {sinceDate(since[a.id]!)}</option>{/if}
+          <option value="all">Alle Nachrichten</option>
+          {#each api.SYNC_MONTH_CHOICES as m (m)}<option value={String(m)}>Letzte {m === 1 ? "1 Monat" : `${m} Monate`} (ab heute)</option>{/each}
         </select>
         <label class="check" for={`betreff-${a.id}`}>
           <input
@@ -412,6 +453,16 @@
         </div>
       </fieldset>
 
+      {#if !editing}
+        <fieldset data-testid="umfang-neu">
+          <legend>Umfang des Abgleichs</legend>
+          <label class="check"><input type="radio" name="umfang" checked={!scopeAll} onchange={() => (scopeAll = false)} data-testid="umfang-monate" /> Nachrichten der letzten
+            <input class="months" type="number" min="1" max="120" bind:value={scopeMonths} disabled={scopeAll} aria-label="Anzahl Monate" data-testid="umfang-anzahl" /> Monate</label>
+          <label class="check"><input type="radio" name="umfang" checked={scopeAll} onchange={() => (scopeAll = true)} data-testid="umfang-alle" /> Alle Nachrichten</label>
+          <p class="hint">Ältere Nachrichten bleiben auf dem Server und werden nicht geladen. Änderbar in den Kontoeinstellungen.</p>
+        </fieldset>
+      {/if}
+
       {#if imapTarget}
         <p class="warning" data-testid="neues-postfach">
           Neuer IMAP-Server oder Benutzername: Die lokal gespeicherten Nachrichten dieses Kontos werden
@@ -435,6 +486,10 @@
 </div>
 
 <style>
+  input.months {
+    width: 64px;
+    margin: 0 var(--sp-1);
+  }
   .md {
     display: grid;
     grid-template-columns: 220px 1fr;

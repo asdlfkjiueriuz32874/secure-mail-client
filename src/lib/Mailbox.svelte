@@ -17,7 +17,7 @@
   import SaveContact from "./SaveContact.svelte";
   import IcsImport from "./IcsImport.svelte";
   import * as api from "./api";
-  import { folderLabel } from "./format";
+  import { folderLabel, labelName } from "./format";
   import type { ListRow, SearchScope } from "./MessageList.svelte";
   import { prefs, LIST_DEFAULT, LIST_MAX, LIST_MIN } from "./prefs.svelte";
   import MessageView from "./MessageView.svelte";
@@ -983,6 +983,11 @@
               : undefined}
             onOpenLink={(token, number) => api.openLink(token, number)}
             htmlDefault={htmlDefault.on}
+            labels={(openRow?.labels ?? []).map((k) => {
+              const l = labels.find((x) => x.keyword === k);
+              return { keyword: k, name: labelName(k, labels), color: labelColor(l) };
+            })}
+            onRemoveLabel={(keyword) => void toggleLabel(keyword)}
             onAutocryptImport={at && openId !== null
               ? async () => void (await api.autocryptImport(at!.accountId, openId!))
               : undefined}

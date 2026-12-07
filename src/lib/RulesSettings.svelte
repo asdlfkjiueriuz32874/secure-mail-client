@@ -28,7 +28,22 @@
     { id: "label", label: "hat Label" },
     { id: "unread", label: "ist ungelesen" },
     { id: "read", label: "ist gelesen" },
+    { id: "spamScore", label: "Spam-Score (Kopfzeile)" },
+    { id: "virus", label: "Virus erkannt (Kopfzeile)" },
   ];
+  // Feature 37: Spam-Score als „Kopfzeile|Vergleich|Zahl“ in `value`.
+  const SPAM_HEADERS = ["X-Spam-Status", "X-Spam-Score", "X-Spam-Level"];
+  const VIRUS_HEADERS = ["X-Virus-Status"];
+  type ScoreOp = "ge" | "le" | "eq";
+  function scoreParts(v: string): { header: string; op: ScoreOp; num: string } {
+    const [header = "", op = "ge", num = ""] = v.split("|");
+    return { header, op: (["ge", "le", "eq"].includes(op) ? op : "ge") as ScoreOp, num };
+  }
+  function setScore(i: number, part: "header" | "op" | "num", val: string) {
+    if (!draft) return;
+    const p = { ...scoreParts(draft.conditions[i]!.value), [part]: val.replace(/\|/g, "") };
+    draft.conditions[i]!.value = `${p.header}|${p.op}|${p.num}`;
+  }
   const ACTIONS: { id: api.RuleAction["kind"]; label: string }[] = [
     { id: "markRead", label: "Als gelesen markieren" },
     { id: "label", label: "Label setzen" },
@@ -75,7 +90,16 @@
 
   function setField(i: number, field: api.RuleField) {
     if (!draft) return;
-    const v = field === "folder" ? String(accFolders[0]?.id ?? "") : field === "label" ? (labels[0]?.keyword ?? "") : "";
+    const v =
+      field === "folder"
+        ? String(accFolders[0]?.id ?? "")
+        : field === "label"
+          ? (labels[0]?.keyword ?? "")
+          : field === "spamScore"
+            ? "X-Spam-Status|ge|5"
+            : field === "virus"
+              ? "X-Virus-Status"
+              : "";
     draft.conditions[i] = { field, value: v };
   }
 
@@ -224,6 +248,10 @@
                 <select bind:value={c.value} aria-label={`Label zu Bedingung ${i + 1}`}>
                   {#each labels as l (l.keyword)}<option value={l.keyword}>{l.name}</option>{/each}
                 </select>
+              {:else if c.field === "spamScore"}
+                <span class="grow"></span>
+              {:else if c.field === "virus"}
+                <input bind:value={c.value} list="virus-kopfzeilen" maxlength="64" aria-label={`Kopfzeile zu Bedingung ${i + 1}`} data-testid="virus-kopfzeile" />
               {:else if c.field !== "unread" && c.field !== "read"}
                 <input bind:value={c.value} maxlength="200" aria-label={`Text zu Bedingung ${i + 1}`} data-testid="bedingung-wert" />
               {:else}
@@ -233,8 +261,45 @@
                 <Icon name="minus" size="s" />
               </button>
             </div>
+            {#if c.field === "spamScore"}
+              {@const sp = scoreParts(c.value)}
+              <div class="line sub" data-testid="score-zeile">
+                <input
+                  value={sp.header}
+                  list="spam-kopfzeilen"
+                  maxlength="64"
+                  aria-label={`Kopfzeile zu Bedingung ${i + 1}`}
+                  oninput={(e) => setScore(i, "header", e.currentTarget.value)}
+                  data-testid="score-kopfzeile"
+                />
+                <select value={sp.op} aria-label={`Vergleich zu Bedingung ${i + 1}`} onchange={(e) => setScore(i, "op", e.currentTarget.value)} data-testid="score-vergleich">
+                  <option value="ge">mindestens</option>
+                  <option value="le">höchstens</option>
+                  <option value="eq">genau</option>
+                </select>
+                <input
+                  class="num"
+                  type="number"
+                  step="0.1"
+                  min="-1000"
+                  max="1000"
+                  value={sp.num}
+                  aria-label={`Score zu Bedingung ${i + 1}`}
+                  oninput={(e) => setScore(i, "num", e.currentTarget.value)}
+                  data-testid="score-wert"
+                />
+              </div>
+            {/if}
           {/each}
           <button type="button" class="small secondary" disabled={draft.conditions.length >= 10} onclick={() => draft!.conditions.push({ field: "subject", value: "" })}>+ Bedingung</button>
+          <datalist id="spam-kopfzeilen">{#each SPAM_HEADERS as h (h)}<option value={h}></option>{/each}</datalist>
+          <datalist id="virus-kopfzeilen">{#each VIRUS_HEADERS as h (h)}<option value={h}></option>{/each}</datalist>
+          {#if draft.conditions.some((c) => c.field === "spamScore" || c.field === "virus")}
+            <p class="hint" data-testid="score-hinweis">
+              Ausgewertet wird die oberste Kopfzeile dieses Namens (vom Mailserver gesetzt). Der Score wird als Zahl,
+              als <code>score=</code>/<code>hits=</code> oder als Anzahl <code>*</code> gelesen.
+            </p>
+          {/if}
         </fieldset>
 
         <fieldset>
@@ -293,19 +358,33 @@
 </div>
 
 <style>
+  .line input.num {
+    flex: 0 0 80px;
+    width: 80px;
+  }
+  .line.sub {
+    padding-left: var(--sp-4);
+  }
   .md {
     display: grid;
     grid-template-columns: 220px 1fr;
-    min-height: 460px;
-    flex: 1 0 auto;
+    grid-template-rows: minmax(0, 1fr);
+    /* Füllt genau die Resthöhe des Einstellungsdialogs; Liste und Detail
+     * scrollen jeweils innen, die Knopfleiste unter der Liste bleibt
+     * sichtbar (Bugfix 34, wie Issue #93). */
+    flex: 1 1 0;
+    min-height: 260px;
   }
   .md-list {
     border-right: 1px solid var(--line);
     background: var(--bg-sidebar);
     display: flex;
     flex-direction: column;
+    min-height: 0;
   }
   .md-detail {
+    min-height: 0;
+    overflow-y: auto;
     padding: var(--sp-4) var(--sp-5);
     display: grid;
     align-content: start;
@@ -324,6 +403,8 @@
     margin: 0;
     padding: var(--sp-2);
     flex: 1;
+    min-height: 0;
+    overflow-y: auto;
     display: grid;
     align-content: start;
     gap: 2px;
@@ -376,6 +457,7 @@
   }
   .line {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--sp-2);
     align-items: center;
   }

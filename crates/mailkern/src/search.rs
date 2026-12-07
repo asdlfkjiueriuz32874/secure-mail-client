@@ -203,7 +203,7 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-fn imap_date(d: jiff::civil::Date) -> String {
+pub(crate) fn imap_date(d: jiff::civil::Date) -> String {
     format!(
         "{}-{}-{}",
         d.day(),

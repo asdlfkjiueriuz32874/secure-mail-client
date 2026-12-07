@@ -118,10 +118,23 @@ pub async fn add_account(
     state: State<'_, Arc<AppState>>,
     input: AccountInput,
     password: String,
+    since_months: Option<u32>,
 ) -> CmdResult<AddResult> {
     let password = Zeroizing::new(password);
     let new = input.into_new()?.validate().map_err(kern)?;
-    add_account_impl(&state, new, password).await
+    // Umfang des Abgleichs (Feature 35) vor dem ersten Abgleich festlegen.
+    let since = since_months
+        .map(|m| account::since_months(now(), m))
+        .transpose()
+        .map_err(kern)?;
+    add_account_impl(&state, new, password, since).await
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Konto anlegen (auch für die Konfiguration vom Relay): erst Anmeldung
@@ -130,6 +143,7 @@ pub(crate) async fn add_account_impl(
     state: &AppState,
     new: NewAccount,
     password: Zeroizing<String>,
+    since: Option<i64>,
 ) -> CmdResult<AddResult> {
     if password.is_empty() || password.len() > MAX_PASSWORD {
         return Err("Passwort fehlt oder ist zu lang.".into());
@@ -156,7 +170,11 @@ pub(crate) async fn add_account_impl(
             if guard.session() != session {
                 return Err(tresor::Error::Locked);
             }
-            Ok(account::create(c, new).map_err(kern))
+            Ok(account::create(c, new).and_then(|a| {
+                account::set_sync_since(c, &a.id, since)?;
+                Ok(a)
+            }))
+            .map(|r| r.map_err(kern))
         })
         .map_err(tresor_err)??;
 
@@ -432,6 +450,37 @@ pub fn account_signature_set(
     db(&state)?
         .run(|c| mailkern::account::set_signature(c, &account_id, &text))
         .map_err(|e| e.to_string())
+}
+
+/// Umfang des Mail-Abgleichs (Feature 35): Stichtag (Unix-Sekunden) oder
+/// `None` für alle Nachrichten.
+#[tauri::command]
+pub fn account_sync_since_get(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+) -> CmdResult<Option<i64>> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| account::sync_since(c, &account_id))
+        .map_err(|e| e.to_string())
+}
+
+/// Setzt den Umfang: `months` = letzte n Monate ab heute, `None` = alle.
+#[tauri::command]
+pub fn account_sync_since_set(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    months: Option<u32>,
+) -> CmdResult<Option<i64>> {
+    use mailkern::store::Db;
+    let since = months
+        .map(|m| account::since_months(now(), m))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    db(&state)?
+        .run(|c| account::set_sync_since(c, &account_id, since))
+        .map_err(|e| e.to_string())?;
+    Ok(since)
 }
 
 /// Betreff verschlüsselter Nachrichten außen verbergen (je Konto).
