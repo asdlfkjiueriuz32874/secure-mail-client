@@ -212,6 +212,10 @@ pub fn at_start(app: &AppHandle) {
                 Err(_) => update::clear(&dir),
                 Ok(file) => {
                     let identifier = app.config().identifier.clone();
+                    // Die neue Version startet an Stelle dieser; die Sperre
+                    // gegen eine zweite Instanz vorher freigeben (sonst hielte
+                    // sie die neue Version für eine zweite Instanz).
+                    tauri_plugin_single_instance::destroy(app);
                     // Kehrt nur bei einem Fehler zurück.
                     let reason = install(target, &file, &dir, &s, &identifier);
                     update::mark_failed(&dir, &s, &reason);
