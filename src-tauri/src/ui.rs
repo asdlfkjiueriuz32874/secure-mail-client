@@ -187,6 +187,26 @@ pub fn read_after_set(state: State<'_, Arc<AppState>>, seconds: u32) -> CmdResul
     Ok(seconds)
 }
 
+const CONVERSATION_KEY: &str = "ui.conversation_view";
+
+/// Konversationsansicht (Feature 33); Standard aus (Einzelnachrichten).
+/// Nur der gespeicherte Wert `1` schaltet ein.
+#[tauri::command]
+pub fn conversation_view_get(state: State<'_, Arc<AppState>>) -> CmdResult<bool> {
+    let v = db(&state)?
+        .run(|c| store::get_setting(c, CONVERSATION_KEY))
+        .map_err(|e| e.to_string())?;
+    Ok(v.is_some_and(|v| v.trim() == "1"))
+}
+
+#[tauri::command]
+pub fn conversation_view_set(state: State<'_, Arc<AppState>>, on: bool) -> CmdResult<bool> {
+    db(&state)?
+        .run(|c| store::set_setting(c, CONVERSATION_KEY, if on { "1" } else { "0" }))
+        .map_err(|e| e.to_string())?;
+    Ok(on)
+}
+
 const SERIES_EDIT_KEY: &str = "ui.series_edit";
 
 /// Serientermine bearbeiten und anlegen (Feature 36). Standard aus, solange

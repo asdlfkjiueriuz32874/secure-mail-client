@@ -28,6 +28,7 @@
   import Outbox from "./Outbox.svelte";
   import Drafts from "./Drafts.svelte";
   import Icon from "./Icon.svelte";
+  import { conversation, loadConversation } from "./conversation.svelte";
   import type { Mode } from "./ModeSwitch.svelte";
   import { emptyDraft, forwardDraft, fromStoredDraft, insertSignature, replyDraft, type ComposeDraft } from "./format";
 
@@ -221,6 +222,33 @@
   const rows = $derived<ListRow[]>(
     query.trim() ? hits.map((h) => ({ ...h, place: placeOf(h) })) : messages,
   );
+
+  // Konversationsansicht (Feature 33): Zuordnung Nachricht → Wurzel für
+  // den gewählten Ordner; neu geladen, wenn sich die Nachrichten ändern.
+  void loadConversation();
+  let threadMap = $state<Map<number, number> | null>(null);
+  const msgKey = $derived(messages.map((m) => m.id).join(","));
+  $effect(() => {
+    const on = conversation.on;
+    const sel = selected;
+    void msgKey;
+    if (!on || !sel) {
+      threadMap = null;
+      return;
+    }
+    let stale = false;
+    Promise.resolve()
+      .then(() => api.messageThreads(sel.accountId, sel.folderId))
+      .then((t) => {
+        if (!stale) threadMap = new Map(t?.links ?? []);
+      })
+      .catch(() => {
+        if (!stale) threadMap = null;
+      });
+    return () => {
+      stale = true;
+    };
+  });
 
   const current = $derived<Place | null>(
     special ? { ...special } : selected ? { kind: "folder", ...selected } : null,
@@ -759,6 +787,7 @@
     subtitle={listSubtitle}
     body={special ? specialBody : undefined}
     messages={special ? [] : rows}
+    threads={special || query.trim() ? null : threadMap}
     selectedId={openId}
     bind:marked
     ondelete={(ids) => void removeIds(ids)}

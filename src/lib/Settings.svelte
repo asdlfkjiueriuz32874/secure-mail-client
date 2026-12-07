@@ -9,6 +9,7 @@
   import HtmlDefaultSettings from "./HtmlDefaultSettings.svelte";
   import DefaultMailSettings from "./DefaultMailSettings.svelte";
   import ReadSettings from "./ReadSettings.svelte";
+  import ConversationSettings from "./ConversationSettings.svelte";
   import SeriesSettings from "./SeriesSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
   // Einstellungen als Dialog mit Reitern: Konten, Schlüssel, Sicherheit, Relay, Darstellung.
@@ -217,6 +218,7 @@
           </section>
           <section class="card" aria-labelledby="lesen-titel"><ReadSettings /></section>
           <section class="card" aria-labelledby="nachrichten-titel"><HtmlDefaultSettings /></section>
+          <section class="card" aria-labelledby="konversationen-titel"><ConversationSettings /></section>
           <section class="card" aria-labelledby="labels-titel"><LabelSettings /></section>
         </div>
       {/if}

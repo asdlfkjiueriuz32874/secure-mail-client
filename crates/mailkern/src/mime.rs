@@ -387,6 +387,46 @@ fn msg_id(s: &str) -> Option<String> {
     })
 }
 
+/// Höchstzahl an Bezügen je Nachricht für die Konversationsansicht.
+pub const MAX_THREAD_REFS: usize = 50;
+
+/// Bezüge einer Nachricht für die Konversationsansicht: Message-IDs aus
+/// `References` (älteste zuerst), danach `In-Reply-To`, ohne Dubletten und
+/// ohne die eigene Message-ID; höchstens [`MAX_THREAD_REFS`] (die jüngsten).
+/// Gelesen werden nur die Kopfzeilen (höchstens 64 KiB).
+pub fn thread_refs(raw: &[u8]) -> Vec<String> {
+    let head = &raw[..raw.len().min(64 * 1024)];
+    let end = head
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+        .or_else(|| head.windows(2).position(|w| w == b"\n\n").map(|i| i + 2))
+        .unwrap_or(head.len());
+    let Some(m) = MessageParser::default().parse_headers(&head[..end]) else {
+        return Vec::new();
+    };
+    let list = |v: &mail_parser::HeaderValue| -> Vec<String> {
+        v.as_text_list()
+            .map(|l| l.iter().filter_map(|r| msg_id(r)).collect())
+            .or_else(|| v.as_text().and_then(msg_id).map(|r| vec![r]))
+            .unwrap_or_default()
+    };
+    let own = m.message_id().and_then(msg_id);
+    let mut out: Vec<String> = Vec::new();
+    for id in list(m.references())
+        .into_iter()
+        .chain(list(m.in_reply_to()))
+    {
+        if Some(&id) != own.as_ref() && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    if out.len() > MAX_THREAD_REFS {
+        out.drain(..out.len() - MAX_THREAD_REFS);
+    }
+    out
+}
+
 pub fn reply_info(raw: &[u8]) -> Result<ReplyInfo> {
     let m = parse(raw)?;
     let mut reply_to = emails(m.reply_to());

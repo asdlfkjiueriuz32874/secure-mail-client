@@ -365,6 +365,18 @@ pub fn list_messages(
         .map_err(kern)
 }
 
+/// Konversationen eines Ordners (Feature 33): Nachricht → Wurzel.
+#[tauri::command]
+pub fn message_threads(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    folder_id: i64,
+) -> CmdResult<store::Threads> {
+    db(&state)?
+        .run(|c| store::threads(c, &account_id, folder_id))
+        .map_err(kern)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResult {

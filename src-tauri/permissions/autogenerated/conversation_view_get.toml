@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-conversation-view-get"
+description = "Enables the conversation_view_get command without any pre-configured scope."
+commands.allow = ["conversation_view_get"]
+
+[[permission]]
+identifier = "deny-conversation-view-get"
+description = "Denies the conversation_view_get command without any pre-configured scope."
+commands.deny = ["conversation_view_get"]

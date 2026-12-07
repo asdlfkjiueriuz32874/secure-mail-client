@@ -336,6 +336,18 @@ export interface SyncEvent {
 
 export const syncAccount = (accountId: string) => invoke<SyncReport>("sync_account", { accountId });
 export const listFolders = (accountId: string) => invoke<Folder[]>("list_folders", { accountId });
+/** Konversationen eines Ordners (Feature 33): `[Nachricht, Wurzel]` für
+ *  Nachrichten, deren Wurzel eine andere ist. */
+export interface MessageThreads {
+  links: [number, number][];
+  /** Noch nicht berechnete Nachrichten (nächster Abruf). */
+  pending: number;
+}
+export const messageThreads = (accountId: string, folderId: number) =>
+  invoke<MessageThreads>("message_threads", { accountId, folderId });
+/** Konversationsansicht (Einstellung, Standard aus). */
+export const conversationViewGet = () => invoke<boolean>("conversation_view_get");
+export const conversationViewSet = (on: boolean) => invoke<boolean>("conversation_view_set", { on });
 export const listMessages = (accountId: string, folderId: number, offset = 0, limit = 200) =>
   invoke<MessageRow[]>("list_messages", { accountId, folderId, offset, limit });
 export const readMessage = (accountId: string, messageId: number) =>
