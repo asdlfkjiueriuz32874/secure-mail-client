@@ -8,6 +8,7 @@
   import Settings from "./lib/Settings.svelte";
   import Icon from "./lib/Icon.svelte";
   import Toasts from "./lib/Toasts.svelte";
+  import UpdateNotice from "./lib/UpdateNotice.svelte";
   import { prefs } from "./lib/prefs.svelte";
   import { followTheme } from "./lib/theme";
 
@@ -179,6 +180,7 @@
       <Settings {autoLockMinutes} onclose={() => (settingsOpen = false)} />
     {/if}
     <Toasts />
+    <UpdateNotice />
   </div>
 {:else}
   <div class="gate">
