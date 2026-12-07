@@ -482,6 +482,131 @@ fn backfill_previews(conn: &Connection, account: &str, folder: i64) -> Result<()
 
 pub const MAX_PAGE: u32 = 500;
 
+/// Höchstzahl an Nachrichten, deren Bezüge je Abruf nachberechnet werden.
+pub const THREAD_BACKFILL: u32 = 2000;
+/// Höchstzahl an Nachrichten je Ordner, die gruppiert werden.
+pub const MAX_THREAD_MESSAGES: u32 = 20_000;
+
+/// Konversationen eines Ordners: Zuordnung Nachricht → Wurzel (nur für
+/// Nachrichten, deren Wurzel eine andere Nachricht ist).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Threads {
+    /// `(Nachricht, Wurzel)`.
+    pub links: Vec<(i64, i64)>,
+    /// Nachrichten, deren Bezüge noch nicht berechnet sind (nächster Abruf).
+    pub pending: u32,
+}
+
+/// Bezüge für ältere Nachrichten nachberechnen (begrenzt); Nachrichten ohne
+/// gespeicherten Inhalt erhalten keine.
+fn backfill_threads(conn: &Connection, account: &str, folder: i64) -> Result<()> {
+    let todo: Vec<(i64, Option<Vec<u8>>)> = {
+        let mut st = conn.prepare(
+            "SELECT id, substr(raw, 1, 65536) FROM messages
+             WHERE folder_id = ?1 AND account_id = ?2 AND thread_refs IS NULL LIMIT ?3",
+        )?;
+        st.query_map(params![folder, account, THREAD_BACKFILL], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    for (id, head) in todo {
+        let head = zeroize::Zeroizing::new(head.unwrap_or_default());
+        let refs = crate::mime::thread_refs(&head).join(" ");
+        conn.execute(
+            "UPDATE messages SET thread_refs = ?3 WHERE id = ?1 AND account_id = ?2",
+            params![id, account, refs],
+        )?;
+    }
+    Ok(())
+}
+
+/// Konversationen eines Ordners über `References`/`In-Reply-To`. Die
+/// Elternnachricht ist der jüngste Bezug, der im Ordner liegt; die Wurzel
+/// folgt den Eltern (Zyklen werden abgebrochen). Ordner muss zum Konto
+/// gehören.
+pub fn threads(conn: &Connection, account: &str, folder: i64) -> Result<Threads> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM folders WHERE id = ?1 AND account_id = ?2",
+            params![folder, account],
+            |r| r.get(0),
+        )
+        .optional()?;
+    exists.ok_or(Error::NotFound)?;
+    backfill_threads(conn, account, folder)?;
+    let pending: u32 = conn.query_row(
+        "SELECT count(*) FROM messages WHERE folder_id = ?1 AND account_id = ?2
+         AND thread_refs IS NULL",
+        params![folder, account],
+        |r| r.get(0),
+    )?;
+    let rows: Vec<(i64, Option<String>, Option<String>)> = {
+        let mut st = conn.prepare(
+            "SELECT id, message_id, thread_refs FROM messages
+             WHERE folder_id = ?1 AND account_id = ?2
+             ORDER BY date DESC, uid DESC LIMIT ?3",
+        )?;
+        st.query_map(params![folder, account, MAX_THREAD_MESSAGES], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    // Message-ID → Nachricht (bei Dubletten die älteste Zeile).
+    let mut by_mid: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    for (id, mid, _) in &rows {
+        if let Some(mid) = mid.as_deref().and_then(|m| {
+            let m = m.trim();
+            (!m.is_empty()).then(|| {
+                if m.starts_with('<') {
+                    m.to_owned()
+                } else {
+                    format!("<{m}>")
+                }
+            })
+        }) {
+            by_mid
+                .entry(mid)
+                .and_modify(|e| *e = (*e).min(*id))
+                .or_insert(*id);
+        }
+    }
+    let mut parent: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+    for (id, _, refs) in &rows {
+        let p = refs
+            .as_deref()
+            .unwrap_or("")
+            .split(' ')
+            .rev()
+            .filter_map(|r| by_mid.get(r))
+            .find(|p| **p != *id);
+        if let Some(p) = p {
+            parent.insert(*id, *p);
+        }
+    }
+    let mut links = Vec::new();
+    for (id, _, _) in &rows {
+        // Den Eltern folgen; bei einem Zyklus (fehlerhafte Kopfzeilen) gilt
+        // die kleinste ID des Zyklus als Wurzel, damit alle Beteiligten
+        // dieselbe Wurzel erhalten.
+        let mut path = vec![*id];
+        let mut root = *id;
+        while let Some(p) = parent.get(&root) {
+            if let Some(i) = path.iter().position(|x| x == p) {
+                root = path[i..].iter().copied().min().unwrap_or(*p);
+                break;
+            }
+            path.push(*p);
+            root = *p;
+        }
+        if root != *id {
+            links.push((*id, root));
+        }
+    }
+    Ok(Threads { links, pending })
+}
+
 pub fn list_messages(
     conn: &Connection,
     account: &str,

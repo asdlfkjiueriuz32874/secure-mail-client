@@ -6,7 +6,7 @@
   // führt die Suche aus) mit Fundort und Ausschnitt.
   import type * as api from "./api";
   import { labelName, listDate, listSubject, senderName, snippetParts } from "./format";
-  import { tick, type Snippet } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import Icon from "./Icon.svelte";
   import { labelColor } from "./davcolors";
   import { DRAG_THRESHOLD, dropTargetAt, msgDrag, resetDrag } from "./messageDrag.svelte";
@@ -36,6 +36,7 @@
     ondelete,
     ondropto,
     onseen,
+    threads = null,
   }: {
     title: string;
     subtitle: string;
@@ -67,6 +68,8 @@
     ondropto?: (accountId: string, folderId: number, ids: number[]) => void;
     /** Kontextmenü: Nachrichten als gelesen (`true`) bzw. ungelesen markieren. */
     onseen?: (ids: number[], seen: boolean) => void;
+    /** Konversationsansicht: Nachricht → Wurzel (`null` = Einzelnachrichten). */
+    threads?: Map<number, number> | null;
   } = $props();
 
   // Ziehen auf einen Ordner (Pointer-Ereignisse, siehe messageDrag.svelte.ts).
@@ -144,6 +147,71 @@
 
   // Mehrfachauswahl nur in der Ordneransicht (nicht in Suchtreffern).
   const multi = $derived(query.trim() === "" && !body);
+
+  // Konversationsansicht (Feature 33): Gruppen in der Reihenfolge ihrer
+  // jüngsten Nachricht; oben die Wurzel (bzw. die älteste geladene),
+  // darunter die übrigen chronologisch, eingeklappt.
+  type Group = { root: number; head: ListRow; rest: ListRow[]; unread: number };
+  type RowInfo = { group: Group; head: boolean };
+  const conv = $derived(!!threads && multi);
+  let expanded = $state<number[]>([]);
+  const groups = $derived.by((): Group[] | null => {
+    if (!conv || !threads) return null;
+    const by = new Map<number, ListRow[]>();
+    const order: number[] = [];
+    for (const m of messages) {
+      const r = threads.get(m.id) ?? m.id;
+      let g = by.get(r);
+      if (!g) {
+        g = [];
+        by.set(r, g);
+        order.push(r);
+      }
+      g.push(m);
+    }
+    return order.map((r) => {
+      const g = by.get(r)!;
+      const sorted = [...g].sort((a, b) => (a.date ?? 0) - (b.date ?? 0) || a.id - b.id);
+      const head = g.find((m) => m.id === r) ?? sorted[0]!;
+      return { root: r, head, rest: sorted.filter((m) => m !== head), unread: g.filter((m) => !m.seen).length };
+    });
+  });
+  const rowInfo = $derived.by(() => {
+    const map = new Map<number, RowInfo>();
+    for (const g of groups ?? []) {
+      map.set(g.head.id, { group: g, head: true });
+      for (const m of g.rest) map.set(m.id, { group: g, head: false });
+    }
+    return map;
+  });
+  /** Sichtbare Zeilen (eingeklappte Antworten ausgeblendet). */
+  const visible = $derived.by((): ListRow[] => {
+    if (!groups) return messages;
+    const out: ListRow[] = [];
+    for (const g of groups) {
+      out.push(g.head);
+      if (expanded.includes(g.root)) out.push(...g.rest);
+    }
+    return out;
+  });
+
+  function setExpanded(root: number, open: boolean) {
+    const has = expanded.includes(root);
+    if (open && !has) expanded = [...expanded, root];
+    if (!open && has) expanded = expanded.filter((r) => r !== root);
+  }
+
+  // Neu geöffnete Antwort in einer eingeklappten Konversation: aufklappen
+  // (nur beim Wechsel der Nachricht bzw. der Gruppierung, damit Zuklappen
+  // per Hand wirkt).
+  $effect(() => {
+    const id = selectedId;
+    void threads;
+    untrack(() => {
+      const info = id === null ? undefined : rowInfo.get(id);
+      if (info && !info.head) setExpanded(info.group.root, true);
+    });
+  });
   let anchor = $state<number | null>(null);
   const isSel = (id: number) => (marked.length > 0 ? marked.includes(id) : id === selectedId);
 
@@ -155,10 +223,10 @@
 
   function range(to: number) {
     const from = anchor ?? selectedId ?? to;
-    const a = messages.findIndex((m) => m.id === from);
-    const b = messages.findIndex((m) => m.id === to);
+    const a = visible.findIndex((m) => m.id === from);
+    const b = visible.findIndex((m) => m.id === to);
     if (a < 0 || b < 0) return;
-    marked = messages.slice(Math.min(a, b), Math.max(a, b) + 1).map((m) => m.id);
+    marked = visible.slice(Math.min(a, b), Math.max(a, b) + 1).map((m) => m.id);
   }
 
   function rowClick(e: MouseEvent, m: ListRow) {
@@ -171,6 +239,21 @@
     } else {
       marked = [];
       anchor = m.id;
+      onopen(m);
+    }
+  }
+
+  function rowKey(e: KeyboardEvent, m: ListRow) {
+    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      e.preventDefault();
+      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      openMenu(m, r.left + 24, r.top + r.height / 2, e.currentTarget as HTMLElement);
+    } else if (multi && e.key === " " && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      toggle(m.id);
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      marked = [];
       onopen(m);
     }
   }
@@ -245,8 +328,8 @@
    *  außen nutzbar, z. B. nach dem Senden. */
   export function focusList() {
     const el =
-      listEl?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]') ??
-      listEl?.querySelector<HTMLElement>('[role="option"]');
+      listEl?.querySelector<HTMLElement>('[role="option"][aria-selected="true"], [role="treeitem"][aria-selected="true"]') ??
+      listEl?.querySelector<HTMLElement>('[role="option"], [role="treeitem"]');
     if (el) el.focus();
     else searchEl?.blur();
   }
@@ -280,12 +363,31 @@
       }
       return;
     }
+    if (conv && (e.key === "ArrowRight" || e.key === "ArrowLeft") && !mod && !e.shiftKey && !e.altKey) {
+      // Konversation auf-/zuklappen; ← auf einer Antwort: zur ersten Nachricht.
+      const fid = Number((document.activeElement as HTMLElement | null)?.dataset?.id ?? selectedId);
+      const info = rowInfo.get(fid);
+      if (!info) return;
+      e.preventDefault();
+      const g = info.group;
+      if (e.key === "ArrowRight") {
+        if (info.head && g.rest.length > 0) setExpanded(g.root, true);
+      } else if (info.head) {
+        setExpanded(g.root, false);
+      } else {
+        marked = [];
+        anchor = g.head.id;
+        onopen(g.head);
+        void tick().then(() => listEl?.querySelector<HTMLElement>(`[data-id="${g.head.id}"]`)?.focus());
+      }
+      return;
+    }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
     const focused = (document.activeElement as HTMLElement | null)?.dataset?.id;
     const from = multi && e.shiftKey && focused ? Number(focused) : selectedId;
-    const i = messages.findIndex((m) => m.id === from);
-    const next = messages[e.key === "ArrowDown" ? Math.min(messages.length - 1, i + 1) : Math.max(0, i - 1)];
+    const i = visible.findIndex((m) => m.id === from);
+    const next = visible[e.key === "ArrowDown" ? Math.min(visible.length - 1, i + 1) : Math.max(0, i - 1)];
     if (!next) return;
     if (multi && e.shiftKey) {
       // Bereich erweitern, ohne zu öffnen.
@@ -306,7 +408,7 @@
       void tick().then(focusList);
     } else if (e.key === "ArrowDown" && messages.length > 0) {
       e.preventDefault();
-      listEl?.querySelector<HTMLElement>('[role="option"]')?.focus();
+      listEl?.querySelector<HTMLElement>('[role="option"], [role="treeitem"]')?.focus();
     }
   }
 
@@ -427,39 +529,9 @@
   {#if messages.length === 0}
     <p class="hint empty">{emptyText}</p>
   {/if}
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <ul class="rows" class:picking={marked.length > 0} role="listbox" aria-label={title} aria-multiselectable={multi ? "true" : undefined} bind:this={listEl} onkeydown={key}>
-    {#each messages as m (m.id)}
-      {@const sel = isSel(m.id)}
-      <li
-        role="option"
-        aria-selected={sel}
-        tabindex={sel || (selectedId === null && m === messages[0]) ? 0 : -1}
-        data-id={m.id}
-        class="row"
-        class:sel
-        class:unread={!m.seen}
-        class:dragged={msgDrag.active && msgDrag.ids.includes(m.id)}
-        onpointerdown={(e) => pressRow(e, m)}
-        onclick={(e) => {
-          if (!swallowClick) rowClick(e, m);
-        }}
-        oncontextmenu={(e) => rowMenu(e, m)}
-        onkeydown={(e) => {
-          if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-            e.preventDefault();
-            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-            openMenu(m, r.left + 24, r.top + r.height / 2, e.currentTarget as HTMLElement);
-          } else if (multi && e.key === " " && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            toggle(m.id);
-          } else if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            marked = [];
-            onopen(m);
-          }
-        }}
-      >
+  {#snippet rowBody(m: ListRow, ci: RowInfo | undefined)}
+    {@const many = !!ci && ci.head && ci.group.rest.length > 0}
+    {@const open = !!ci && expanded.includes(ci.group.root)}
         {#if multi}
           <!-- Mausbedienung; Tastatur: Strg/⌘+Leertaste, Umschalt+Pfeil -->
           <input
@@ -476,8 +548,25 @@
           />
         {/if}
         {#if !m.seen}<span class="dot" aria-label="ungelesen"></span>{/if}
+        {#if many}
+          <!-- Mausbedienung; Tastatur: → aufklappen, ← zuklappen -->
+          <button
+            type="button"
+            class="twisty"
+            class:open
+            tabindex="-1"
+            aria-hidden="true"
+            title={open ? "Konversation zuklappen" : "Konversation aufklappen"}
+            onpointerdown={(e) => e.stopPropagation()}
+            onclick={(e) => {
+              e.stopPropagation();
+              setExpanded(ci!.group.root, !open);
+            }}
+            data-testid="konversation-klappen"><Icon name="chevron" size="s" /></button
+          >
+        {/if}
         {#if m.flagged}<span class="flag" title="Markiert"><Icon name="flag" size="s" label="markiert" /></span>{/if}
-        <span class="from">{senderName(m.from)}</span>
+        <span class="from">{senderName(m.from)}{#if many}<span class="count" data-testid="konversation-anzahl">{ci!.group.rest.length + 1}<span class="sr-only"> Nachrichten in der Konversation{ci!.group.unread > 0 ? `, ${ci!.group.unread} ungelesen` : ""}</span></span>{/if}</span>
         <span class="date">{listDate(m.date)}</span>
         <span class="subj">
           {#if m.encrypted}<Icon name="lock" size="s" label="verschlüsselt" />{/if}
@@ -500,7 +589,55 @@
         {:else}
           <span class="prev">{previewOf(m)}</span>
         {/if}
-      </li>
+  {/snippet}
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <ul class="rows" class:picking={marked.length > 0} role={conv ? "tree" : "listbox"} aria-label={title} aria-multiselectable={multi ? "true" : undefined} bind:this={listEl} onkeydown={key} data-testid={conv ? "konversationsliste" : undefined}>
+    {#each visible as m (m.id)}
+      {@const sel = isSel(m.id)}
+      {@const ci = conv ? rowInfo.get(m.id) : undefined}
+      {#if ci}
+        {@const many = ci.head && ci.group.rest.length > 0}
+        <li
+          role="treeitem"
+          aria-selected={sel}
+          aria-level={ci.head ? 1 : 2}
+          aria-expanded={many ? expanded.includes(ci.group.root) : undefined}
+          tabindex={sel || (selectedId === null && m === visible[0]) ? 0 : -1}
+          data-id={m.id}
+          class="row"
+          class:child={!ci.head}
+          class:sel
+          class:unread={!m.seen}
+          class:dragged={msgDrag.active && msgDrag.ids.includes(m.id)}
+          onpointerdown={(e) => pressRow(e, m)}
+          onclick={(e) => {
+            if (!swallowClick) rowClick(e, m);
+          }}
+          oncontextmenu={(e) => rowMenu(e, m)}
+          onkeydown={(e) => rowKey(e, m)}
+        >
+          {@render rowBody(m, ci)}
+        </li>
+      {:else}
+        <li
+          role="option"
+          aria-selected={sel}
+          tabindex={sel || (selectedId === null && m === visible[0]) ? 0 : -1}
+          data-id={m.id}
+          class="row"
+          class:sel
+          class:unread={!m.seen}
+          class:dragged={msgDrag.active && msgDrag.ids.includes(m.id)}
+          onpointerdown={(e) => pressRow(e, m)}
+          onclick={(e) => {
+            if (!swallowClick) rowClick(e, m);
+          }}
+          oncontextmenu={(e) => rowMenu(e, m)}
+          onkeydown={(e) => rowKey(e, m)}
+        >
+          {@render rowBody(m, undefined)}
+        </li>
+      {/if}
     {/each}
   </ul>
   {/if}
@@ -760,6 +897,59 @@
   .row.sel {
     background: var(--sel-bg);
     color: var(--on-accent);
+  }
+  /* Konversationsansicht: Antworten eingerückt, Pfeil zum Aufklappen. */
+  .row.child {
+    margin-left: 18px;
+  }
+  .twisty {
+    position: absolute;
+    left: 2px;
+    bottom: 8px;
+    width: 18px;
+    height: 18px;
+    min-height: 0;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: var(--radius-s);
+    background: transparent;
+    color: var(--text-2);
+  }
+  .twisty:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .twisty :global(svg) {
+    transition: transform 120ms ease;
+  }
+  .twisty.open :global(svg) {
+    transform: rotate(90deg);
+  }
+  .sel .twisty {
+    color: inherit;
+  }
+  .count {
+    display: inline-block;
+    margin-left: var(--sp-1);
+    padding: 0 6px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-subtle);
+    color: var(--text-2);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    line-height: 16px;
+    vertical-align: 1px;
+  }
+  .sel .count {
+    background: color-mix(in srgb, var(--on-accent) 22%, transparent);
+    color: var(--on-accent);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .twisty :global(svg) {
+      transition: none;
+    }
   }
   .row.dragged {
     opacity: 0.6;

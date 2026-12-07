@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -661,6 +661,12 @@ const MIGRATIONS: &[&str] = &[
     // nur ab diesem Zeitpunkt (Unix-Sekunden, UTC); NULL = alle.
     "ALTER TABLE accounts ADD COLUMN sync_since INTEGER
          CHECK (sync_since IS NULL OR sync_since >= 0);",
+    // 21: Konversationsansicht (Feature 33): Message-IDs aus References und
+    // In-Reply-To, durch Leerzeichen getrennt (älteste zuerst); NULL = noch
+    // nicht berechnet, leer = keine. Wird nachträglich aus den Kopfzeilen
+    // berechnet.
+    "ALTER TABLE messages ADD COLUMN thread_refs TEXT
+         CHECK (thread_refs IS NULL OR length(thread_refs) <= 50000);",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

@@ -7,6 +7,7 @@
   import RulesSettings from "./RulesSettings.svelte";
   import StartSettings from "./StartSettings.svelte";
   import ReadSettings from "./ReadSettings.svelte";
+  import ConversationSettings from "./ConversationSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
   // Einstellungen als Dialog mit Reitern: Konten, Schlüssel, Sicherheit, Relay, Darstellung.
   import { onMount } from "svelte";
@@ -209,6 +210,7 @@
             </dl>
           </section>
           <section class="card" aria-labelledby="lesen-titel"><ReadSettings /></section>
+          <section class="card" aria-labelledby="konversationen-titel"><ConversationSettings /></section>
           <section class="card" aria-labelledby="labels-titel"><LabelSettings /></section>
         </div>
       {/if}
