@@ -149,6 +149,43 @@ pub async fn sync_account<D: Db>(
     Ok(report)
 }
 
+/// Gleicht nur einen Ordner ab (Kontextmenü „Ordner abgleichen“,
+/// Feature 39). Vorgemerkte Gelesen-Markierungen gehen vorher an den
+/// Server; die Ordnerliste bleibt unverändert.
+pub async fn sync_single_folder<D: Db>(
+    session: &mut ImapSession,
+    account: &str,
+    folder: i64,
+    db: &D,
+) -> Result<Report> {
+    let f = db
+        .run(|c| store::local_folders(c, account))?
+        .into_iter()
+        .find(|f| f.id == folder)
+        .ok_or(Error::NotFound)?;
+    if !f.selectable {
+        return Err(Error::InvalidInput(
+            "Dieser Ordner enthält keine Nachrichten",
+        ));
+    }
+    let mut report = Report {
+        folders: 1,
+        ..Report::default()
+    };
+    report.flags_sent = push_seen(session, account, db).await?;
+    let condstore = session
+        .capabilities()
+        .await
+        .map(|c| c.has_str("CONDSTORE"))
+        .unwrap_or(false)
+        && session
+            .run_command_and_check_ok("ENABLE CONDSTORE")
+            .await
+            .is_ok();
+    sync_folder(session, account, f.id, &f.name, db, condstore, &mut report).await?;
+    Ok(report)
+}
+
 /// Sendet lokal vorgemerkte Gelesen-Markierungen (`UID STORE +FLAGS.SILENT
 /// (\Seen)`). Ändert sich die UIDVALIDITY, verfallen die Vormerkungen.
 /// Gibt die Zahl gesendeter Markierungen zurück.

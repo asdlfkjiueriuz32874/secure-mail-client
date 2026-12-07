@@ -651,6 +651,89 @@ pub fn list_messages(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Zeile der gemeinsamen Posteingangsliste: Nachricht mit Konto und Ordner.
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedRow {
+    #[serde(flatten)]
+    pub row: MessageRow,
+    pub account_id: String,
+    pub folder_id: i64,
+}
+
+/// Posteingänge aller Konten in einer Liste, neueste zuerst (Feature 39).
+pub fn list_unified_inbox(conn: &Connection, offset: u32, limit: u32) -> Result<Vec<UnifiedRow>> {
+    let inboxes: Vec<(String, i64)> = {
+        let mut st = conn.prepare(
+            "SELECT account_id, id FROM folders WHERE special_use = 'inbox' AND selectable = 1",
+        )?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for (account, folder) in &inboxes {
+        backfill_previews(conn, account, *folder)?;
+    }
+    let mut st = conn.prepare(
+        "SELECT m.id, m.subject, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.state,
+                coalesce(m.preview, ''), m.encrypted, m.account_id, m.folder_id
+         FROM messages m JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+         WHERE f.special_use = 'inbox' AND f.selectable = 1
+         ORDER BY m.date DESC, m.id DESC LIMIT ?1 OFFSET ?2",
+    )?;
+    let rows = st.query_map(params![limit.min(MAX_PAGE), offset], |r| {
+        let flags: String = r.get(4)?;
+        Ok(UnifiedRow {
+            row: MessageRow {
+                id: r.get(0)?,
+                subject: r.get(1)?,
+                from: r.get(2)?,
+                date: r.get(3)?,
+                seen: flags.contains("\\Seen"),
+                flagged: flags.contains("\\Flagged"),
+                answered: flags.contains("\\Answered"),
+                has_attachments: r.get(5)?,
+                size: r.get(6)?,
+                state: r.get(7)?,
+                preview: r.get(8)?,
+                encrypted: r.get(9)?,
+                labels: crate::labels::user_keywords(&flags),
+            },
+            account_id: r.get(10)?,
+            folder_id: r.get(11)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Alle Nachrichten eines Ordners lokal als gelesen markieren und für den
+/// Server vormerken (Feature 39). Gibt die Zahl geänderter Nachrichten
+/// zurück; Ordner muss zum Konto gehören.
+pub fn mark_folder_seen(conn: &Connection, account: &str, folder: i64) -> Result<usize> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM folders WHERE id = ?1 AND account_id = ?2",
+            params![folder, account],
+            |r| r.get(0),
+        )
+        .optional()?;
+    exists.ok_or(Error::NotFound)?;
+    let ids: Vec<i64> = {
+        let mut st = conn.prepare(
+            "SELECT id FROM messages WHERE folder_id = ?1 AND account_id = ?2
+             AND instr(flags, '\\Seen') = 0",
+        )?;
+        st.query_map(params![folder, account], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let mut n = 0;
+    for id in ids {
+        if mark_seen(conn, account, id)? {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 /// Rohnachricht; nur über das eigene Konto erreichbar.
 pub fn message_raw(conn: &Connection, account: &str, message: i64) -> Result<Option<Vec<u8>>> {
     conn.query_row(

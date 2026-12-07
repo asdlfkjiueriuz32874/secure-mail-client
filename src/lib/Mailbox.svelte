@@ -11,7 +11,7 @@
   import { onMount, tick } from "svelte";
   import { DwellTimer, READ_AFTER_MS } from "./dwell";
   import { htmlDefault, loadHtmlDefault } from "./htmlDefault.svelte";
-  import { labelColor } from "./davcolors";
+  import { accountColorKey, labelColor } from "./davcolors";
   import { loadReadAfter, readAfter } from "./readAfter.svelte";
   import PasswordPrompt from "./PasswordPrompt.svelte";
   import SaveContact from "./SaveContact.svelte";
@@ -49,7 +49,8 @@
   type Place =
     | { kind: "folder"; accountId: string; folderId: number }
     | { kind: "drafts"; accountId: string }
-    | { kind: "outbox"; accountId: string };
+    | { kind: "outbox"; accountId: string }
+    | { kind: "unified" };
 
   // Rechter Bereich: Lesen oder Schreiben.
   let pane = $state<{ kind: "read" } | { kind: "compose"; accountId: string; draft: ComposeDraft }>({ kind: "read" });
@@ -59,7 +60,60 @@
   let accounts = $state<api.Account[]>([]);
   let folders = $state<Record<string, api.Folder[]>>({});
   let selected = $state<{ accountId: string; folderId: number } | null>(null);
-  let messages = $state<api.MessageRow[]>([]);
+  let messages = $state<(api.MessageRow & { accountId?: string; folderId?: number })[]>([]);
+
+  // Gemeinsamer Posteingang, Favoriten, Kontofarben (Feature 39).
+  let unified = $state(false);
+  let favorites = $state<api.Favorite[]>([]);
+  let colorKeys = $state<Record<string, string>>({});
+  let chip = $state<string>("all");
+  let unreadOnly = $state(false);
+  /** Aufruf, der bei fehlender Funktion oder fehlendem Kern nicht wirft. */
+  const safe = <T,>(f: () => Promise<T>, fallback: T): Promise<T> => Promise.resolve().then(f).catch(() => fallback);
+  const showUnified = $derived(accounts.length >= 2);
+  const accountColors = $derived(
+    Object.fromEntries(accounts.map((a, i) => [a.id, `var(--cal-${accountColorKey(i, colorKeys[a.id])})`])) as Record<string, string>,
+  );
+  async function loadExtras() {
+    favorites = await safe(() => api.favoritesGet(), [] as api.Favorite[]);
+    colorKeys = (await safe(() => api.accountColorsGet(), {} as Record<string, string>)) ?? {};
+  }
+  async function saveFavorites(list: api.Favorite[]) {
+    const before = favorites;
+    favorites = list;
+    try {
+      favorites = await api.favoritesSet(list);
+    } catch (e) {
+      favorites = before;
+      error = api.errorText(e);
+    }
+  }
+  /** Konto und Ordner einer Nachricht der Liste (Treffer, gemeinsamer Posteingang oder gewählter Ordner). */
+  function locOf(id: number): { accountId: string; folderId: number } | null {
+    if (query.trim()) {
+      const h = hits.find((x) => x.id === id);
+      return h ? { accountId: h.accountId, folderId: h.folderId } : null;
+    }
+    if (unified) {
+      const m = messages.find((x) => x.id === id);
+      return m?.accountId && m.folderId !== undefined ? { accountId: m.accountId, folderId: m.folderId } : null;
+    }
+    return selected;
+  }
+  /** IDs nach Konto und Ordner gruppieren. */
+  function groupIds(ids: number[]) {
+    const groups = new Map<string, { accountId: string; folderId: number; ids: number[] }>();
+    for (const id of ids) {
+      const loc = locOf(id);
+      if (!loc) continue;
+      const key = `${loc.accountId}/${loc.folderId}`;
+      const g = groups.get(key) ?? { ...loc, ids: [] };
+      g.ids.push(id);
+      groups.set(key, g);
+    }
+    return [...groups.values()];
+  }
+  const accountName = (id: string) => accounts.find((a) => a.id === id)?.name ?? "Konto";
   let openId = $state<number | null>(null);
   let reading = $state<api.ReadResult | null>(null);
   // Letzter Abgleich je Konto (Anzeige in der Seitenleiste).
@@ -220,7 +274,11 @@
   }
 
   const rows = $derived<ListRow[]>(
-    query.trim() ? hits.map((h) => ({ ...h, place: placeOf(h) })) : messages,
+    query.trim()
+      ? hits.map((h) => ({ ...h, place: placeOf(h) }))
+      : unified
+        ? messages.filter((m) => (chip === "all" || m.accountId === chip) && (!unreadOnly || !m.seen || m.id === openId))
+        : messages,
   );
 
   // Konversationsansicht (Feature 33): Zuordnung Nachricht → Wurzel für
@@ -251,19 +309,32 @@
   });
 
   const current = $derived<Place | null>(
-    special ? { ...special } : selected ? { kind: "folder", ...selected } : null,
+    special ? { ...special } : unified ? { kind: "unified" } : selected ? { kind: "folder", ...selected } : null,
+  );
+  const unifiedUnread = $derived(
+    accounts.reduce((n, a) => n + (folders[a.id] ?? []).filter((f) => f.specialUse === "inbox").reduce((m, f) => m + f.unread, 0), 0),
   );
 
   const folder = $derived(selected ? folders[selected.accountId]?.find((f) => f.id === selected!.folderId) : undefined);
   const account = $derived(selected ? accounts.find((a) => a.id === selected!.accountId) : undefined);
   const specialAccount = $derived(special ? accounts.find((a) => a.id === special!.accountId) : undefined);
   const listTitle = $derived(
-    special ? (special.kind === "outbox" ? "Postausgang" : "Entwürfe (lokal)") : folder ? folderLabel(folder) : "Nachrichten",
+    special
+      ? special.kind === "outbox"
+        ? "Postausgang"
+        : "Entwürfe (lokal)"
+      : unified
+        ? "Alle Posteingänge"
+        : folder
+          ? folderLabel(folder)
+          : "Nachrichten",
   );
   const listSubtitle = $derived(
     special
       ? (specialAccount?.name ?? "")
-      : account
+      : unified
+        ? `${accounts.length} Konten${unifiedUnread > 0 ? ` · ${unifiedUnread} ungelesen` : ""}`
+        : account
         ? `${account.name}${folder && folder.unread > 0 ? ` · ${folder.unread} ungelesen` : ""}`
         : "",
   );
@@ -289,7 +360,7 @@
     const c = composeTo;
     if (!composeReady || !c || c === composeDone) return;
     composeDone = c;
-    const first = selected?.accountId ?? accounts[0]?.id;
+    const first = selected?.accountId ?? openAt?.accountId ?? accounts[0]?.id;
     if (!first) return;
     const fields = { to: c.address, cc: c.cc ?? "", bcc: c.bcc ?? "", subject: c.subject ?? "" };
     if (!fields.to && !fields.cc && !fields.bcc && !fields.subject && !c.body) {
@@ -336,8 +407,21 @@
   const at = $derived(openAt ?? selected);
   const openRow = $derived(rows.find((m) => m.id === openId) ?? null);
   const archiveId = $derived(at ? (folders[at.accountId]?.find((f) => f.specialUse === "archive")?.id ?? null) : null);
-  const moveTargets = $derived(
-    at ? (folders[at.accountId] ?? []).filter((f) => f.selectable && f.id !== at.folderId) : [],
+  // Mehrfachauswahl im gemeinsamen Posteingang: Ziele nur, wenn alle
+  // markierten Nachrichten im selben Konto liegen.
+  const markedAccount = $derived.by(() => {
+    if (!unified || marked.length < 2) return null;
+    const accs = new Set(marked.map((id) => messages.find((m) => m.id === id)?.accountId));
+    return accs.size === 1 ? ([...accs][0] ?? null) : null;
+  });
+  const moveTargets = $derived.by(() =>
+    unified && marked.length > 1
+      ? markedAccount
+        ? (folders[markedAccount] ?? []).filter((f) => f.selectable && f.specialUse !== "inbox")
+        : []
+      : at
+        ? (folders[at.accountId] ?? []).filter((f) => f.selectable && f.id !== at.folderId)
+        : [],
   );
   let moveOpen = $state(false);
 
@@ -398,6 +482,24 @@
   // Nachrichten aus der Liste auf einen Ordner gezogen (nur im gewählten
   // Ordner, nicht in Suchtreffern anderer Ordner).
   async function dropMove(accountId: string, target: number, messageIds: number[]) {
+    if (unified && !query.trim()) {
+      const groups = groupIds(messageIds);
+      if (groups.length === 0) return;
+      if (groups.some((g) => g.accountId !== accountId)) {
+        error = "Verschieben geht nur innerhalb desselben Kontos.";
+        return;
+      }
+      acting = true;
+      await guard(async () => {
+        for (const g of groups) if (g.folderId !== target) await api.moveMessages(g.accountId, g.folderId, g.ids, target);
+        await focusAfter(messageIds);
+        moveOpen = false;
+        await loadMessages();
+        await loadFolders(accountId);
+      });
+      acting = false;
+      return;
+    }
     const sel = selected;
     if (!sel || sel.accountId !== accountId || query.trim() || target === sel.folderId) return;
     const ids = messageIds.filter((id) => messages.some((m) => m.id === id));
@@ -444,16 +546,7 @@
   // Kontextmenü der Liste: gelesen/ungelesen für eine oder mehrere
   // Nachrichten (Suchtreffer je Konto und Ordner). Lokal erst nach Erfolg.
   async function setSeen(ids: number[], on: boolean) {
-    const groups = new Map<string, { accountId: string; folderId: number; ids: number[] }>();
-    for (const id of ids) {
-      const hit = query.trim() ? hits.find((h) => h.id === id) : undefined;
-      const loc = hit ? { accountId: hit.accountId, folderId: hit.folderId } : selected;
-      if (!loc) continue;
-      const key = `${loc.accountId}/${loc.folderId}`;
-      const g = groups.get(key) ?? { ...loc, ids: [] };
-      g.ids.push(id);
-      groups.set(key, g);
-    }
+    const groups = new Map(groupIds(ids).map((g) => [`${g.accountId}/${g.folderId}`, g]));
     if (groups.size === 0) return;
     acting = true;
     await guard(async () => {
@@ -476,7 +569,13 @@
     if (selected) return;
     // Zuletzt gewählte Nachricht aus dem Tresor wiederherstellen.
     const saved = await api.uiSelectionGet().catch(() => null);
-    if (selected) return; // Nutzer hat inzwischen selbst gewählt
+    if (selected || unified) return; // Nutzer hat inzwischen selbst gewählt
+    if (saved?.unified && accounts.length >= 2) {
+      await selectUnified(false);
+      const m = saved.messageId !== null ? messages.find((x) => x.id === saved.messageId && x.accountId === saved.accountId) : undefined;
+      if (m) await open(m);
+      return;
+    }
     if (saved && folders[saved.accountId]?.some((f) => f.id === saved.folderId)) {
       await selectFolder(saved.accountId, saved.folderId, false);
       const m = saved.messageId !== null ? messages.find((x) => x.id === saved.messageId) : undefined;
@@ -495,6 +594,14 @@
   }
 
   function remember() {
+    if (unified) {
+      const first = accounts[0];
+      const inbox = first ? folders[first.id]?.find((f) => f.specialUse === "inbox") : undefined;
+      const loc = openAt ?? (first && inbox ? { accountId: first.id, folderId: inbox.id } : null);
+      if (!loc) return;
+      void api.uiSelectionSet({ ...loc, messageId: openId, unified: true }).catch(() => {});
+      return;
+    }
     const at = openAt ?? selected;
     if (!at) return;
     void api.uiSelectionSet({ ...at, messageId: openId }).catch(() => {});
@@ -513,9 +620,26 @@
     listRef?.focusList();
   }
 
+  async function selectUnified(save = true) {
+    pane = { kind: "read" };
+    special = null;
+    selected = null;
+    unified = true;
+    openId = null;
+    openAt = null;
+    reading = null;
+    query = "";
+    scope = "all";
+    marked = [];
+    confirmMany = false;
+    await loadMessages();
+    if (save) remember();
+  }
+
   async function selectFolder(accountId: string, folderId: number, save = true) {
     pane = { kind: "read" };
     special = null;
+    unified = false;
     selected = { accountId, folderId };
     openId = null;
     openAt = null;
@@ -528,11 +652,19 @@
   }
 
   async function loadMessages() {
+    if (unified) {
+      messages = await api.listUnifiedInbox();
+      return;
+    }
     if (!selected) return;
     messages = await api.listMessages(selected.accountId, selected.folderId);
   }
 
   function selectPlace(p: Place) {
+    if (p.kind === "unified") {
+      void guard(() => selectUnified());
+      return;
+    }
     if (p.kind === "folder") {
       void guard(() => selectFolder(p.accountId, p.folderId));
       // Gesendet und Papierkorb beim Öffnen auffrischen.
@@ -540,6 +672,7 @@
       if (f && (f.specialUse === "sent" || f.specialUse === "trash")) void api.syncSoon(p.accountId).catch(() => {});
     } else {
       // Liste zeigt Postausgang bzw. lokale Entwürfe; nichts Altes stehen lassen.
+      unified = false;
       special = { kind: p.kind, accountId: p.accountId };
       pane = { kind: "read" };
       openId = null;
@@ -611,8 +744,39 @@
     else listRef?.focusList();
   }
 
+  /** Löschen wäre endgültig (Papierkorb selbst oder Konto ohne Papierkorb). */
+  function permanentAt(loc: { accountId: string; folderId: number }): boolean {
+    const fs = folders[loc.accountId] ?? [];
+    const cur = fs.find((f) => f.id === loc.folderId);
+    return cur?.specialUse === "trash" || !fs.some((f) => f.specialUse === "trash" && f.selectable);
+  }
+
   async function removeIds(ids: number[]) {
     if (ids.length === 1 && ids[0] === openId) return removeOpen();
+    if (unified && !query.trim()) {
+      const groups = groupIds(ids);
+      if (groups.length === 0) return;
+      const permanent = groups.some(permanentAt);
+      if (permanent && !confirmMany) {
+        marked = ids;
+        confirmMany = true;
+        return;
+      }
+      deleting = true;
+      error = "";
+      try {
+        for (const g of groups) await api.deleteMessages(g.accountId, g.folderId, g.ids, permanentAt(g));
+        await focusAfter(ids);
+        for (const g of groups) await loadFolders(g.accountId);
+      } catch (e) {
+        error = api.errorText(e);
+        await loadMessages().catch(() => {});
+      } finally {
+        deleting = false;
+        confirmMany = false;
+      }
+      return;
+    }
     const sel = selected;
     if (!sel || ids.length === 0 || query.trim()) return;
     if (permanentHere && !confirmMany) {
@@ -635,8 +799,26 @@
   }
 
   async function moveIds(target: number) {
-    const sel = selected;
     const ids = marked;
+    if (unified && !query.trim()) {
+      const groups = groupIds(ids);
+      const acc = groups[0]?.accountId;
+      if (!acc || groups.some((g) => g.accountId !== acc)) {
+        error = "Verschieben geht nur innerhalb desselben Kontos.";
+        return;
+      }
+      acting = true;
+      await guard(async () => {
+        for (const g of groups) if (g.folderId !== target) await api.moveMessages(g.accountId, g.folderId, g.ids, target);
+        await focusAfter(ids);
+        moveOpen = false;
+        await loadMessages();
+        await loadFolders(acc);
+      });
+      acting = false;
+      return;
+    }
+    const sel = selected;
     if (!sel || ids.length === 0) return;
     acting = true;
     await guard(async () => {
@@ -690,6 +872,34 @@
     }
   }
 
+  /** Kontextmenü „Ordner abgleichen“ (Fortschritt über das Abgleich-Ereignis). */
+  async function syncOneFolder(accountId: string, folderId: number) {
+    error = "";
+    try {
+      await api.syncFolder(accountId, folderId);
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
+
+  /** Kontextmenü „Alle als gelesen markieren“ (`null`: alle Posteingänge). */
+  async function markAllRead(target: { accountId: string; folderId: number } | null) {
+    const targets = target
+      ? [target]
+      : accounts.flatMap((a) =>
+          (folders[a.id] ?? []).filter((f) => f.specialUse === "inbox" && f.unread > 0).map((f) => ({ accountId: a.id, folderId: f.id })),
+        );
+    await guard(async () => {
+      for (const t of targets) await api.markFolderRead(t.accountId, t.folderId);
+      const shown = (m: { accountId?: string; folderId?: number }) =>
+        unified
+          ? targets.some((t) => t.accountId === m.accountId && t.folderId === m.folderId)
+          : !!selected && targets.some((t) => t.accountId === selected!.accountId && t.folderId === selected!.folderId);
+      messages = messages.map((m) => (shown(m) ? { ...m, seen: true } : m));
+      for (const a of new Set(targets.map((t) => t.accountId))) await loadFolders(a);
+    });
+  }
+
   async function guard(f: () => Promise<void>) {
     try {
       await f();
@@ -709,6 +919,7 @@
   onMount(() => {
     void loadHtmlDefault();
     void guard(async () => {
+      await loadExtras();
       await loadAccounts();
       await loadLabels();
       composeReady = true;
@@ -727,7 +938,8 @@
       if (e.state === "done") {
         void guard(async () => {
           await loadFolders(e.accountId);
-          if (!selected) await loadAccounts();
+          if (unified) await loadMessages();
+          else if (!selected) await loadAccounts();
           else if (selected.accountId === e.accountId) await loadMessages();
           if (query.trim()) searchTick++;
         });
@@ -758,12 +970,33 @@
     {onmode}
     {lastSync}
     droptargets={!query.trim()}
+    {favorites}
+    {showUnified}
+    accountColors={showUnified ? accountColors : {}}
+    onfavorites={(list) => void saveFavorites(list)}
+    onsyncfolder={(a, f) => void syncOneFolder(a, f)}
+    onmarkread={(t) => void markAllRead(t)}
     oncreatefolder={async (accountId, parentId, name) => {
       const id = await api.createFolder(accountId, parentId, name);
       await loadFolders(accountId);
       return id;
     }}
   />
+
+  {#snippet chipsBar()}
+    <div class="chips" role="toolbar" aria-label="Filter nach Konto" data-testid="konto-filter">
+      <button type="button" class="chip" aria-pressed={chip === "all"} onclick={() => (chip = "all")}>
+        Alle{#if unifiedUnread > 0}<span class="n">{unifiedUnread}</span>{/if}
+      </button>
+      {#each accounts as a (a.id)}
+        {@const n = (folders[a.id] ?? []).filter((f) => f.specialUse === "inbox").reduce((x, f) => x + f.unread, 0)}
+        <button type="button" class="chip" aria-pressed={chip === a.id} onclick={() => (chip = chip === a.id ? "all" : a.id)} data-testid="konto-chip">
+          <span class="cdot" style:--acc={accountColors[a.id]} aria-hidden="true"></span>{a.name}{#if n > 0}<span class="n" aria-label={`${n} ungelesen`}>{n}</span>{/if}
+        </button>
+      {/each}
+      <label class="unreadonly"><input type="checkbox" bind:checked={unreadOnly} data-testid="nur-ungelesen" /> Ungelesen</label>
+    </div>
+  {/snippet}
 
   {#snippet specialBody()}
     {#if special?.kind === "outbox"}
@@ -788,6 +1021,11 @@
     body={special ? specialBody : undefined}
     messages={special ? [] : rows}
     threads={special || query.trim() ? null : threadMap}
+    filterbar={unified && !special ? chipsBar : undefined}
+    accent={unified && !special ? (m: ListRow) => {
+      const id = (m as { accountId?: string }).accountId;
+      return id ? { color: accountColors[id] ?? "var(--accent)", name: accountName(id) } : null;
+    } : undefined}
     selectedId={openId}
     bind:marked
     ondelete={(ids) => void removeIds(ids)}
@@ -998,6 +1236,15 @@
             />
           {/key}
         {:else if reading}
+          {#if unified && openAt}
+            {@const acc = accounts.find((x) => x.id === openAt!.accountId)}
+            {#if acc}
+              <p class="via" data-testid="empfangen-ueber">
+                <span class="cdot" style:--acc={accountColors[acc.id]} aria-hidden="true"></span>
+                Empfangen über <b>{acc.name}</b> · Antworten gehen von {acc.email}
+              </p>
+            {/if}
+          {/if}
           <MessageView
             result={reading}
             onExport={at && openId !== null
@@ -1190,6 +1437,65 @@
     background: var(--sel-bg);
     color: var(--on-accent);
     outline: none;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: var(--sp-2) var(--sp-4) var(--sp-2);
+    border-bottom: 1px solid var(--line);
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 0;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--line-strong);
+    background: transparent;
+    color: var(--text);
+    font-size: var(--fs-s);
+  }
+  .chip[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .chip .n {
+    color: var(--text-2);
+  }
+  .cdot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--acc);
+    flex: none;
+  }
+  .unreadonly {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+  .via {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 var(--sp-3);
+    padding: 2px 10px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-subtle);
+    color: var(--text-2);
+    font-size: var(--fs-s);
+  }
+  .via b {
+    color: var(--text);
   }
   .bulk {
     display: grid;

@@ -2,6 +2,7 @@
   // Seitenleiste: Konten mit auf- und zuklappbaren Ordnern (Unterordner über
   // den Hierarchie-Trenner des Servers), lokale Entwürfe und Postausgang.
   import type * as api from "./api";
+  import { tick } from "svelte";
   import { folderLabel, listDate } from "./format";
   import RelayStatus from "./RelayStatus.svelte";
   import Icon from "./Icon.svelte";
@@ -11,7 +12,8 @@
   type Place =
     | { kind: "folder"; accountId: string; folderId: number }
     | { kind: "drafts"; accountId: string }
-    | { kind: "outbox"; accountId: string };
+    | { kind: "outbox"; accountId: string }
+    | { kind: "unified" };
 
   let {
     accounts,
@@ -28,6 +30,12 @@
     lastSync = {},
     oncreatefolder,
     droptargets = false,
+    favorites = [],
+    showUnified = false,
+    accountColors = {},
+    onfavorites,
+    onsyncfolder,
+    onmarkread,
   }: {
     accounts: api.Account[];
     folders: Record<string, api.Folder[]>;
@@ -47,14 +55,124 @@
     /** Ordner als Ziel für gezogene Nachrichten anbieten (siehe
      *  messageDrag.svelte.ts; Ablegen löst die Nachrichtenliste aus). */
     droptargets?: boolean;
+    /** Favoriten-Ordner in Reihenfolge (Feature 39). */
+    favorites?: api.Favorite[];
+    /** „Alle Posteingänge“ anbieten (ab zwei Konten). */
+    showUnified?: boolean;
+    /** Anzeigefarbe je Konto (CSS-Farbe). */
+    accountColors?: Record<string, string>;
+    /** Favoriten geändert (hinzugefügt, entfernt, sortiert). */
+    onfavorites?: (list: api.Favorite[]) => void;
+    /** Kontextmenü „Ordner abgleichen“. */
+    onsyncfolder?: (accountId: string, folderId: number) => void;
+    /** Kontextmenü „Alle als gelesen markieren“ (`null`: alle Posteingänge). */
+    onmarkread?: (target: { accountId: string; folderId: number } | null) => void;
   } = $props();
+
+  const curAccount = $derived(current && "accountId" in current ? current.accountId : null);
+  const isFav = (accountId: string, folderId: number) =>
+    favorites.some((f) => f.accountId === accountId && f.folderId === folderId);
+  const unifiedUnread = $derived(
+    accounts.reduce((n, a) => n + (folders[a.id] ?? []).filter((f) => f.specialUse === "inbox").reduce((m, f) => m + f.unread, 0), 0),
+  );
+  // Favoriten mit Ordner und Konto (fehlende Ordner entfallen in der Anzeige).
+  const favRows = $derived(
+    favorites.flatMap((fv) => {
+      const f = folders[fv.accountId]?.find((x) => x.id === fv.folderId);
+      const acc = accounts.find((a) => a.id === fv.accountId);
+      return f && acc ? [{ ...fv, f, acc }] : [];
+    }),
+  );
+
+  function toggleFavorite(accountId: string, folderId: number) {
+    if (!onfavorites) return;
+    const next = isFav(accountId, folderId)
+      ? favorites.filter((f) => !(f.accountId === accountId && f.folderId === folderId))
+      : [...favorites, { accountId, folderId }];
+    onfavorites(next);
+  }
+
+  // Sortieren der Favoriten per Tastatur (Alt+↑/↓) mit Ansage.
+  let favAnnounce = $state("");
+  function favKey(e: KeyboardEvent, i: number) {
+    if (!onfavorites || !e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    const j = e.key === "ArrowUp" ? i - 1 : i + 1;
+    if (j < 0 || j >= favorites.length) return;
+    e.preventDefault();
+    const next = [...favorites];
+    [next[i], next[j]] = [next[j]!, next[i]!];
+    onfavorites(next);
+    const r = favRows[i];
+    favAnnounce = r ? `${folderLabel(r.f)} (${r.acc.name}) an Position ${j + 1} von ${favorites.length}` : "";
+    void tick().then(() => document.querySelectorAll<HTMLElement>('[data-testid="favorit"]')[j]?.focus());
+  }
+
+  // Kontextmenü an Ordnern (Rechtsklick, Kontextmenü-Taste, Umschalt+F10).
+  type MenuTarget = { kind: "unified" } | { kind: "folder"; accountId: string; f: api.Folder };
+  let menu = $state<{ x: number; y: number; target: MenuTarget; from: HTMLElement | null } | null>(null);
+  let menuEl = $state<HTMLDivElement | null>(null);
+
+  function openMenu(target: MenuTarget, x: number, y: number, from: HTMLElement | null) {
+    menu = { x, y, target, from };
+    void tick().then(() => menuEl?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus());
+  }
+  function ctxMouse(e: MouseEvent, target: MenuTarget) {
+    e.preventDefault();
+    openMenu(target, e.clientX, e.clientY, e.currentTarget as HTMLElement);
+  }
+  function ctxKey(e: KeyboardEvent, target: MenuTarget) {
+    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      e.preventDefault();
+      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      openMenu(target, r.left + 24, r.top + r.height / 2, e.currentTarget as HTMLElement);
+    }
+  }
+  function closeMenu(refocus = true) {
+    const from = menu?.from;
+    menu = null;
+    if (refocus) from?.focus();
+  }
+  function menuKey(e: KeyboardEvent) {
+    const items = [...(menuEl?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? [])];
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      closeMenu();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const n = items.length;
+      items[(i + (e.key === "ArrowDown" ? 1 : n - 1) + n) % n]?.focus();
+    } else if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      items[e.key === "Home" ? 0 : items.length - 1]?.focus();
+    }
+  }
+  function outside(e: PointerEvent) {
+    if (menu && menuEl && !menuEl.contains(e.target as HTMLElement | null)) closeMenu(false);
+  }
+  /** Menüpunkt ausführen: Ziel vor dem Schließen festhalten. */
+  function act(f: (t: Extract<MenuTarget, { kind: "folder" }>) => void, refocus = true) {
+    const t = menu?.target;
+    closeMenu(refocus);
+    if (t?.kind === "folder") f(t);
+  }
+  function actAll(f: () => void) {
+    closeMenu();
+    f();
+  }
+  function newSubfolder(accountId: string, f: api.Folder) {
+    closedAccounts = new Set([...closedAccounts].filter((x) => x !== accountId));
+    newFolderFor = accountId;
+    newFolderName = "";
+    newFolderError = "";
+    newFolderParent = String(f.id);
+  }
 
   const canDrop = (accountId: string, f: api.Folder) =>
     droptargets &&
     f.selectable &&
-    current?.kind === "folder" &&
-    current.accountId === accountId &&
-    current.folderId !== f.id;
+    ((current?.kind === "folder" && current.accountId === accountId && current.folderId !== f.id) ||
+      (current?.kind === "unified" && f.specialUse !== "inbox"));
 
   // Neuer Ordner: Formular je Konto unter dem Kontonamen.
   let newFolderFor = $state<string | null>(null);
@@ -198,8 +316,10 @@
   const isCurrent = (p: Place) =>
     !!current &&
     current.kind === p.kind &&
-    current.accountId === p.accountId &&
-    (p.kind !== "folder" || (current.kind === "folder" && current.folderId === p.folderId));
+    (p.kind === "unified" ||
+      (current.kind !== "unified" &&
+        current.accountId === p.accountId &&
+        (p.kind !== "folder" || (current.kind === "folder" && current.folderId === p.folderId))));
 
   const firstAccount = $derived(accounts[0]?.id ?? null);
 </script>
@@ -214,7 +334,7 @@
       <button type="button" class="iconbtn" title="Alle Konten abgleichen" aria-label="Alle Konten abgleichen" onclick={() => accounts.forEach((a) => onsync(a.id))}>
         <Icon name="sync" />
       </button>
-      <button type="button" class="iconbtn" title="Neue Nachricht" aria-label="Neue Nachricht" onclick={() => oncompose(current?.accountId ?? firstAccount)}>
+      <button type="button" class="iconbtn" title="Neue Nachricht" aria-label="Neue Nachricht" onclick={() => oncompose(curAccount ?? firstAccount)}>
         <Icon name="compose" />
       </button>
     {/if}
@@ -225,6 +345,79 @@
   <nav class="scroll" aria-label="Ordner">
     {#if accounts.length === 0}
       <p class="hint pad">Noch kein Konto. Lege unter „Einstellungen“ ein Konto an.</p>
+    {/if}
+    {#if showUnified || favRows.length > 0}
+      {@const fopen = !closedAccounts.has("#fav")}
+      <div class="account favorites">
+        <div class="acc-head">
+          <button type="button" class="acc-toggle" aria-expanded={fopen} onclick={() => (closedAccounts = toggle(closedAccounts, "#fav"))}>
+            <Icon name={fopen ? "chevronDown" : "chevronRight"} size="s" />
+            <span class="acc-name">Favoriten</span>
+          </button>
+          {#if favRows.length > 1}<span class="busy" aria-hidden="true">Alt+↑/↓ sortiert</span>{/if}
+        </div>
+        {#if fopen}
+          <ul aria-label="Favoriten" data-testid="favoriten">
+            {#if showUnified}
+              {@const up = { kind: "unified" } as const}
+              <li>
+                <div class="item" class:active={isCurrent(up)} style:--depth={0}>
+                  <span class="twisty-space"></span>
+                  <button
+                    type="button"
+                    class="folder"
+                    aria-current={isCurrent(up) ? "true" : undefined}
+                    onclick={() => onselect(up)}
+                    oncontextmenu={(e) => ctxMouse(e, up)}
+                    onkeydown={(e) => ctxKey(e, up)}
+                    data-testid="alle-posteingaenge"
+                  >
+                    <span class="ic"><Icon name="inbox" /></span>
+                    <span class="lbl">Alle Posteingänge</span>
+                    {#if unifiedUnread > 0}<span class="badge" aria-label={`${unifiedUnread} ungelesen`}>{unifiedUnread}</span>{/if}
+                  </button>
+                </div>
+              </li>
+            {/if}
+            {#each favRows as r, i (`${r.accountId}/${r.folderId}`)}
+              {@const place = { kind: "folder", accountId: r.accountId, folderId: r.folderId } as const}
+              {@const target = { kind: "folder", accountId: r.accountId, f: r.f } as const}
+              <li>
+                <div
+                  class="item"
+                  class:active={isCurrent(place)}
+                  class:droptarget={msgDrag.active && msgDrag.over?.folderId === r.folderId && msgDrag.over?.accountId === r.accountId}
+                  style:--depth={0}
+                  data-drop-folder={canDrop(r.accountId, r.f) ? r.folderId : undefined}
+                  data-drop-account={canDrop(r.accountId, r.f) ? r.accountId : undefined}
+                >
+                  <span class="twisty-space"></span>
+                  <button
+                    type="button"
+                    class="folder"
+                    disabled={!r.f.selectable}
+                    aria-current={isCurrent(place) ? "true" : undefined}
+                    aria-label={`${folderLabel(r.f)}, Konto ${r.acc.name}${r.f.unread > 0 ? `, ${r.f.unread} ungelesen` : ""}`}
+                    onclick={() => onselect(place)}
+                    oncontextmenu={(e) => ctxMouse(e, target)}
+                    onkeydown={(e) => {
+                      ctxKey(e, target);
+                      favKey(e, i);
+                    }}
+                    data-testid="favorit"
+                  >
+                    <span class="ic"><Icon name={iconFor(r.f)} /></span>
+                    <span class="lbl">{folderLabel(r.f)}</span>
+                    <span class="acchint">{#if accountColors[r.accountId]}<span class="adot" style:--acc={accountColors[r.accountId]}></span>{/if}{r.acc.name}</span>
+                    {#if r.f.unread > 0}<span class="badge" class:quiet={r.f.specialUse !== "inbox"}>{r.f.unread}</span>{/if}
+                  </button>
+                </div>
+              </li>
+            {/each}
+          </ul>
+          <p class="sr-only" aria-live="polite">{favAnnounce}</p>
+        {/if}
+      </div>
     {/if}
     {#each accounts as a (a.id)}
       {@const open = !closedAccounts.has(a.id)}
@@ -238,6 +431,7 @@
             title={a.email}
           >
             <Icon name={open ? "chevronDown" : "chevronRight"} size="s" />
+            {#if showUnified && accountColors[a.id]}<span class="adot" style:--acc={accountColors[a.id]} aria-hidden="true"></span>{/if}
             <span class="acc-name">{a.name}</span>
           </button>
           {#if oncreatefolder}
@@ -309,9 +503,18 @@
                     {:else}
                       <span class="twisty-space"></span>
                     {/if}
-                    <button type="button" class="folder" disabled={!n.f.selectable} aria-current={isCurrent(place) ? "true" : undefined} onclick={() => onselect(place)}>
+                    <button
+                      type="button"
+                      class="folder"
+                      disabled={!n.f.selectable}
+                      aria-current={isCurrent(place) ? "true" : undefined}
+                      onclick={() => onselect(place)}
+                      oncontextmenu={(e) => ctxMouse(e, { kind: "folder", accountId: a.id, f: n.f })}
+                      onkeydown={(e) => ctxKey(e, { kind: "folder", accountId: a.id, f: n.f })}
+                    >
                       <span class="ic"><Icon name={iconFor(n.f)} /></span>
                       <span class="lbl">{n.label}</span>
+                      {#if isFav(a.id, n.f.id)}<span class="favstar" title="Favorit"><Icon name="star" size="s" label="Favorit" /></span>{/if}
                       {#if n.f.unread > 0}
                         <span class="badge" class:quiet={n.f.specialUse !== "inbox"} aria-label={`${n.f.unread} ungelesen`}>{n.f.unread}</span>
                       {/if}
@@ -346,6 +549,53 @@
     {/each}
   </nav>
 
+  {#if menu}
+    {@const t = menu.target}
+    <div
+      class="ctxmenu"
+      role="menu"
+      tabindex="-1"
+      aria-label={t.kind === "unified" ? "Alle Posteingänge" : `Ordner ${folderLabel(t.f)}`}
+      style:left="{Math.min(menu.x, (typeof window === "undefined" ? 9999 : window.innerWidth) - 250)}px"
+      style:top="{Math.min(menu.y, (typeof window === "undefined" ? 9999 : window.innerHeight) - 170)}px"
+      bind:this={menuEl}
+      onkeydown={menuKey}
+      data-testid="ordner-menue"
+    >
+      {#if t.kind === "folder"}
+        {#if onfavorites}
+          <button type="button" role="menuitem" tabindex="-1" onclick={() => act((x) => toggleFavorite(x.accountId, x.f.id))} data-testid="ctx-favorit">
+            <Icon name="star" size="s" />{isFav(t.accountId, t.f.id) ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen"}
+          </button>
+        {/if}
+        {#if oncreatefolder && t.f.delimiter}
+          <button type="button" role="menuitem" tabindex="-1" onclick={() => act((x) => newSubfolder(x.accountId, x.f), false)} data-testid="ctx-unterordner">
+            <Icon name="plus" size="s" />Neuer Unterordner …
+          </button>
+        {/if}
+        {#if onsyncfolder && t.f.selectable}
+          <button type="button" role="menuitem" tabindex="-1" disabled={syncing.has(t.accountId)} onclick={() => act((x) => onsyncfolder(x.accountId, x.f.id))} data-testid="ctx-abgleichen">
+            <Icon name="sync" size="s" />Ordner abgleichen
+          </button>
+        {/if}
+        {#if onmarkread && t.f.selectable}
+          <button type="button" role="menuitem" tabindex="-1" disabled={t.f.unread === 0} onclick={() => act((x) => onmarkread({ accountId: x.accountId, folderId: x.f.id }))} data-testid="ctx-alle-gelesen">
+            <Icon name="unread" size="s" />Alle als gelesen markieren
+          </button>
+        {/if}
+      {:else}
+        <button type="button" role="menuitem" tabindex="-1" onclick={() => actAll(() => accounts.forEach((a) => onsync(a.id)))} data-testid="ctx-abgleichen">
+          <Icon name="sync" size="s" />Alle Posteingänge abgleichen
+        </button>
+        {#if onmarkread}
+          <button type="button" role="menuitem" tabindex="-1" disabled={unifiedUnread === 0} onclick={() => actAll(() => onmarkread(null))} data-testid="ctx-alle-gelesen">
+            <Icon name="unread" size="s" />Alle als gelesen markieren
+          </button>
+        {/if}
+      {/if}
+    </div>
+  {/if}
+
   <div class="foot">
     <button type="button" class="iconbtn" onclick={onlock} title="Tresor sperren" aria-label="Tresor sperren">
       <Icon name="lock" />
@@ -357,7 +607,68 @@
   </div>
 </aside>
 
+<svelte:window onpointerdown={outside} />
+
 <style>
+  .adot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--acc);
+    flex: none;
+  }
+  .acchint {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: var(--sp-1);
+    color: var(--text-2);
+    font-size: var(--fs-s);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .favstar {
+    display: inline-grid;
+    color: var(--cal-yellow);
+    margin-left: 2px;
+  }
+  .ctxmenu {
+    position: fixed;
+    z-index: 50;
+    min-width: 230px;
+    padding: var(--sp-1);
+    display: grid;
+    border-radius: var(--radius-m);
+    background: var(--bg-content);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-dialog);
+  }
+  .ctxmenu button {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border: 0;
+    border-radius: var(--radius-s);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: default;
+    min-height: 0;
+  }
+  .ctxmenu button:disabled {
+    color: var(--text-disabled);
+  }
+  .ctxmenu button:not(:disabled):hover,
+  .ctxmenu button:not(:disabled):focus-visible {
+    background: var(--sel-bg);
+    color: var(--on-accent);
+    outline: none;
+  }
   .item.droptarget {
     outline: 2px solid var(--accent);
     outline-offset: -2px;

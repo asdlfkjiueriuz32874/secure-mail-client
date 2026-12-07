@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import * as api from "./api";
   import Icon from "./Icon.svelte";
+  import PalettePicker from "./PalettePicker.svelte";
+  import { COLOR_LABELS, accountColorKey } from "./davcolors";
 
   let accounts = $state<api.Account[]>([]);
   // Gewähltes Konto in der Liste (Master-Detail).
@@ -25,6 +27,22 @@
       sigs = { ...sigs, [a.id]: sigDraft.text.trim() };
       sigDraft = null;
       info = "Signatur gespeichert.";
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
+
+  // Kontofarbe (Feature 39): nur auf diesem Gerät; ohne Wahl automatisch.
+  let colorKeys = $state<Record<string, string>>({});
+  void Promise.resolve()
+    .then(() => api.accountColorsGet())
+    .then((m) => (colorKeys = m ?? {}))
+    .catch(() => {});
+  async function setColor(a: { id: string }, key: string | null) {
+    error = "";
+    try {
+      colorKeys = await api.accountColorSet(a.id, key);
+      info = "Farbe gespeichert.";
     } catch (e) {
       error = api.errorText(e);
     }
@@ -355,6 +373,13 @@
           Bei verschlüsselten Nachrichten steht außen dann nur „[...]“. Aus: Der Betreff ist für
           Mailserver und Empfänger vor dem Entschlüsseln lesbar, der Inhalt bleibt verschlüsselt.
         </small>
+        <span id={`farbe-${a.id}`}>Farbe</span>
+        <div class="farbe">
+          <PalettePicker label={`Farbe für ${a.name}`} group={`konto-${a.id}`} value={colorKeys[a.id]} onchange={(k) => setColor(a, k)} />
+          <small class="hint" data-testid="kontofarbe-hinweis">
+            {colorKeys[a.id] ? "" : `Automatisch: ${COLOR_LABELS[accountColorKey(accounts.findIndex((x) => x.id === a.id), null)]}. `}Kennzeichnet das Konto im gemeinsamen Posteingang.
+          </small>
+        </div>
         <label for={`sig-${a.id}`}>Signatur</label>
         <div class="sig">
           {#key a.id}
@@ -486,6 +511,10 @@
 </div>
 
 <style>
+  .farbe {
+    display: grid;
+    gap: var(--sp-1);
+  }
   input.months {
     width: 64px;
     margin: 0 var(--sp-1);
