@@ -32,6 +32,13 @@
       "freezePrototype": true
     }
   },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["mailto"]
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

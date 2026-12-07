@@ -28,6 +28,10 @@ zeroize = "1.8"
 serde_json = "1"
 tauri-plugin-autostart = "2.7.0"
 tauri-plugin-opener = "2"
+# mailto-Links (Feature mailto): Anmeldung des Schemas beim System und
+# Übergabe an die App; Single-Instance leitet Links an die laufende App.
+tauri-plugin-deep-link = "2.6.3"
+tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
 
 [dev-dependencies]
 tempfile = "3"

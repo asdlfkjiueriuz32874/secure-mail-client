@@ -488,6 +488,26 @@ export const suggestAddresses = (query: string) => invoke<AddressSuggestion[]>("
 export const autostartGet = () => invoke<boolean>("autostart_get");
 export const autostartSet = (on: boolean) => invoke<boolean>("autostart_set", { on });
 export const trayAvailable = () => invoke<boolean>("tray_available");
+/** Vorbelegung aus einem mailto-Link (im Kern geprüft). */
+export interface MailtoDraft {
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  body: string;
+  /** Verworfene Felder, z. B. „attach“. */
+  ignored: string[];
+}
+/** Wartenden mailto-Link abholen (nur entsperrt, sonst null). */
+export const mailtoTake = () => invoke<MailtoDraft | null>("mailto_take");
+export const onMailto = (cb: () => void): Promise<UnlistenFn> => listen("mailto", () => cb());
+export interface DefaultMailInfo {
+  platform: "macos" | "windows" | "linux";
+  registered: boolean | null;
+  canRegister: boolean;
+}
+export const mailtoStatus = () => invoke<DefaultMailInfo>("mailto_status");
+export const mailtoRegisterDefault = () => invoke<void>("mailto_register_default");
 /** Verweildauer bis „gelesen“ in Sekunden (1, 2, 3 oder 5; Standard 3). */
 export const READ_AFTER_CHOICES = [1, 2, 3, 5] as const;
 export const readAfterGet = () => invoke<number>("read_after_get");
