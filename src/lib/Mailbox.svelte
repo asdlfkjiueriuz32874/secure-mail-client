@@ -10,6 +10,7 @@
   //   die zuletzt gewählte Nachricht im Tresor.
   import { onMount, tick } from "svelte";
   import { DwellTimer, READ_AFTER_MS } from "./dwell";
+  import { labelColor } from "./davcolors";
   import { loadReadAfter, readAfter } from "./readAfter.svelte";
   import PasswordPrompt from "./PasswordPrompt.svelte";
   import SaveContact from "./SaveContact.svelte";
@@ -871,6 +872,7 @@
               {#each labels as l (l.keyword)}
                 <label class="labelitem">
                   <input type="checkbox" checked={(openRow.labels ?? []).includes(l.keyword)} disabled={acting} onchange={() => toggleLabel(l.keyword)} data-testid="label-option" />
+                  {#if labelColor(l)}<span class="ldot" style:--cal-color={labelColor(l)} aria-hidden="true"></span>{/if}
                   {l.name}
                 </label>
               {/each}
@@ -1024,6 +1026,13 @@
 {/if}
 
 <style>
+  .labelitem .ldot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--cal-color);
+  }
   .mailbox {
     display: grid;
     grid-template-columns: var(--col-sidebar) var(--col-list) auto minmax(0, 1fr);

@@ -39,3 +39,8 @@ export function collectionColor(c: Pick<DavCollection, "id" | "color" | "colorKe
   if (c.color && HEX.test(c.color)) return c.color;
   return `var(--cal-${suggestedKey(c.id)})`;
 }
+
+/** Farbe eines Labels oder `null` (grau). */
+export function labelColor(l: { color?: string | null } | undefined): string | null {
+  return l && isColorKey(l.color) ? `var(--cal-${l.color})` : null;
+}

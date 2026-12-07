@@ -3,6 +3,8 @@
   // und gesetzt werden Labels an der Nachricht (Knopf „Labels“).
   import { onMount } from "svelte";
   import * as api from "./api";
+  import PalettePicker from "./PalettePicker.svelte";
+  import { labelColor } from "./davcolors";
 
   let labels = $state<api.Label[]>([]);
   let editing = $state<string | null>(null);
@@ -33,6 +35,17 @@
     }
   }
 
+  async function setColor(l: api.Label, color: string | null) {
+    error = "";
+    info = "";
+    try {
+      const n = await api.labelSetColor(l.keyword, color);
+      labels = labels.map((x) => (x.keyword === l.keyword ? n : x));
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
+
   onMount(load);
 </script>
 
@@ -55,7 +68,10 @@
           <button type="button" class="small secondary" onclick={() => (editing = null)}>Abbrechen</button>
         </form>
       {:else}
-        <span class="name">{l.name}</span>
+        <span class="name">
+          <span class="ldot" class:empty={!labelColor(l)} style:--cal-color={labelColor(l)} aria-hidden="true" data-testid="label-farbe"></span>{l.name}
+        </span>
+        <PalettePicker label={`Farbe für ${l.name}`} group={`label-${l.keyword}`} value={l.color} onchange={(c) => setColor(l, c)} />
         <button type="button" class="small secondary" onclick={() => { editing = l.keyword; name = l.name; confirm = null; }}>Umbenennen</button>
         {#if confirm === l.keyword}
           <button type="button" class="small danger" onclick={() => run(() => api.labelDelete(l.keyword), "Entfernt.")}>Wirklich entfernen</button>
@@ -89,6 +105,23 @@
   .name {
     flex: 1;
     min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  li {
+    flex-wrap: wrap;
+  }
+  .ldot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--cal-color);
+  }
+  .ldot.empty {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--line-strong);
   }
   form input {
     flex: 1;
