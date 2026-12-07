@@ -117,6 +117,7 @@
     "allow-label-create",
     "allow-label-rename",
     "allow-label-delete",
+    "allow-label-set-color",
     "allow-set-message-label",
     "allow-archive-messages",
     "allow-set-message-flag",
