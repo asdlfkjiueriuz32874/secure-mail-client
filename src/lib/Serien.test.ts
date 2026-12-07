@@ -102,6 +102,8 @@ describe("Serientermine", () => {
     expect((screen.getByTestId("titel") as HTMLInputElement).value).toBe("Stand-up spät");
     expect((screen.getByTestId("beginn-zeit") as HTMLInputElement).value).toBe("11:00");
     expect(screen.queryByTestId("wiederholung")).toBeNull();
+    // Erinnerung gilt für die ganze Serie: beim Einzeltermin nicht wählbar.
+    expect(screen.queryByTestId("erinnerung")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Teilnehmer" })).toBeNull();
     expect((screen.getByLabelText(/Ganztägig/) as HTMLInputElement).disabled).toBe(true);
     await fireEvent.input(screen.getByTestId("beginn-zeit"), { target: { value: "12:00" } });
@@ -114,6 +116,7 @@ describe("Serientermine", () => {
     expect(ev.start).toBe(at(14, 12));
     expect(ev.recurrence).toBeUndefined();
     expect(ev.attendees).toBeUndefined();
+    expect(ev.alarm).toBeUndefined();
     expect(typeof ev.tz).toBe("string");
   });
 

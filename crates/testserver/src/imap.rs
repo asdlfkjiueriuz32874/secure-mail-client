@@ -106,6 +106,9 @@ pub struct Mailstore {
     /// STORE ohne `.SILENT` meldet keine Markierungen (wie Dovecot, wenn
     /// sich nichts ändert, oder Server, die nur über NOOP melden).
     pub quiet_store: bool,
+    /// `SEARCH SINCE` nach der `Date:`-Kopfzeile auswerten (sonst wie
+    /// bisher überlesen). Für Tests des Abgleich-Umfangs (Feature 35).
+    pub honor_since: bool,
 }
 
 impl Default for Mailstore {
@@ -130,6 +133,7 @@ impl Default for Mailstore {
             no_keywords: false,
             store_fails: false,
             quiet_store: false,
+            honor_since: false,
         };
         s.create("INBOX", &[]);
         s
@@ -624,6 +628,43 @@ fn search_terms(criteria: &str) -> Vec<(String, String)> {
     out
 }
 
+const MONTHS: [&str; 12] = [
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
+
+/// (Jahr, Monat, Tag) aus `d-Mon-yyyy` bzw. aus einer `Date:`-Kopfzeile.
+fn ymd(tokens: &[&str]) -> Option<(i32, usize, u32)> {
+    let mi = tokens
+        .iter()
+        .position(|t| MONTHS.contains(&t.to_ascii_lowercase().as_str()))?;
+    let month = MONTHS
+        .iter()
+        .position(|m| *m == tokens[mi].to_ascii_lowercase())?
+        + 1;
+    let day: u32 = tokens.get(mi.checked_sub(1)?)?.parse().ok()?;
+    let year: i32 = tokens.get(mi + 1)?.parse().ok()?;
+    Some((year, month, day))
+}
+
+/// `SINCE`: Datum der Nachricht (aus `Date:`) am oder nach dem Tag.
+fn since_match(m: &Msg, value: &str) -> bool {
+    let Some(since) = ymd(&value.split('-').collect::<Vec<_>>()) else {
+        return true;
+    };
+    let raw = String::from_utf8_lossy(&m.raw).into_owned();
+    let date = raw
+        .lines()
+        .take_while(|l| !l.trim().is_empty())
+        .find_map(|l| l.strip_prefix("Date:"))
+        .and_then(|d| {
+            ymd(&d
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>())
+        });
+    date.is_none_or(|d| d >= since)
+}
+
 fn search_match(m: &Msg, (key, value): &(String, String)) -> bool {
     let raw = String::from_utf8_lossy(&m.raw).to_lowercase();
     let v = value.to_lowercase();
@@ -665,10 +706,19 @@ async fn uid_command<S: AsyncWrite + Unpin>(
                     st.searches.push(criteria.clone());
                 }
                 let terms = search_terms(&criteria);
+                let honor_since = st.honor_since;
                 st.mailbox(selected)
                     .messages
                     .iter()
-                    .filter(|m| terms.iter().all(|t| search_match(m, t)))
+                    .filter(|m| {
+                        terms.iter().all(|t| {
+                            if honor_since && t.0 == "SINCE" {
+                                since_match(m, &t.1)
+                            } else {
+                                search_match(m, t)
+                            }
+                        })
+                    })
                     .map(|m| m.uid.to_string())
                     .collect()
             };

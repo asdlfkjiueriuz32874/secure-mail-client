@@ -52,6 +52,41 @@
   let eDate = $state("");
   let eTime = $state("10:00");
   let collectionId = $state<number | null>(null);
+  // Erinnerung (Feature 38): Auswahl als Text; gesendet wird nur eine Änderung.
+  let alarmSel = $state("default");
+  let alarmStart = $state("default");
+  let defaultAlarm = $state<number | null>(null);
+  void Promise.resolve()
+    .then(() => api.notifyPreferencesGet())
+    .then((p) => (defaultAlarm = p?.defaultAlarm ?? null))
+    .catch(() => {});
+  const alarmKey = (a: api.AlarmChoice | undefined): string =>
+    !a || a.kind === "default" ? "default" : a.kind === "before" ? String(a.minutes) : a.kind;
+  const minutesLabel = (m: number) =>
+    m >= 1440 ? `${m / 1440} ${m === 1440 ? "Tag" : "Tage"}` : m >= 60 ? `${m / 60} ${m === 60 ? "Stunde" : "Stunden"}` : `${m} Minuten`;
+  function alarmChoice(k: string): api.AlarmChoice {
+    if (k === "default") return { kind: "default" };
+    if (k === "none") return { kind: "none" };
+    if (k === "custom") return { kind: "custom" };
+    return { kind: "before", minutes: Number(k) };
+  }
+  const alarmText = (a: api.AlarmChoice | undefined): string | null =>
+    a?.kind === "before" ? `Erinnerung ${minutesLabel(a.minutes)} vorher` : a?.kind === "none" ? "Keine Erinnerung" : a?.kind === "custom" ? "Eigene Erinnerung" : null;
+
+  // Links aus der Notiz (Bug 30): Ziel anzeigen, Öffnen nach Bestätigung.
+  let confirmLink = $state<number | null>(null);
+  async function openLink(n: number) {
+    if (!item) return;
+    error = "";
+    try {
+      await api.davOpenLink(item.id, n);
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      confirmLink = null;
+    }
+  }
+
   // Teilnehmer (Adresszeile wie im Verfassen) und Konto für Einladungen.
   let attendeesText = $state("");
   let accounts = $state<api.Account[]>([]);
@@ -156,6 +191,7 @@
     description = v?.description ?? "";
     allDay = v?.allDay ?? false;
     attendeesText = (v?.attendees ?? []).map((a) => a.email).join(", ");
+    alarmSel = alarmStart = alarmKey(v?.alarm);
     if (v?.allDay && v.startDate) {
       sDate = v.startDate;
       eDate = v.endDate ? isoDate(addDays(new Date(`${v.endDate}T00:00`), -1)) : v.startDate;
@@ -307,10 +343,12 @@
   }
 
   /** Teilnehmer nur mitschicken, wenn sie geändert werden dürfen. */
-  function invites(): Pick<api.EventInput, "attendees" | "organizerAccount"> {
-    // Teilnehmer gelten für die ganze Serie.
-    if (!canInvite || scope === "occurrence") return {};
-    return { attendees: attendeeList, organizerAccount: item ? null : orgAccount };
+  function invites(): Pick<api.EventInput, "attendees" | "organizerAccount" | "alarm"> {
+    // Teilnehmer und Erinnerung gelten für die ganze Serie.
+    if (scope === "occurrence") return {};
+    const alarm = alarmSel !== alarmStart ? { alarm: alarmChoice(alarmSel) } : {};
+    if (!canInvite) return alarm;
+    return { attendees: attendeeList, organizerAccount: item ? null : orgAccount, ...alarm };
   }
 
   async function save() {
@@ -509,6 +547,16 @@
         </div>
         <label>Ort <input bind:value={location} maxlength="300" /></label>
         <label>Notiz <textarea bind:value={description} rows="5" maxlength="10000"></textarea></label>
+        {#if scope !== "occurrence"}
+          <label>Erinnerung
+            <select bind:value={alarmSel} data-testid="erinnerung">
+              <option value="default">Standard ({defaultAlarm === null ? "keine" : `${minutesLabel(defaultAlarm)} vorher`})</option>
+              <option value="none">Keine</option>
+              {#each api.ALARM_MINUTES as m (m)}<option value={String(m)}>{minutesLabel(m)} vorher</option>{/each}
+              {#if alarmStart === "custom"}<option value="custom">Wie bisher (eigene Erinnerung)</option>{/if}
+            </select>
+          </label>
+        {/if}
         {#if seriesEdit.on && scope !== "occurrence"}
           <fieldset class="repeat" data-testid="wiederholung">
             <legend>Wiederholung</legend>
@@ -547,7 +595,7 @@
           </fieldset>
         {/if}
         {#if scope === "occurrence"}
-          <p class="hint" data-testid="nur-dieser-hinweis">Änderungen gelten nur für diesen Termin; Teilnehmer und Wiederholung gelten für die ganze Serie.</p>
+          <p class="hint" data-testid="nur-dieser-hinweis">Änderungen gelten nur für diesen Termin; Teilnehmer, Erinnerung und Wiederholung gelten für die ganze Serie.</p>
         {:else if canInvite}
           <div class="invitees" data-testid="teilnehmer-feld">
             <RecipientInput label="Teilnehmer" bind:value={attendeesText} placeholder="name@example.org" testid="teilnehmer" chips />
@@ -620,7 +668,30 @@
           </p>
         {/if}
         {#if v.location}<p class="line"><Icon name="pin" size="s" /> {v.location}</p>{/if}
+        {#if alarmText(v.alarm)}<p class="line" data-testid="termin-erinnerung"><Icon name="bell" size="s" /> {alarmText(v.alarm)}</p>{/if}
         {#if v.description}<pre class="desc">{v.description}</pre>{/if}
+        {#if (v.links?.length ?? 0) > 0}
+          <section class="links" aria-labelledby="termin-links-titel" data-testid="termin-links">
+            <h3 id="termin-links-titel">Links in diesem Termin</h3>
+            <ol>
+              {#each v.links ?? [] as href, i (href)}
+                <li>
+                  <span class="num">[{i + 1}]</span>
+                  <span class="target" data-testid="termin-link-ziel">{href}</span>
+                  {#if confirmLink === i + 1}
+                    <span class="confirm" role="group" aria-label="Link öffnen bestätigen">
+                      <span class="hint">Im Browser öffnen: <strong>{href}</strong></span>
+                      <button type="button" class="small" onclick={() => openLink(i + 1)} data-testid="termin-link-ja">Öffnen</button>
+                      <button type="button" class="small secondary" onclick={() => (confirmLink = null)}>Abbrechen</button>
+                    </span>
+                  {:else}
+                    <button type="button" class="small secondary" onclick={() => (confirmLink = i + 1)} data-testid="termin-link-oeffnen">Öffnen …</button>
+                  {/if}
+                </li>
+              {/each}
+            </ol>
+          </section>
+        {/if}
         {#if (v.attendees?.length ?? 0) > 0}
           <section class="people" aria-label="Teilnehmer" data-testid="teilnehmer-liste">
             <h3>Teilnehmer</h3>
@@ -673,6 +744,39 @@
   }
   .repeat .hint {
     margin: 0;
+  }
+  .links h3 {
+    font-size: var(--fs-base);
+    margin: var(--sp-3) 0 var(--sp-2);
+  }
+  .links ol {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--sp-2);
+  }
+  .links li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-2);
+    font-size: var(--fs-s);
+  }
+  .links .num {
+    color: var(--text-2);
+  }
+  .links .target {
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+    flex: 1 1 200px;
+  }
+  .links .confirm {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    align-items: center;
+    flex-basis: 100%;
   }
   .invitees {
     display: grid;

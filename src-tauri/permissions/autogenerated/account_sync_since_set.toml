@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-account-sync-since-set"
+description = "Enables the account_sync_since_set command without any pre-configured scope."
+commands.allow = ["account_sync_since_set"]
+
+[[permission]]
+identifier = "deny-account-sync-since-set"
+description = "Denies the account_sync_since_set command without any pre-configured scope."
+commands.deny = ["account_sync_since_set"]

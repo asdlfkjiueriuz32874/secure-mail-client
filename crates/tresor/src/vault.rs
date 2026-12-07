@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -657,6 +657,10 @@ const MIGRATIONS: &[&str] = &[
          color TEXT NOT NULL CHECK (color IN ('red', 'orange', 'yellow', 'green', 'blue',
                                               'purple', 'brown', 'graphite'))
      );",
+    // 20: Umfang des Mail-Abgleichs je Konto (Feature 35): neue Nachrichten
+    // nur ab diesem Zeitpunkt (Unix-Sekunden, UTC); NULL = alle.
+    "ALTER TABLE accounts ADD COLUMN sync_since INTEGER
+         CHECK (sync_since IS NULL OR sync_since >= 0);",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

@@ -2027,6 +2027,123 @@ pub fn alarms(raw: &str) -> Vec<Trigger> {
     out
 }
 
+/// Erinnerung eines Termins, wie sie der Termin-Editor zeigt (Feature 38).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum AlarmChoice {
+    /// Keine eigene Erinnerung: es gilt die Standard-Erinnerung.
+    Default,
+    /// Ausdrücklich keine Erinnerung (`ACTION:NONE`, RFC 9074).
+    None,
+    /// Eine Erinnerung so viele Minuten vor Beginn.
+    Before { minutes: u32 },
+    /// Andere Erinnerungen (z. B. vom Server); bleiben unverändert.
+    Custom,
+}
+
+/// Wählbare Vorlaufzeiten in Minuten.
+pub const ALARM_MINUTES: [u32; 4] = [15, 30, 60, 1440];
+
+/// VALARM-Bereiche des Haupttermins (absolute Indizes).
+fn master_alarms(lines: &[Line]) -> Vec<(usize, usize)> {
+    let Some(m) = master(lines, true) else {
+        return Vec::new();
+    };
+    component_ranges(&lines[m.0..=m.1], "VALARM")
+        .into_iter()
+        .map(|(s, e)| (m.0 + s, m.0 + e))
+        .collect()
+}
+
+fn alarm_action(lines: &[Line], r: (usize, usize)) -> String {
+    get(&own_lines(lines, r), "ACTION")
+        .map(|l| l.value.trim().to_ascii_uppercase())
+        .unwrap_or_default()
+}
+
+/// Aktuelle Erinnerung des Haupttermins.
+pub fn alarm_choice(raw: &str) -> AlarmChoice {
+    let Ok(lines) = parse(raw) else {
+        return AlarmChoice::Default;
+    };
+    let ranges = master_alarms(&lines);
+    if ranges.is_empty() {
+        return AlarmChoice::Default;
+    }
+    if ranges.iter().all(|r| alarm_action(&lines, *r) == "NONE") {
+        return AlarmChoice::None;
+    }
+    match alarms(raw).as_slice() {
+        [Trigger::Start(secs)] if ranges.len() == 1 && *secs < 0 && secs % 60 == 0 => {
+            let minutes = u32::try_from(-secs / 60).unwrap_or(0);
+            if ALARM_MINUTES.contains(&minutes) {
+                AlarmChoice::Before { minutes }
+            } else {
+                AlarmChoice::Custom
+            }
+        }
+        _ => AlarmChoice::Custom,
+    }
+}
+
+/// Termin hat ausdrücklich keine Erinnerung (nur `ACTION:NONE`): dann gilt
+/// auch die Standard-Erinnerung nicht.
+pub fn alarm_disabled(raw: &str) -> bool {
+    alarm_choice(raw) == AlarmChoice::None
+}
+
+/// Setzt die Erinnerung des Haupttermins. `Default` und `None`/`Before`
+/// ersetzen alle VALARMs des Haupttermins; `Custom` ändert nichts.
+/// Ausnahmen einer Serie (RECURRENCE-ID) bleiben unberührt.
+pub fn set_alarm(raw: &str, choice: AlarmChoice, now: i64) -> Result<String> {
+    if choice == AlarmChoice::Custom || alarm_choice(raw) == choice {
+        return Ok(raw.to_owned());
+    }
+    if let AlarmChoice::Before { minutes } = choice
+        && !ALARM_MINUTES.contains(&minutes)
+    {
+        return Err(Error::InvalidInput("Erinnerung ist ungültig"));
+    }
+    let mut lines = parse(raw)?;
+    master(&lines, true).ok_or(Error::Unparsable)?;
+    for (s, e) in master_alarms(&lines).into_iter().rev() {
+        lines.drain(s..=e);
+    }
+    let block: Vec<Line> = match choice {
+        AlarmChoice::Before { minutes } => {
+            let trigger = if minutes % 1440 == 0 {
+                format!("-P{}D", minutes / 1440)
+            } else if minutes % 60 == 0 {
+                format!("-PT{}H", minutes / 60)
+            } else {
+                format!("-PT{minutes}M")
+            };
+            vec![
+                Line::new("BEGIN", "VALARM"),
+                Line::new("ACTION", "DISPLAY"),
+                Line::new("DESCRIPTION", "Erinnerung"),
+                Line::new("TRIGGER", &trigger),
+                Line::new("END", "VALARM"),
+            ]
+        }
+        AlarmChoice::None => {
+            let mut t = Line::new("TRIGGER", "19760401T005545Z");
+            t.params.push(("VALUE".into(), "DATE-TIME".into()));
+            vec![
+                Line::new("BEGIN", "VALARM"),
+                Line::new("ACTION", "NONE"),
+                t,
+                Line::new("END", "VALARM"),
+            ]
+        }
+        _ => Vec::new(),
+    };
+    let (_, end) = master(&lines, true).ok_or(Error::Unparsable)?;
+    lines.splice(end..end, block);
+    touch(&mut lines, true, now).ok_or(Error::Unparsable)?;
+    Ok(write(&lines))
+}
+
 // ---------------------------------------------------------------------------
 // Zusammenführen (Drei-Wege, je Feld)
 

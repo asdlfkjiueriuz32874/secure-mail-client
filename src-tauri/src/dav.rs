@@ -334,6 +334,38 @@ pub fn dav_item(state: State<'_, Arc<AppState>>, id: i64, tz: String) -> CmdResu
     Ok(dav::view(&item, &local))
 }
 
+/// Öffnet Link Nummer `number` (ab 1) aus der Notiz eines Termins im
+/// Browser des Systems (Bug 30). Die Adresse ermittelt der Kern neu aus dem
+/// gespeicherten Termin; die Oberfläche hat sie vorher angezeigt.
+#[tauri::command]
+pub fn dav_open_link(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    number: usize,
+) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let item = db(&state)?.run(|c| dstore::item(c, id)).map_err(kern)?;
+    let links = match dav::view(&item, &ical::local_zone("UTC")) {
+        dav::ItemView::Event {
+            server: Some(v), ..
+        } => v.links,
+        _ => Vec::new(),
+    };
+    let href = number
+        .checked_sub(1)
+        .and_then(|i| links.get(i))
+        .ok_or_else(|| kern(mailkern::Error::NotFound))?;
+    if !(href.starts_with("https://") || href.starts_with("http://")) {
+        return Err(kern(mailkern::Error::InvalidInput(
+            "Nur Web-Adressen werden im Browser geöffnet",
+        )));
+    }
+    app.opener()
+        .open_url(href.as_str(), None::<&str>)
+        .map_err(|_| "Der Browser konnte nicht geöffnet werden.".to_owned())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EventDto {
@@ -353,6 +385,9 @@ pub struct EventDto {
     /// Mailkonto für Einladungen bei neuen Terminen (sonst Vorgabe).
     #[serde(default)]
     organizer_account: Option<String>,
+    /// Erinnerung (Feature 38); `None`: unverändert.
+    #[serde(default)]
+    alarm: Option<ical::AlarmChoice>,
     /// Bei wiederkehrenden Terminen Pflicht: ganze Serie oder ein Vorkommen.
     #[serde(default)]
     scope: Option<ScopeDto>,
@@ -557,8 +592,15 @@ pub async fn dav_save_event(
     if matches!(scope, Some(ScopeDto::Occurrence { .. })) {
         attendees = None;
     }
+    let alarm = event.alarm.take();
     let input = event.into_input()?;
     let db = db(&state)?;
+    // Die Erinnerung gilt für die ganze Serie (set_alarm ändert den Haupttermin).
+    if alarm.is_some() && matches!(scope, Some(ScopeDto::Occurrence { .. })) {
+        return Err(kern(mailkern::Error::InvalidInput(
+            "Die Erinnerung gilt für die ganze Serie",
+        )));
+    }
     // Feature 36 nur, wenn in den Einstellungen eingeschaltet (Standard aus).
     if (scope.is_some() || recurrence.is_some()) && !crate::ui::series_edit_on(&db) {
         return Err("Serientermine bearbeiten ist in den Einstellungen ausgeschaltet.".into());
@@ -584,6 +626,9 @@ pub async fn dav_save_event(
                     now(),
                 )
                 .map_err(kern)?;
+            }
+            if let Some(a) = alarm {
+                data = ical::set_alarm(&data, a, now()).map_err(kern)?;
             }
             let mut mails = None;
             if let Some(list) = attendees.filter(|l| !l.is_empty()) {
@@ -615,6 +660,9 @@ pub async fn dav_save_event(
                 return Err(kern(mailkern::Error::InvalidInput("Kein Termin")));
             }
             let mut data = edited_event(&item.raw, &input, scope, recurrence, &tz)?;
+            if let Some(a) = alarm {
+                data = ical::set_alarm(&data, a, now()).map_err(kern)?;
+            }
             let people = invite::people(&item.raw);
             let own: Vec<String> = db
                 .run(|c| account::list(c))

@@ -888,6 +888,10 @@ pub fn reminders(
     for (id, raw, calendar) in rows {
         let Ok(e) = ical::event(&raw) else { continue };
         let mut triggers = ical::alarms(&raw);
+        // „Keine Erinnerung“ (ACTION:NONE): auch keine Standard-Erinnerung.
+        if triggers.is_empty() && ical::alarm_disabled(&raw) {
+            continue;
+        }
         if triggers.is_empty() {
             match default_minutes {
                 Some(m) if !e.all_day() => {
