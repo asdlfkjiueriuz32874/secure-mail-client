@@ -485,6 +485,10 @@ export interface DefaultMailInfo {
 }
 export const mailtoStatus = () => invoke<DefaultMailInfo>("mailto_status");
 export const mailtoRegisterDefault = () => invoke<void>("mailto_register_default");
+/** Verweildauer bis „gelesen“ in Sekunden (1, 2, 3 oder 5; Standard 3). */
+export const READ_AFTER_CHOICES = [1, 2, 3, 5] as const;
+export const readAfterGet = () => invoke<number>("read_after_get");
+export const readAfterSet = (seconds: number) => invoke<number>("read_after_set", { seconds });
 
 /** Aktualisierung beim Start (Feature 28). */
 export type UpdateState =
