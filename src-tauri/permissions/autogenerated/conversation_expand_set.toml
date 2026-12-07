@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-conversation-expand-set"
+description = "Enables the conversation_expand_set command without any pre-configured scope."
+commands.allow = ["conversation_expand_set"]
+
+[[permission]]
+identifier = "deny-conversation-expand-set"
+description = "Denies the conversation_expand_set command without any pre-configured scope."
+commands.deny = ["conversation_expand_set"]

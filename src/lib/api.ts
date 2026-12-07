@@ -348,6 +348,9 @@ export const messageThreads = (accountId: string, folderId: number) =>
 /** Konversationsansicht (Einstellung, Standard aus). */
 export const conversationViewGet = () => invoke<boolean>("conversation_view_get");
 export const conversationViewSet = (on: boolean) => invoke<boolean>("conversation_view_set", { on });
+/** Konversationen anfangs aufgeklappt (Einstellung, Standard zugeklappt, #136). */
+export const conversationExpandGet = () => invoke<boolean>("conversation_expand_get");
+export const conversationExpandSet = (on: boolean) => invoke<boolean>("conversation_expand_set", { on });
 /** Zeile im gemeinsamen Posteingang (Feature 39). */
 export interface UnifiedRow extends MessageRow {
   accountId: string;

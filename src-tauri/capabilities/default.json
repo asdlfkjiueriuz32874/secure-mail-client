@@ -67,6 +67,8 @@
     "allow-read-after-set",
     "allow-conversation-view-get",
     "allow-conversation-view-set",
+    "allow-conversation-expand-get",
+    "allow-conversation-expand-set",
     "allow-message-threads",
     "allow-update-account",
     "allow-account-deletion-summary",

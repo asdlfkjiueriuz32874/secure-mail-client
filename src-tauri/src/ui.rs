@@ -24,6 +24,26 @@ pub const LIST_WIDTH_MAX: u32 = 600;
 pub const LIST_WIDTH_DEFAULT: u32 = 340;
 const FILE: &str = "ui.json";
 const SELECTION_KEY: &str = "ui.selection";
+const CONVERSATION_EXPANDED_KEY: &str = "ui.conversation_expanded";
+
+/// Konversationen anfangs aufgeklappt (#136); Standard zugeklappt.
+/// Nur der gespeicherte Wert `1` klappt auf.
+#[tauri::command]
+pub fn conversation_expand_get(state: State<'_, Arc<AppState>>) -> CmdResult<bool> {
+    let v = db(&state)?
+        .run(|c| store::get_setting(c, CONVERSATION_EXPANDED_KEY))
+        .map_err(|e| e.to_string())?;
+    Ok(v.is_some_and(|v| v.trim() == "1"))
+}
+
+#[tauri::command]
+pub fn conversation_expand_set(state: State<'_, Arc<AppState>>, on: bool) -> CmdResult<bool> {
+    db(&state)?
+        .run(|c| store::set_setting(c, CONVERSATION_EXPANDED_KEY, if on { "1" } else { "0" }))
+        .map_err(|e| e.to_string())?;
+    Ok(on)
+}
+
 /// HTML-Fassung standardmäßig anzeigen (Feature 31, Änderungsantrag #123).
 const HTML_DEFAULT_KEY: &str = "ui.html_default";
 /// Verweildauer bis „gelesen“ in Sekunden (Tresor, gehört zum Mailverhalten).

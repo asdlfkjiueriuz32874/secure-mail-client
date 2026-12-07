@@ -61,6 +61,8 @@ const COMMANDS: &[&str] = &[
     "read_after_set",
     "conversation_view_get",
     "conversation_view_set",
+    "conversation_expand_get",
+    "conversation_expand_set",
     "message_threads",
     "update_account",
     "account_deletion_summary",

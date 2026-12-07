@@ -37,6 +37,7 @@
     ondropto,
     onseen,
     threads = null,
+    expandAll = false,
     filterbar,
     accent,
   }: {
@@ -76,6 +77,8 @@
     filterbar?: Snippet;
     /** Kontofarbe einer Zeile (gemeinsamer Posteingang, Feature 39). */
     accent?: (m: ListRow) => { color: string; name: string } | null;
+    /** Konversationen anfangs aufgeklappt (Einstellung, #136). */
+    expandAll?: boolean;
   } = $props();
 
   // Ziehen auf einen Ordner (Pointer-Ereignisse, siehe messageDrag.svelte.ts).
@@ -160,7 +163,14 @@
   type Group = { root: number; head: ListRow; rest: ListRow[]; unread: number };
   type RowInfo = { group: Group; head: boolean };
   const conv = $derived(!!threads && multi);
-  let expanded = $state<number[]>([]);
+  // Per Hand umgeschaltete Konversationen (Abweichung von `expandAll`).
+  let flipped = $state<number[]>([]);
+  const isOpen = (root: number) => expandAll !== flipped.includes(root);
+  // Neue Grundeinstellung: Handänderungen verwerfen.
+  $effect(() => {
+    void expandAll;
+    untrack(() => (flipped = []));
+  });
   const groups = $derived.by((): Group[] | null => {
     if (!conv || !threads) return null;
     const by = new Map<number, ListRow[]>();
@@ -196,15 +206,14 @@
     const out: ListRow[] = [];
     for (const g of groups) {
       out.push(g.head);
-      if (expanded.includes(g.root)) out.push(...g.rest);
+      if (isOpen(g.root)) out.push(...g.rest);
     }
     return out;
   });
 
   function setExpanded(root: number, open: boolean) {
-    const has = expanded.includes(root);
-    if (open && !has) expanded = [...expanded, root];
-    if (!open && has) expanded = expanded.filter((r) => r !== root);
+    if (open === isOpen(root)) return;
+    flipped = flipped.includes(root) ? flipped.filter((r) => r !== root) : [...flipped, root];
   }
 
   // Neu geöffnete Antwort in einer eingeklappten Konversation: aufklappen
@@ -540,7 +549,7 @@
     {@const many = !!ci && ci.head && ci.group.rest.length > 0}
     {@const acc = accent?.(m) ?? null}
     {#if acc}<span class="sr-only" data-testid="zeile-konto">Konto {acc.name}</span>{/if}
-    {@const open = !!ci && expanded.includes(ci.group.root)}
+    {@const open = !!ci && isOpen(ci.group.root)}
         {#if multi}
           <!-- Mausbedienung; Tastatur: Strg/⌘+Leertaste, Umschalt+Pfeil -->
           <input
@@ -610,7 +619,7 @@
           role="treeitem"
           aria-selected={sel}
           aria-level={ci.head ? 1 : 2}
-          aria-expanded={many ? expanded.includes(ci.group.root) : undefined}
+          aria-expanded={many ? isOpen(ci.group.root) : undefined}
           tabindex={sel || (selectedId === null && m === visible[0]) ? 0 : -1}
           data-id={m.id}
           style:--acc={accent?.(m)?.color}

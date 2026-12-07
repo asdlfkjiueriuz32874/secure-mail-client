@@ -1021,6 +1021,7 @@
     body={special ? specialBody : undefined}
     messages={special ? [] : rows}
     threads={special || query.trim() ? null : threadMap}
+    expandAll={conversation.expanded}
     filterbar={unified && !special ? chipsBar : undefined}
     accent={unified && !special ? (m: ListRow) => {
       const id = (m as { accountId?: string }).accountId;

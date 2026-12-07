@@ -621,6 +621,8 @@ pub fn run() {
             ui::read_after_set,
             ui::conversation_view_get,
             ui::conversation_view_set,
+            ui::conversation_expand_get,
+            ui::conversation_expand_set,
             accounts::update_account,
             accounts::account_deletion_summary,
             keys::lookup_keys,
