@@ -296,16 +296,23 @@
   .md {
     display: grid;
     grid-template-columns: 220px 1fr;
-    min-height: 460px;
-    flex: 1 0 auto;
+    grid-template-rows: minmax(0, 1fr);
+    /* Füllt genau die Resthöhe des Einstellungsdialogs; Liste und Detail
+     * scrollen jeweils innen, die Knopfleiste unter der Liste bleibt
+     * sichtbar (Bugfix 34, wie Issue #93). */
+    flex: 1 1 0;
+    min-height: 260px;
   }
   .md-list {
     border-right: 1px solid var(--line);
     background: var(--bg-sidebar);
     display: flex;
     flex-direction: column;
+    min-height: 0;
   }
   .md-detail {
+    min-height: 0;
+    overflow-y: auto;
     padding: var(--sp-4) var(--sp-5);
     display: grid;
     align-content: start;
@@ -324,6 +331,8 @@
     margin: 0;
     padding: var(--sp-2);
     flex: 1;
+    min-height: 0;
+    overflow-y: auto;
     display: grid;
     align-content: start;
     gap: 2px;
