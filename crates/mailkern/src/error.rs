@@ -149,6 +149,9 @@ pub enum Error {
     #[error("{0}.")]
     RelayRejected(&'static str),
 
+    #[error("Aktualisierung: {0}.")]
+    Update(&'static str),
+
     #[error("Datenbankfehler: {0}")]
     Database(#[from] rusqlite::Error),
 }

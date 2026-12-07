@@ -179,7 +179,10 @@ pub struct CollectionView {
     pub account_id: String,
     pub kind: &'static str,
     pub name: String,
+    /// Farbe vom Server (`calendar-color`), geprüft.
     pub color: Option<String>,
+    /// Auf diesem Gerät gewählte Farbe (Schlüssel aus [`COLOR_KEYS`]).
+    pub color_key: Option<String>,
     pub enabled: bool,
     pub count: i64,
     /// Nur auf diesem Gerät.
@@ -192,8 +195,9 @@ pub fn list_collections(conn: &Connection) -> Result<Vec<CollectionView>> {
     let mut st = conn.prepare(
         "SELECT c.id, c.account_id, c.kind, c.name, c.color, c.enabled,
                 (SELECT count(*) FROM dav_items i WHERE i.collection_id = c.id), a.local,
-                a.subscription
+                a.subscription, k.color
          FROM dav_collections c JOIN dav_accounts a ON a.id = c.account_id
+         LEFT JOIN dav_collection_colors k ON k.collection_id = c.id
          WHERE a.active = 1
          ORDER BY a.local DESC, a.created, c.kind, c.name",
     )?;
@@ -208,6 +212,7 @@ pub fn list_collections(conn: &Connection) -> Result<Vec<CollectionView>> {
                     .as_str(),
                 name: r.get(3)?,
                 color: r.get(4)?,
+                color_key: r.get(9)?,
                 enabled: r.get(5)?,
                 count: r.get(6)?,
                 local: r.get(7)?,
@@ -215,6 +220,44 @@ pub fn list_collections(conn: &Connection) -> Result<Vec<CollectionView>> {
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Feste Palette für Kalender und Adressbücher (Namen der CSS-Variablen
+/// `--cal-<name>` der Oberfläche).
+pub const COLOR_KEYS: [&str; 8] = [
+    "red", "orange", "yellow", "green", "blue", "purple", "brown", "graphite",
+];
+
+/// Setzt die Farbe einer Sammlung auf diesem Gerät (`None`: Ausgangswert).
+/// Getrennt von `dav_collections`, damit der Abgleich sie nicht überschreibt.
+pub fn set_color(conn: &Connection, id: i64, key: Option<&str>) -> Result<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM dav_collections WHERE id = ?1)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Err(Error::NotFound);
+    }
+    match key {
+        None => {
+            conn.execute(
+                "DELETE FROM dav_collection_colors WHERE collection_id = ?1",
+                [id],
+            )?;
+        }
+        Some(k) => {
+            if !COLOR_KEYS.contains(&k) {
+                return Err(Error::InvalidInput("Farbe ist nicht in der Palette"));
+            }
+            conn.execute(
+                "INSERT INTO dav_collection_colors (collection_id, color) VALUES (?1, ?2)
+                 ON CONFLICT (collection_id) DO UPDATE SET color = excluded.color",
+                params![id, k],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 pub fn set_enabled(conn: &Connection, id: i64, enabled: bool) -> Result<()> {

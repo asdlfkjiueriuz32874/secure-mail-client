@@ -7,6 +7,7 @@
   import { recipientChip, recipientParts } from "./format";
   import Icon from "./Icon.svelte";
   import RecipientInput from "./RecipientInput.svelte";
+  import { collectionColor } from "./davcolors";
 
   let {
     itemId,
@@ -407,7 +408,7 @@
       {/if}
       {#if item.server}
         {@const v = item.server}
-        <p class="cal"><span class="swatch" style:--cal-color={calendar?.color ?? "var(--accent)"}></span>{calendar?.name ?? ""}</p>
+        <p class="cal"><span class="swatch" style:--cal-color={collectionColor(calendar)}></span>{calendar?.name ?? ""}</p>
         <h1>{v.summary || "(ohne Titel)"}</h1>
         <p class="when">{whenLabel(v)}</p>
         {#if v.recurring}

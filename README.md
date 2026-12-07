@@ -65,6 +65,10 @@ Die Builds sind unsigniert (Signatur erst ab Pilot). Download unter „Releases�
 
   AppImage und tar.gz brauchen WebKitGTK 4.1 auf dem System (Debian/Ubuntu: `libwebkit2gtk-4.1-0`).
 
+### Automatische Aktualisierung
+
+Beim Start sucht die App einmal auf GitHub nach einem neueren Release, lädt die passende Datei im Hintergrund und prüft sie per SHA-256 gegen den Release-Text. Installiert wird beim nächsten Start (Einstellungen → Sicherheit → Aktualisierung: „Jetzt neu starten“ oder später). Abschaltbar unter Einstellungen → Sicherheit. macOS, Windows, AppImage und tar.gz installieren selbst; ein `.deb` braucht root und wird nur geladen („Paket öffnen“). Details und Variantenvergleich: [docs/aktualisierung.md](docs/aktualisierung.md).
+
 ### Hardware-Token (FIDO2)
 
 Einstellungen → Sicherheit → Hardware-Token. Nötig: FIDO2-Token mit `hmac-secret` (z. B. Token2, YubiKey 5, Nitrokey 3) und eine auf dem Token gesetzte PIN. Das Master-Passwort bleibt immer gültig.
