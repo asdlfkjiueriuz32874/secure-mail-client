@@ -13,6 +13,7 @@ pub mod decrypted;
 pub mod drafts;
 mod error;
 pub mod export;
+pub mod favorites;
 pub mod folders;
 pub mod html;
 pub mod html_view;

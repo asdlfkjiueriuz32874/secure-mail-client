@@ -348,6 +348,29 @@ export const messageThreads = (accountId: string, folderId: number) =>
 /** Konversationsansicht (Einstellung, Standard aus). */
 export const conversationViewGet = () => invoke<boolean>("conversation_view_get");
 export const conversationViewSet = (on: boolean) => invoke<boolean>("conversation_view_set", { on });
+/** Zeile im gemeinsamen Posteingang (Feature 39). */
+export interface UnifiedRow extends MessageRow {
+  accountId: string;
+  folderId: number;
+}
+export const listUnifiedInbox = (offset = 0, limit = 200) =>
+  invoke<UnifiedRow[]>("list_unified_inbox", { offset, limit });
+export interface Favorite {
+  accountId: string;
+  folderId: number;
+}
+export const favoritesGet = () => invoke<Favorite[]>("favorites_get");
+export const favoritesSet = (favorites: Favorite[]) => invoke<Favorite[]>("favorites_set", { favorites });
+/** Gewählte Kontofarben (Schlüssel der Palette) je Konto. */
+export const accountColorsGet = () => invoke<Record<string, string>>("account_colors_get");
+export const accountColorSet = (accountId: string, color: string | null) =>
+  invoke<Record<string, string>>("account_color_set", { accountId, color });
+/** Nur einen Ordner abgleichen. */
+export const syncFolder = (accountId: string, folderId: number) =>
+  invoke<SyncReport>("sync_folder", { accountId, folderId });
+/** Alle Nachrichten eines Ordners als gelesen markieren (Anzahl geänderter). */
+export const markFolderRead = (accountId: string, folderId: number) =>
+  invoke<number>("mark_folder_read", { accountId, folderId });
 export const listMessages = (accountId: string, folderId: number, offset = 0, limit = 200) =>
   invoke<MessageRow[]>("list_messages", { accountId, folderId, offset, limit });
 export const readMessage = (accountId: string, messageId: number) =>
@@ -732,6 +755,8 @@ export interface UiSelection {
   accountId: string;
   folderId: number;
   messageId: number | null;
+  /** Gemeinsamer Posteingang war geöffnet (Feature 39). */
+  unified?: boolean;
 }
 export const uiSelectionGet = () => invoke<UiSelection | null>("ui_selection_get");
 export const uiSelectionSet = (selection: UiSelection) => invoke<void>("ui_selection_set", { selection });

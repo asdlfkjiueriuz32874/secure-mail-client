@@ -127,6 +127,9 @@ pub struct Selection {
     pub account_id: String,
     pub folder_id: i64,
     pub message_id: Option<i64>,
+    /// Gemeinsamer Posteingang war geöffnet (Feature 39).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unified: bool,
 }
 
 fn db(state: &AppState) -> CmdResult<VaultDb> {

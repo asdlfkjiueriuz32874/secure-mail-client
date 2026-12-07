@@ -37,6 +37,8 @@
     ondropto,
     onseen,
     threads = null,
+    filterbar,
+    accent,
   }: {
     title: string;
     subtitle: string;
@@ -70,6 +72,10 @@
     onseen?: (ids: number[], seen: boolean) => void;
     /** Konversationsansicht: Nachricht → Wurzel (`null` = Einzelnachrichten). */
     threads?: Map<number, number> | null;
+    /** Leiste über der Liste (z. B. Filterchips im gemeinsamen Posteingang). */
+    filterbar?: Snippet;
+    /** Kontofarbe einer Zeile (gemeinsamer Posteingang, Feature 39). */
+    accent?: (m: ListRow) => { color: string; name: string } | null;
   } = $props();
 
   // Ziehen auf einen Ordner (Pointer-Ereignisse, siehe messageDrag.svelte.ts).
@@ -484,6 +490,7 @@
   {#if body}
     <div class="special">{@render body()}</div>
   {:else}
+  {#if filterbar && !inSearch}{@render filterbar()}{/if}
   {#if inSearch}
     <div class="searchbar">
       <div class="seg" role="radiogroup" aria-label="Suchbereich" tabindex="-1" onkeydown={scopeKey}>
@@ -531,6 +538,8 @@
   {/if}
   {#snippet rowBody(m: ListRow, ci: RowInfo | undefined)}
     {@const many = !!ci && ci.head && ci.group.rest.length > 0}
+    {@const acc = accent?.(m) ?? null}
+    {#if acc}<span class="sr-only" data-testid="zeile-konto">Konto {acc.name}</span>{/if}
     {@const open = !!ci && expanded.includes(ci.group.root)}
         {#if multi}
           <!-- Mausbedienung; Tastatur: Strg/⌘+Leertaste, Umschalt+Pfeil -->
@@ -604,7 +613,9 @@
           aria-expanded={many ? expanded.includes(ci.group.root) : undefined}
           tabindex={sel || (selectedId === null && m === visible[0]) ? 0 : -1}
           data-id={m.id}
+          style:--acc={accent?.(m)?.color}
           class="row"
+          class:acct={!!accent?.(m)}
           class:child={!ci.head}
           class:sel
           class:unread={!m.seen}
@@ -624,7 +635,9 @@
           aria-selected={sel}
           tabindex={sel || (selectedId === null && m === visible[0]) ? 0 : -1}
           data-id={m.id}
+          style:--acc={accent?.(m)?.color}
           class="row"
+          class:acct={!!accent?.(m)}
           class:sel
           class:unread={!m.seen}
           class:dragged={msgDrag.active && msgDrag.ids.includes(m.id)}
@@ -950,6 +963,10 @@
     .twisty :global(svg) {
       transition: none;
     }
+  }
+  /* Gemeinsamer Posteingang: Kontofarbe als Balken (Text für Screenreader in der Zeile). */
+  .row.acct {
+    box-shadow: inset 4px 0 0 var(--acc);
   }
   .row.dragged {
     opacity: 0.6;

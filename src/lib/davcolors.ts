@@ -44,3 +44,14 @@ export function collectionColor(c: Pick<DavCollection, "id" | "color" | "colorKe
 export function labelColor(l: { color?: string | null } | undefined): string | null {
   return l && isColorKey(l.color) ? `var(--cal-${l.color})` : null;
 }
+
+/** Reihenfolge der automatischen Kontofarben (Feature 39); Blau nicht zuerst,
+ *  weil Auswahl und Ungelesen-Punkt in der Akzentfarbe Blau erscheinen. */
+const ACCOUNT_ORDER: ColorKey[] = ["green", "purple", "orange", "blue", "red", "brown", "yellow", "graphite"];
+
+/** Kontofarbe: Wahl auf diesem Gerät, sonst nach Position des Kontos. */
+export function accountColorKey(index: number, chosen: string | null | undefined): ColorKey {
+  if (isColorKey(chosen)) return chosen;
+  const n = ACCOUNT_ORDER.length;
+  return ACCOUNT_ORDER[((Math.trunc(index) % n) + n) % n]!;
+}
