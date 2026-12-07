@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-after-set"
+description = "Enables the read_after_set command without any pre-configured scope."
+commands.allow = ["read_after_set"]
+
+[[permission]]
+identifier = "deny-read-after-set"
+description = "Denies the read_after_set command without any pre-configured scope."
+commands.deny = ["read_after_set"]

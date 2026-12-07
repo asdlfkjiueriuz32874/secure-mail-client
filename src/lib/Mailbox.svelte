@@ -10,6 +10,7 @@
   //   die zuletzt gewählte Nachricht im Tresor.
   import { onMount, tick } from "svelte";
   import { DwellTimer, READ_AFTER_MS } from "./dwell";
+  import { loadReadAfter, readAfter } from "./readAfter.svelte";
   import PasswordPrompt from "./PasswordPrompt.svelte";
   import SaveContact from "./SaveContact.svelte";
   import IcsImport from "./IcsImport.svelte";
@@ -74,9 +75,12 @@
     }
   }
 
-  // Gelesen nach 3 s Verweildauer: nur die tatsächlich angezeigte Nachricht,
+  // Gelesen nach einstellbarer Verweildauer (Standard 3 s): nur die tatsächlich angezeigte Nachricht,
   // Wechsel bricht ab, ohne Fensterfokus pausiert der Zeitgeber.
   const dwell = new DwellTimer(READ_AFTER_MS, () => void markOpenRead());
+  // Einstellbare Verweildauer (Einstellungen → Darstellung → Lesen).
+  $effect(() => dwell.setDuration(readAfter.seconds * 1000));
+  void loadReadAfter();
   let dwellFor: number | null = null;
   // Von Hand als ungelesen markiert: bis zum Öffnen einer anderen Nachricht
   // nicht automatisch wieder als gelesen markieren.
@@ -381,6 +385,35 @@
       messages = messages.map(patch);
       hits = hits.map(patch);
       await loadFolders(a.accountId);
+    });
+    acting = false;
+  }
+
+  // Kontextmenü der Liste: gelesen/ungelesen für eine oder mehrere
+  // Nachrichten (Suchtreffer je Konto und Ordner). Lokal erst nach Erfolg.
+  async function setSeen(ids: number[], on: boolean) {
+    const groups = new Map<string, { accountId: string; folderId: number; ids: number[] }>();
+    for (const id of ids) {
+      const hit = query.trim() ? hits.find((h) => h.id === id) : undefined;
+      const loc = hit ? { accountId: hit.accountId, folderId: hit.folderId } : selected;
+      if (!loc) continue;
+      const key = `${loc.accountId}/${loc.folderId}`;
+      const g = groups.get(key) ?? { ...loc, ids: [] };
+      g.ids.push(id);
+      groups.set(key, g);
+    }
+    if (groups.size === 0) return;
+    acting = true;
+    await guard(async () => {
+      for (const g of groups.values()) {
+        await api.setMessageFlag(g.accountId, g.folderId, g.ids, "seen", on);
+        const patch = <T extends { id: number }>(m: T): T => (g.ids.includes(m.id) ? { ...m, seen: on } : m);
+        messages = messages.map(patch);
+        hits = hits.map(patch);
+      }
+      // Wie beim Knopf: von Hand ungelesen bleibt ungelesen.
+      if (!on && openId !== null && ids.includes(openId)) keepUnread = openId;
+      for (const accountId of new Set([...groups.values()].map((g) => g.accountId))) await loadFolders(accountId);
     });
     acting = false;
   }
@@ -707,6 +740,7 @@
     bind:marked
     ondelete={(ids) => void removeIds(ids)}
     ondropto={(accountId, target, ids) => void dropMove(accountId, target, ids)}
+    onseen={(ids, on) => void setSeen(ids, on)}
     readerCollapsed={prefs.readerCollapsed}
     onopen={(m) => void open(m)}
     ontogglereader={toggleReader}
