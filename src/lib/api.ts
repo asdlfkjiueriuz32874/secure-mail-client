@@ -120,8 +120,15 @@ export interface AddResult {
 }
 
 export const listAccounts = () => invoke<Account[]>("list_accounts");
-export const addAccount = (input: AccountInput, password: string) =>
-  invoke<AddResult>("add_account", { input, password });
+/** `sinceMonths`: nur Nachrichten der letzten n Monate abgleichen (Feature 35);
+ *  fehlt/null = alle. */
+export const addAccount = (input: AccountInput, password: string, sinceMonths?: number | null) =>
+  invoke<AddResult>("add_account", { input, password, sinceMonths: sinceMonths ?? null });
+/** Umfang des Mail-Abgleichs: Stichtag (Sekunden) oder null = alle. */
+export const accountSyncSinceGet = (accountId: string) => invoke<number | null>("account_sync_since_get", { accountId });
+export const accountSyncSinceSet = (accountId: string, months: number | null) =>
+  invoke<number | null>("account_sync_since_set", { accountId, months });
+export const SYNC_MONTH_CHOICES = [1, 3, 6, 12, 24, 36] as const;
 export const deleteAccount = (id: string) => invoke<void>("delete_account", { id });
 /** Ändert ein Konto. `password` nur bei neuem Passwort oder geändertem Server, Port oder Benutzernamen. */
 export const updateAccount = (id: string, input: AccountInput, password: string | null) =>
@@ -190,7 +197,19 @@ export const labelDelete = (keyword: string) => invoke<void>("label_delete", { k
 export const setMessageLabel = (accountId: string, folderId: number, messageIds: number[], keyword: string, on: boolean) =>
   invoke<number>("set_message_label", { accountId, folderId, messageIds, keyword, on });
 
-export type RuleField = "from" | "to" | "subject" | "text" | "folder" | "label" | "unread" | "read";
+export type RuleField =
+  | "from"
+  | "to"
+  | "subject"
+  | "text"
+  | "folder"
+  | "label"
+  | "unread"
+  | "read"
+  /** `value`: `<Kopfzeile>|<ge|le|eq>|<Zahl>` (Feature 37). */
+  | "spamScore"
+  /** `value`: Kopfzeile, z. B. `X-Virus-Status`. */
+  | "virus";
 export interface RuleCondition {
   field: RuleField;
   value: string;
@@ -794,6 +813,10 @@ export interface EventView {
   startDate: string | null;
   endDate: string | null;
   recurring: boolean;
+  /** Web-Adressen aus der Notiz (vom Kern geprüft); Öffnen über `davOpenLink`. */
+  links?: string[];
+  /** Erinnerung des Termins. */
+  alarm?: AlarmChoice;
   /** Organisator und Teilnehmer mit Status (leer ohne Teilnehmer). */
   organizer?: IcsPerson | null;
   attendees?: IcsPerson[];
@@ -948,6 +971,8 @@ export interface EventInput {
   attendees?: string[];
   /** Mailkonto für die Einladungen (neue Termine). */
   organizerAccount?: string | null;
+  /** Erinnerung; fehlt = unverändert. */
+  alarm?: AlarmChoice;
 }
 
 export interface ContactInput {
@@ -988,6 +1013,15 @@ export const davEvents = (from: number, to: number) =>
   invoke<EventOccurrence[]>("dav_events", { from, to, tz: localZone() });
 export const davContacts = () => invoke<ContactRow[]>("dav_contacts");
 export const davItem = (id: number) => invoke<ItemView>("dav_item", { id, tz: localZone() });
+/** Erinnerung je Termin (Feature 38). */
+export type AlarmChoice =
+  | { kind: "default" }
+  | { kind: "none" }
+  | { kind: "before"; minutes: number }
+  | { kind: "custom" };
+export const ALARM_MINUTES = [15, 30, 60, 1440] as const;
+/** Link Nummer `number` (ab 1) aus der Notiz eines Termins im Browser öffnen. */
+export const davOpenLink = (id: number, number: number) => invoke<void>("dav_open_link", { id, number });
 export const davSaveEvent = (collectionId: number, id: number | null, event: EventInput) =>
   invoke<SaveResult>("dav_save_event", { collectionId, id, event });
 export const davSaveContact = (collectionId: number, id: number | null, contact: ContactInput) =>

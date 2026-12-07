@@ -496,6 +496,10 @@ pub struct EventView {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
     pub recurring: bool,
+    /// Web-Adressen aus der Notiz (Bug 30), geprüft; Öffnen nur über den Kern.
+    pub links: Vec<String>,
+    /// Erinnerung des Termins (Feature 38).
+    pub alarm: ical::AlarmChoice,
     /// Organisator und Teilnehmer mit Status (leer ohne Teilnehmer).
     pub organizer: Option<invite::Person>,
     pub attendees: Vec<invite::Person>,
@@ -522,9 +526,9 @@ pub enum ItemView {
         collection_id: i64,
         /// Gültige Fassung; bei Konflikt die Serverfassung (`None`: auf dem
         /// Server gelöscht).
-        server: Option<EventView>,
+        server: Option<Box<EventView>>,
         /// Eigene Fassung, die nicht automatisch zusammengeführt werden konnte.
-        mine: Option<EventView>,
+        mine: Option<Box<EventView>>,
         /// Offene lokale Änderung (wartet auf den Server).
         pending: Option<Pending>,
         pending_error: Option<String>,
@@ -532,8 +536,8 @@ pub enum ItemView {
     Contact {
         id: i64,
         collection_id: i64,
-        server: Option<ContactView>,
-        mine: Option<ContactView>,
+        server: Option<Box<ContactView>>,
+        mine: Option<Box<ContactView>>,
         pending: Option<Pending>,
         pending_error: Option<String>,
     },
@@ -552,10 +556,69 @@ fn event_view(raw: &str, local: &jiff::tz::TimeZone) -> Option<EventView> {
         end_date: date(&e.end),
         all_day: e.all_day(),
         recurring: e.recurring(),
+        links: text_links(&e.description),
+        alarm: ical::alarm_choice(raw),
         summary: e.summary,
         location: e.location,
         description: e.description,
     })
+}
+
+/// Höchstzahl Links aus einem Text.
+pub const MAX_TEXT_LINKS: usize = 50;
+const MAX_LINK: usize = 2048;
+
+/// Web-Adressen aus freiem Text (Notiz eines Termins): `http://`, `https://`
+/// und `www.` (wird zu `https://`). Fremde Eingabe: nur gültige http(s)-
+/// Adressen mit Host, ohne Steuer- und Richtungszeichen, höchstens
+/// [`MAX_TEXT_LINKS`], je höchstens 2048 Zeichen, ohne Doppelte.
+pub fn text_links(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let split = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '<' | '>' | '"' | '\'' | '`' | '{' | '}' | '|' | '\\' | '^'
+            )
+    };
+    for word in text.split(split) {
+        let w = word
+            .trim_start_matches(['(', '['])
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']);
+        let lower = w.to_ascii_lowercase();
+        let candidate = if lower.starts_with("https://") || lower.starts_with("http://") {
+            w.to_owned()
+        } else if lower.starts_with("www.") {
+            format!("https://{w}")
+        } else {
+            continue;
+        };
+        if candidate.len() > MAX_LINK
+            || candidate
+                .chars()
+                .any(|c| c.is_control() || crate::mime::is_bidi_control(c))
+        {
+            continue;
+        }
+        let Ok(url) = url::Url::parse(&candidate) else {
+            continue;
+        };
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none_or(str::is_empty)
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            continue;
+        }
+        let s = url.to_string();
+        if s.len() <= MAX_LINK && !out.contains(&s) {
+            out.push(s);
+        }
+        if out.len() >= MAX_TEXT_LINKS {
+            break;
+        }
+    }
+    out
 }
 
 /// Schlüssel eines Kontakts für die Anzeige. Fremde Daten: nur Fingerabdruck
@@ -646,19 +709,24 @@ pub fn view(item: &Item, local: &jiff::tz::TimeZone) -> ItemView {
         CollectionKind::Calendar => ItemView::Event {
             id: item.id,
             collection_id: item.collection.id,
-            server: current.and_then(|r| event_view(r, local)),
+            server: current.and_then(|r| event_view(r, local)).map(Box::new),
             mine: item
                 .conflict_raw
                 .as_deref()
-                .and_then(|r| event_view(r, local)),
+                .and_then(|r| event_view(r, local))
+                .map(Box::new),
             pending: item.pending,
             pending_error: item.pending_error.clone(),
         },
         CollectionKind::Addressbook => ItemView::Contact {
             id: item.id,
             collection_id: item.collection.id,
-            server: current.and_then(contact_view),
-            mine: item.conflict_raw.as_deref().and_then(contact_view),
+            server: current.and_then(contact_view).map(Box::new),
+            mine: item
+                .conflict_raw
+                .as_deref()
+                .and_then(contact_view)
+                .map(Box::new),
             pending: item.pending,
             pending_error: item.pending_error.clone(),
         },
