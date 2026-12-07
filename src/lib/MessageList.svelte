@@ -35,6 +35,7 @@
     marked = $bindable<number[]>([]),
     ondelete,
     ondropto,
+    onseen,
   }: {
     title: string;
     subtitle: string;
@@ -64,6 +65,8 @@
     ondelete?: (ids: number[]) => void;
     /** Nachrichten auf einen Ordner der Seitenleiste gezogen. */
     ondropto?: (accountId: string, folderId: number, ids: number[]) => void;
+    /** Kontextmenü: Nachrichten als gelesen (`true`) bzw. ungelesen markieren. */
+    onseen?: (ids: number[], seen: boolean) => void;
   } = $props();
 
   // Ziehen auf einen Ordner (Pointer-Ereignisse, siehe messageDrag.svelte.ts).
@@ -175,6 +178,59 @@
   /** Auswahl, auf die Entf und die Sammelaktionen wirken. */
   const current = () => (marked.length > 0 ? marked : selectedId !== null ? [selectedId] : []);
 
+  // Kontextmenü (Rechtsklick, Kontextmenü-Taste, Umschalt+F10): wirkt auf
+  // die Mehrfachauswahl, wenn die Zeile dazugehört, sonst auf die Zeile.
+  let menu = $state<{ x: number; y: number; ids: number[]; from: HTMLElement | null } | null>(null);
+  let menuEl = $state<HTMLDivElement | null>(null);
+  const menuRows = $derived(menu ? messages.filter((m) => menu!.ids.includes(m.id)) : []);
+  const anyUnread = $derived(menuRows.some((m) => !m.seen));
+  const anyRead = $derived(menuRows.some((m) => m.seen));
+
+  function openMenu(m: ListRow, x: number, y: number, from: HTMLElement | null) {
+    if (!onseen) return;
+    const ids = marked.length > 0 && marked.includes(m.id) ? [...marked] : [m.id];
+    menu = { x, y, ids, from };
+    void tick().then(() => menuEl?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
+  }
+
+  function rowMenu(e: MouseEvent, m: ListRow) {
+    if (!onseen) return;
+    e.preventDefault();
+    openMenu(m, e.clientX, e.clientY, e.currentTarget as HTMLElement);
+  }
+
+  function closeMenu(refocus = true) {
+    const from = menu?.from;
+    menu = null;
+    if (refocus) from?.focus();
+  }
+
+  function choose(seen: boolean) {
+    const ids = menu?.ids ?? [];
+    closeMenu();
+    if (ids.length > 0) onseen?.(ids, seen);
+  }
+
+  function menuKey(e: KeyboardEvent) {
+    const items = [...(menuEl?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      closeMenu();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const n = items.length;
+      items[(i + (e.key === "ArrowDown" ? 1 : n - 1) + n) % n]?.focus();
+    } else if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      items[e.key === "Home" ? 0 : items.length - 1]?.focus();
+    }
+  }
+
+  function outside(e: PointerEvent) {
+    if (menu && menuEl && !menuEl.contains(e.target as Node)) closeMenu(false);
+  }
+
   const inSearch = $derived(query.trim() !== "");
   const scopes: { id: SearchScope; label: string }[] = [
     { id: "folder", label: "Dieser Ordner" },
@@ -280,7 +336,12 @@
   );
 </script>
 
-<svelte:window onkeydown={globalKey} />
+<svelte:window
+  onkeydown={globalKey}
+  onpointerdown={outside}
+  onblur={() => menu && closeMenu(false)}
+  onresize={() => menu && closeMenu(false)}
+/>
 
 <section class="list" aria-label="Nachrichten">
   <div class="head" data-tauri-drag-region>
@@ -383,8 +444,13 @@
         onclick={(e) => {
           if (!swallowClick) rowClick(e, m);
         }}
+        oncontextmenu={(e) => rowMenu(e, m)}
         onkeydown={(e) => {
-          if (multi && e.key === " " && (e.ctrlKey || e.metaKey)) {
+          if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+            e.preventDefault();
+            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+            openMenu(m, r.left + 24, r.top + r.height / 2, e.currentTarget as HTMLElement);
+          } else if (multi && e.key === " " && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
             toggle(m.id);
           } else if (e.key === "Enter" || e.key === " ") {
@@ -438,6 +504,30 @@
     {/each}
   </ul>
   {/if}
+  {#if menu}
+    <div
+      class="ctxmenu"
+      role="menu"
+      tabindex="-1"
+      aria-label={menu.ids.length > 1 ? `${menu.ids.length} Nachrichten` : "Nachricht"}
+      style:left="{Math.min(menu.x, (typeof window === "undefined" ? 9999 : window.innerWidth) - 240)}px"
+      style:top="{Math.min(menu.y, (typeof window === "undefined" ? 9999 : window.innerHeight) - 90)}px"
+      bind:this={menuEl}
+      onkeydown={menuKey}
+      data-testid="kontextmenue"
+    >
+      {#if anyUnread}
+        <button type="button" role="menuitem" tabindex="-1" onclick={() => choose(true)} data-testid="ctx-gelesen">
+          <Icon name="unread" size="s" />Als gelesen markieren{menu.ids.length > 1 ? ` (${menu.ids.length})` : ""}
+        </button>
+      {/if}
+      {#if anyRead}
+        <button type="button" role="menuitem" tabindex="-1" onclick={() => choose(false)} data-testid="ctx-ungelesen">
+          <Icon name="unread" size="s" />Als ungelesen markieren{menu.ids.length > 1 ? ` (${menu.ids.length})` : ""}
+        </button>
+      {/if}
+    </div>
+  {/if}
   {#if msgDrag.active}
     <div class="dragghost" aria-hidden="true" style:left="{msgDrag.x + 12}px" style:top="{msgDrag.y + 12}px" data-testid="zieh-hinweis">
       <Icon name="folder" size="s" />{msgDrag.label}
@@ -446,6 +536,36 @@
 </section>
 
 <style>
+  .ctxmenu {
+    position: fixed;
+    z-index: 50;
+    min-width: 220px;
+    padding: var(--sp-1);
+    display: grid;
+    border-radius: var(--radius-m);
+    background: var(--bg-content);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-dialog);
+  }
+  .ctxmenu button {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border: 0;
+    border-radius: var(--radius-s);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: default;
+  }
+  .ctxmenu button:hover,
+  .ctxmenu button:focus-visible {
+    background: var(--sel-bg);
+    color: var(--on-accent);
+    outline: none;
+  }
   .special {
     flex: 1;
     min-height: 0;

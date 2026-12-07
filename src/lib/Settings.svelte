@@ -6,6 +6,8 @@
   import LabelSettings from "./LabelSettings.svelte";
   import RulesSettings from "./RulesSettings.svelte";
   import StartSettings from "./StartSettings.svelte";
+  import ReadSettings from "./ReadSettings.svelte";
+  import UpdateSettings from "./UpdateSettings.svelte";
   // Einstellungen als Dialog mit Reitern: Konten, Schlüssel, Sicherheit, Relay, Darstellung.
   import { onMount } from "svelte";
   import * as api from "./api";
@@ -143,6 +145,7 @@
         <div class="cards">
           <section class="card" aria-labelledby="krypto-titel"><CryptoSettings /></section>
           <section class="card" aria-labelledby="start-titel"><StartSettings /></section>
+          <section class="card" aria-labelledby="update-titel"><UpdateSettings /></section>
           <section class="card" aria-labelledby="sicherung-titel"><BackupSettings /></section>
           <section class="card" aria-labelledby="hwtoken-titel"><HwTokenSettings /></section>
           <section class="card">
@@ -201,8 +204,11 @@
               <dd>auf den Trenngriff: Standardbreite</dd>
               <dt><kbd>↑</kbd> <kbd>↓</kbd></dt>
               <dd>Vorherige oder nächste Nachricht</dd>
+              <dt><kbd>Strg/⌘</kbd> <kbd>A</kbd></dt>
+              <dd>In der Nachrichtenliste: alle Nachrichten auswählen (<kbd>Esc</kbd> hebt die Auswahl auf)</dd>
             </dl>
           </section>
+          <section class="card" aria-labelledby="lesen-titel"><ReadSettings /></section>
           <section class="card" aria-labelledby="labels-titel"><LabelSettings /></section>
         </div>
       {/if}

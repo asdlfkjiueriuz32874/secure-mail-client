@@ -11,9 +11,14 @@ export class DwellTimer {
   #armed = false;
 
   constructor(
-    private readonly ms: number,
+    private ms: number,
     private readonly onfire: () => void,
   ) {}
+
+  /** Neue Dauer; gilt ab dem nächsten Start. */
+  setDuration(ms: number): void {
+    this.ms = ms;
+  }
 
   /** Neu beginnen; ohne Fokus pausiert starten. */
   start(focused = true): void {
