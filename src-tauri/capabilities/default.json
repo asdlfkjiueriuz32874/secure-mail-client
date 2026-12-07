@@ -58,6 +58,8 @@
     "allow-html-default-set",
     "allow-read-after-get",
     "allow-read-after-set",
+    "allow-series-edit-get",
+    "allow-series-edit-set",
     "allow-update-account",
     "allow-account-deletion-summary",
     "allow-lookup-keys",

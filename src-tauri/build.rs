@@ -52,6 +52,8 @@ const COMMANDS: &[&str] = &[
     "html_default_set",
     "read_after_get",
     "read_after_set",
+    "series_edit_get",
+    "series_edit_set",
     "update_account",
     "account_deletion_summary",
     "lookup_keys",

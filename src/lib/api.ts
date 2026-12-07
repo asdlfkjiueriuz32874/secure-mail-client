@@ -816,6 +816,8 @@ export interface EventView {
   startDate: string | null;
   endDate: string | null;
   recurring: boolean;
+  /** Wiederholung (nur wiederkehrende Termine); `rule` null bei fremden, komplexeren Regeln. */
+  recurrence?: RecurrenceInfo | null;
   /** Web-Adressen aus der Notiz (vom Kern geprüft); Öffnen über `davOpenLink`. */
   links?: string[];
   /** Erinnerung des Termins. */
@@ -974,9 +976,41 @@ export interface EventInput {
   attendees?: string[];
   /** Mailkonto für die Einladungen (neue Termine). */
   organizerAccount?: string | null;
+  /** Wiederkehrende Termine: ganze Serie oder nur ein Vorkommen (Beginn wie angezeigt). */
+  scope?: EditScope;
+  /** Wiederholung setzen oder entfernen; fehlt = unverändert (nur ganze Serie). */
+  recurrence?: RecurrenceChange;
+  /** Zeitzone (IANA) für Serien und Vorkommen. */
+  tz?: string;
   /** Erinnerung; fehlt = unverändert. */
   alarm?: AlarmChoice;
 }
+
+/** Feature 36: Serientermine. */
+export type RecurrenceFreq = "daily" | "weekly" | "monthly" | "yearly";
+export type RecurrenceEnd = { kind: "never" } | { kind: "until"; date: string } | { kind: "count"; count: number };
+export interface Recurrence {
+  freq: RecurrenceFreq;
+  /** 1–99 */
+  interval: number;
+  end: RecurrenceEnd;
+}
+export interface RecurrenceInfo {
+  rule: Recurrence | null;
+  /** Geänderte oder abgesagte Einzeltermine vorhanden. */
+  exceptions: boolean;
+}
+export type EditScope = { kind: "series" } | { kind: "occurrence"; start: number };
+export type RecurrenceChange = { kind: "none" } | { kind: "set"; rule: Recurrence };
+export const RECURRENCE_FREQS: { id: RecurrenceFreq; label: string; unit: [string, string] }[] = [
+  { id: "daily", label: "Täglich", unit: ["Tag", "Tage"] },
+  { id: "weekly", label: "Wöchentlich", unit: ["Woche", "Wochen"] },
+  { id: "monthly", label: "Monatlich", unit: ["Monat", "Monate"] },
+  { id: "yearly", label: "Jährlich", unit: ["Jahr", "Jahre"] },
+];
+/** Serientermine bearbeiten und anlegen (Einstellung, Standard aus). */
+export const seriesEditGet = () => invoke<boolean>("series_edit_get");
+export const seriesEditSet = (on: boolean) => invoke<boolean>("series_edit_set", { on });
 
 export interface ContactInput {
   given: string;

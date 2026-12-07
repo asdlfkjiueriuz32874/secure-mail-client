@@ -48,7 +48,7 @@
   let error = $state("");
   let notice = $state("");
   // Rechter Bereich: Termin ansehen oder neu anlegen.
-  let panel = $state<{ kind: "item"; id: number } | { kind: "new"; day: Date; slot: { start: Date; end: Date } } | null>(null);
+  let panel = $state<{ kind: "item"; id: number; occ?: api.EventOccurrence } | { kind: "new"; day: Date; slot: { start: Date; end: Date } } | null>(null);
 
   const calendars = $derived(collections.filter((c) => c.kind === "calendar"));
   // Neue Termine nur in eingeschalteten, beschreibbaren Kalendern (keine Abos).
@@ -316,7 +316,7 @@
                     class:allday={ev.allDay}
                     class:sel={panel?.kind === "item" && panel.id === ev.itemId}
                     style:--cal-color={colorOf(ev.collectionId)}
-                    onclick={() => (panel = { kind: "item", id: ev.itemId })}
+                    onclick={() => (panel = { kind: "item", id: ev.itemId, occ: ev.recurring ? ev : undefined })}
                     title={ev.title}
                   >
                     {#if !ev.allDay}<span class="t">{timeLabel(ev.start)}</span>{/if}
@@ -349,7 +349,7 @@
               >
               <div class="alld">
                 {#each eventsOn(d).filter((e) => e.allDay) as ev (`${ev.itemId}-${ev.start}`)}
-                  <button type="button" class="chip allday" style:--cal-color={colorOf(ev.collectionId)} onclick={() => (panel = { kind: "item", id: ev.itemId })}>
+                  <button type="button" class="chip allday" style:--cal-color={colorOf(ev.collectionId)} onclick={() => (panel = { kind: "item", id: ev.itemId, occ: ev.recurring ? ev : undefined })}>
                     <span class="n">{ev.title || "(ohne Titel)"}</span>
                   </button>
                 {/each}
@@ -395,7 +395,7 @@
                   style:height={`${p.height}px`}
                   style:left={`${(p.lane / p.lanes) * 100}%`}
                   style:width={`${100 / p.lanes}%`}
-                  onclick={() => (panel = { kind: "item", id: p.e.itemId })}
+                  onclick={() => (panel = { kind: "item", id: p.e.itemId, occ: p.e.recurring ? p.e : undefined })}
                 >
                   <span class="t">{timeLabel(p.e.start)}</span>
                   <span class="n">{p.e.title || "(ohne Titel)"}</span>
@@ -412,6 +412,7 @@
     <EventPanel
       bind:this={eventPanel}
       itemId={panel.kind === "item" ? panel.id : null}
+      occurrence={panel.kind === "item" ? (panel.occ ?? null) : null}
       day={panel.kind === "new" ? panel.day : null}
       slot={panel.kind === "new" ? panel.slot : null}
       {calendars}
