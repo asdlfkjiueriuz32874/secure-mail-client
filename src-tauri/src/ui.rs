@@ -24,6 +24,8 @@ pub const LIST_WIDTH_MAX: u32 = 600;
 pub const LIST_WIDTH_DEFAULT: u32 = 340;
 const FILE: &str = "ui.json";
 const SELECTION_KEY: &str = "ui.selection";
+/// HTML-Fassung standardmäßig anzeigen (Feature 31, Änderungsantrag #123).
+const HTML_DEFAULT_KEY: &str = "ui.html_default";
 /// Verweildauer bis „gelesen“ in Sekunden (Tresor, gehört zum Mailverhalten).
 const READ_AFTER_KEY: &str = "ui.read_after_seconds";
 /// Zulässige Verweildauern; Standard 3 s (AGENTS.md Abschn. 8).
@@ -201,6 +203,23 @@ pub fn conversation_view_get(state: State<'_, Arc<AppState>>) -> CmdResult<bool>
 pub fn conversation_view_set(state: State<'_, Arc<AppState>>, on: bool) -> CmdResult<bool> {
     db(&state)?
         .run(|c| store::set_setting(c, CONVERSATION_KEY, if on { "1" } else { "0" }))
+        .map_err(|e| e.to_string())?;
+    Ok(on)
+}
+
+/// HTML-Fassung standardmäßig anzeigen (Standard aus; nur „1“ zählt).
+#[tauri::command]
+pub fn html_default_get(state: State<'_, Arc<AppState>>) -> CmdResult<bool> {
+    let v = db(&state)?
+        .run(|c| store::get_setting(c, HTML_DEFAULT_KEY))
+        .map_err(|e| e.to_string())?;
+    Ok(v.as_deref() == Some("1"))
+}
+
+#[tauri::command]
+pub fn html_default_set(state: State<'_, Arc<AppState>>, on: bool) -> CmdResult<bool> {
+    db(&state)?
+        .run(|c| store::set_setting(c, HTML_DEFAULT_KEY, if on { "1" } else { "0" }))
         .map_err(|e| e.to_string())?;
     Ok(on)
 }

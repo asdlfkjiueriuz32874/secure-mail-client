@@ -6,6 +6,7 @@
   import LabelSettings from "./LabelSettings.svelte";
   import RulesSettings from "./RulesSettings.svelte";
   import StartSettings from "./StartSettings.svelte";
+  import HtmlDefaultSettings from "./HtmlDefaultSettings.svelte";
   import DefaultMailSettings from "./DefaultMailSettings.svelte";
   import ReadSettings from "./ReadSettings.svelte";
   import ConversationSettings from "./ConversationSettings.svelte";
@@ -212,6 +213,7 @@
             </dl>
           </section>
           <section class="card" aria-labelledby="lesen-titel"><ReadSettings /></section>
+          <section class="card" aria-labelledby="nachrichten-titel"><HtmlDefaultSettings /></section>
           <section class="card" aria-labelledby="konversationen-titel"><ConversationSettings /></section>
           <section class="card" aria-labelledby="labels-titel"><LabelSettings /></section>
         </div>
