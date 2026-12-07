@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-label-set-color"
+description = "Enables the label_set_color command without any pre-configured scope."
+commands.allow = ["label_set_color"]
+
+[[permission]]
+identifier = "deny-label-set-color"
+description = "Denies the label_set_color command without any pre-configured scope."
+commands.deny = ["label_set_color"]

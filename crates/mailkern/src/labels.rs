@@ -32,6 +32,10 @@ pub const MAX_KEYWORDS: usize = 32;
 pub struct Label {
     pub name: String,
     pub keyword: String,
+    /// Farbe nur auf diesem Gerät: Schlüssel der Palette
+    /// ([`crate::dav::store::COLOR_KEYS`]), sonst grau.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 fn invalid(m: &'static str) -> Error {
@@ -101,8 +105,19 @@ pub fn list(conn: &Connection) -> Result<Vec<Label>> {
             |r| r.get(0),
         )
         .optional()?;
-    Ok(v.and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default())
+    let mut labels: Vec<Label> = v
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    // Nur Palettenwerte gelangen in die Oberfläche.
+    for l in &mut labels {
+        if l.color
+            .as_deref()
+            .is_some_and(|c| !crate::dav::store::COLOR_KEYS.contains(&c))
+        {
+            l.color = None;
+        }
+    }
+    Ok(labels)
 }
 
 fn save(conn: &Connection, labels: &[Label]) -> Result<()> {
@@ -139,7 +154,11 @@ pub fn create(conn: &Connection, name: &str) -> Result<Label> {
     {
         return Err(invalid("Dieses Label gibt es schon"));
     }
-    let label = Label { name, keyword };
+    let label = Label {
+        name,
+        keyword,
+        color: None,
+    };
     labels.push(label.clone());
     save(conn, &labels)?;
     Ok(label)
@@ -157,6 +176,25 @@ pub fn rename(conn: &Connection, keyword: &str, name: &str) -> Result<Label> {
         .find(|l| l.keyword == keyword)
         .ok_or(Error::NotFound)?;
     l.name = name;
+    let out = l.clone();
+    save(conn, &labels)?;
+    Ok(out)
+}
+
+/// Setzt die Farbe eines Labels (`None`: keine). Nur Palettenschlüssel;
+/// nur lokal, das Schlüsselwort auf dem Server bleibt unverändert.
+pub fn set_color(conn: &Connection, keyword: &str, color: Option<&str>) -> Result<Label> {
+    if let Some(c) = color
+        && !crate::dav::store::COLOR_KEYS.contains(&c)
+    {
+        return Err(invalid("Farbe ist nicht in der Palette"));
+    }
+    let mut labels = list(conn)?;
+    let l = labels
+        .iter_mut()
+        .find(|l| l.keyword == keyword)
+        .ok_or(Error::NotFound)?;
+    l.color = color.map(str::to_owned);
     let out = l.clone();
     save(conn, &labels)?;
     Ok(out)

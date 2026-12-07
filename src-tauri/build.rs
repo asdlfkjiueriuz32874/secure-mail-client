@@ -111,6 +111,7 @@ const COMMANDS: &[&str] = &[
     "label_create",
     "label_rename",
     "label_delete",
+    "label_set_color",
     "set_message_label",
     "archive_messages",
     "set_message_flag",
