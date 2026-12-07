@@ -358,6 +358,52 @@ pub fn set_last_sync(conn: &Connection, id: &str, at: i64) -> Result<()> {
     Ok(())
 }
 
+/// Umfang des Mail-Abgleichs (Feature 35): neue Nachrichten nur ab diesem
+/// Zeitpunkt (Unix-Sekunden); `None` = alle.
+pub fn sync_since(conn: &Connection, id: &str) -> Result<Option<i64>> {
+    conn.query_row("SELECT sync_since FROM accounts WHERE id = ?1", [id], |r| {
+        r.get::<_, Option<i64>>(0)
+    })
+    .optional()?
+    .ok_or(Error::AccountNotFound)
+}
+
+/// Zulässige Monate für „letzte n Monate“.
+pub const SYNC_MONTHS: std::ops::RangeInclusive<u32> = 1..=120;
+
+/// Stichtag „heute vor `months` Monaten“ (Mitternacht UTC).
+pub fn since_months(now: i64, months: u32) -> Result<i64> {
+    if !SYNC_MONTHS.contains(&months) {
+        return Err(Error::InvalidInput("Zeitraum: 1 bis 120 Monate"));
+    }
+    let utc = jiff::tz::TimeZone::UTC;
+    let now = jiff::Timestamp::from_second(now)
+        .map_err(|_| Error::InvalidInput("Zeitangabe ist ungültig"))?;
+    let day = utc
+        .to_datetime(now)
+        .date()
+        .checked_sub(jiff::Span::new().months(i64::from(months)))
+        .map_err(|_| Error::InvalidInput("Zeitangabe ist ungültig"))?;
+    Ok(utc
+        .to_timestamp(day.to_datetime(jiff::civil::Time::midnight()))
+        .map_err(|_| Error::InvalidInput("Zeitangabe ist ungültig"))?
+        .as_second())
+}
+
+pub fn set_sync_since(conn: &Connection, id: &str, since: Option<i64>) -> Result<()> {
+    if since.is_some_and(|s| s < 0) {
+        return Err(Error::InvalidInput("Zeitangabe ist ungültig"));
+    }
+    if conn.execute(
+        "UPDATE accounts SET sync_since = ?2 WHERE id = ?1",
+        rusqlite::params![id, since],
+    )? == 0
+    {
+        return Err(Error::AccountNotFound);
+    }
+    Ok(())
+}
+
 /// Betreff verschlüsselter Nachrichten außen verbergen (`[...]`).
 /// Standard aus: außen steht der volle Betreff, der Inhalt bleibt
 /// verschlüsselt.

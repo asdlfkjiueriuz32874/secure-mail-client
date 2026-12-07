@@ -131,7 +131,7 @@ pub async fn relay_config_apply(
             )
             .await
             .map(|_| id),
-            None => crate::accounts::add_account_impl(&state, a.account, a.password)
+            None => crate::accounts::add_account_impl(&state, a.account, a.password, None)
                 .await
                 .map(|r| r.account.id),
         };

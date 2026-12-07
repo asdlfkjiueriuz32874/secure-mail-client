@@ -41,6 +41,12 @@ pub enum Field {
     Label,
     Unread,
     Read,
+    /// Spam-Score aus einer Kopfzeile (Feature 37); `value`:
+    /// `<Kopfzeile>|<ge|le|eq>|<Zahl>`.
+    #[serde(rename = "spamScore")]
+    SpamScore,
+    /// Virus erkannt laut Kopfzeile (Feature 37); `value`: Kopfzeile.
+    Virus,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +179,15 @@ pub fn validate(conn: &Connection, r: &Rule) -> Result<()> {
                 }
             }
             Field::Unread | Field::Read => {}
+            Field::SpamScore => {
+                score_condition(&c.value)
+                    .ok_or(invalid("Spam-Score: Kopfzeile, Vergleich und Zahl angeben"))?;
+            }
+            Field::Virus => {
+                if !valid_header_name(&c.value) {
+                    return Err(invalid("Kopfzeile für „Virus erkannt“ ist ungültig"));
+                }
+            }
         }
     }
     let mut moves = 0;
@@ -290,8 +305,141 @@ fn contains(hay: &str, needle: &str) -> bool {
     hay.to_lowercase().contains(&needle.to_lowercase())
 }
 
+/// Größter ausgewerteter Nachrichtenkopf.
+const MAX_HEADER_BLOCK: usize = 64 * 1024;
+
+/// Name einer Kopfzeile (Buchstaben, Ziffern, `-`, 1–64 Zeichen).
+pub fn valid_header_name(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 64 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Vergleich für den Spam-Score.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cmp {
+    Ge,
+    Le,
+    Eq,
+}
+
+/// `<Kopfzeile>|<ge|le|eq>|<Zahl>` aus einer Bedingung.
+pub fn score_condition(v: &str) -> Option<(String, Cmp, f64)> {
+    let mut p = v.split('|');
+    let (name, op, num) = (p.next()?.trim(), p.next()?.trim(), p.next()?.trim());
+    if p.next().is_some() || !valid_header_name(name) || num.len() > 12 {
+        return None;
+    }
+    let op = match op {
+        "ge" => Cmp::Ge,
+        "le" => Cmp::Le,
+        "eq" => Cmp::Eq,
+        _ => return None,
+    };
+    let n: f64 = num
+        .parse()
+        .ok()
+        .filter(|n: &f64| n.is_finite() && n.abs() <= 1000.0)?;
+    Some((name.to_owned(), op, n))
+}
+
+/// Kopf einer Rohnachricht (bis zur ersten Leerzeile, begrenzt).
+fn header_block(raw: &[u8]) -> String {
+    let raw = &raw[..raw.len().min(MAX_HEADER_BLOCK)];
+    let end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .or_else(|| raw.windows(2).position(|w| w == b"\n\n"))
+        .unwrap_or(raw.len());
+    String::from_utf8_lossy(&raw[..end]).into_owned()
+}
+
+/// Wert des ersten Vorkommens einer Kopfzeile (gefaltete Zeilen entfaltet).
+/// Das erste Vorkommen setzt der annehmende Server; weiter unten stehende
+/// (etwa vom Absender gefälschte) zählen nicht.
+pub fn first_header(block: &str, name: &str) -> Option<String> {
+    let mut lines = block.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some((n, v)) = line.split_once(':') else {
+            continue;
+        };
+        if line.starts_with([' ', '\t']) || !n.trim().eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let mut value = v.trim().to_owned();
+        while let Some(next) = lines.peek().filter(|l| l.starts_with([' ', '\t'])) {
+            value.push(' ');
+            value.push_str(next.trim());
+            lines.next();
+        }
+        return Some(
+            value
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(1000)
+                .collect(),
+        );
+    }
+    None
+}
+
+/// Spam-Score aus dem Wert einer Kopfzeile: Zahl (`X-Spam-Score: 5.2`),
+/// `score=`/`hits=` (`X-Spam-Status: Yes, score=7.3 required=5.0`) oder
+/// Sterne (`X-Spam-Level: *****`).
+pub fn spam_score(value: &str) -> Option<f64> {
+    let v = value.trim();
+    if let Ok(n) = v.parse::<f64>() {
+        return n.is_finite().then_some(n);
+    }
+    if !v.is_empty() && v.len() <= 100 && v.bytes().all(|b| b == b'*') {
+        return Some(v.len() as f64);
+    }
+    v.split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        .find_map(|t| {
+            let lower = t.to_ascii_lowercase();
+            let num = lower
+                .strip_prefix("score=")
+                .or_else(|| lower.strip_prefix("hits="))?;
+            num.parse::<f64>().ok().filter(|n| n.is_finite())
+        })
+}
+
+/// Virus erkannt laut Wert einer Kopfzeile (`Yes …`, `Infected`, `… found`).
+pub fn virus_found(value: &str) -> bool {
+    let v = value.trim().to_ascii_lowercase();
+    v.starts_with("yes") || v.contains("infected") || v.contains("found")
+}
+
+fn header_test(c: &Condition, headers: Option<&str>) -> bool {
+    let Some(block) = headers else {
+        return false;
+    };
+    match c.field {
+        Field::SpamScore => {
+            let Some((name, op, n)) = score_condition(&c.value) else {
+                return false;
+            };
+            first_header(block, &name)
+                .and_then(|v| spam_score(&v))
+                .is_some_and(|s| match op {
+                    Cmp::Ge => s >= n,
+                    Cmp::Le => s <= n,
+                    Cmp::Eq => (s - n).abs() < 1e-9,
+                })
+        }
+        Field::Virus => {
+            valid_header_name(&c.value)
+                && first_header(block, &c.value).is_some_and(|v| virus_found(&v))
+        }
+        _ => false,
+    }
+}
+
 /// Passt die Regel auf die Nachricht?
 pub fn matches(r: &Rule, m: &Candidate) -> bool {
+    matches_with(r, m, None)
+}
+
+/// Wie [`matches`], mit dem Kopf der Nachricht für Kopfzeilen-Bedingungen.
+pub fn matches_with(r: &Rule, m: &Candidate, headers: Option<&str>) -> bool {
     let test = |c: &Condition| match c.field {
         Field::From => contains(&m.from, &c.value),
         Field::To => contains(&m.to, &c.value),
@@ -304,6 +452,7 @@ pub fn matches(r: &Rule, m: &Candidate) -> bool {
             .any(|f| f.eq_ignore_ascii_case(&c.value)),
         Field::Unread => !m.flags.split_whitespace().any(|f| f == "\\Seen"),
         Field::Read => m.flags.split_whitespace().any(|f| f == "\\Seen"),
+        Field::SpamScore | Field::Virus => header_test(c, headers),
     };
     match r.matching {
         Match::All => r.conditions.iter().all(test),
@@ -316,14 +465,18 @@ fn candidates(
     account: &str,
     where_sql: &str,
     arg: i64,
-    need_text: bool,
-) -> Result<Vec<Candidate>> {
+    (need_text, need_headers): (bool, bool),
+) -> Result<Vec<(Candidate, Option<String>)>> {
     let mut st = conn.prepare(&format!(
         "SELECT id, folder_id, from_addr, to_addrs, subject, flags, encrypted, raw
          FROM messages WHERE account_id = ?1 AND {where_sql} ORDER BY id LIMIT ?3"
     ))?;
     let rows = st.query_map(params![account, arg, MAX_BATCH], |r| {
-        let raw: Option<Vec<u8>> = if need_text { r.get(7)? } else { None };
+        let raw: Option<Vec<u8>> = if need_text || need_headers {
+            r.get(7)?
+        } else {
+            None
+        };
         Ok((
             Candidate {
                 id: r.get(0)?,
@@ -341,12 +494,20 @@ fn candidates(
     let mut out = Vec::new();
     for row in rows {
         let (mut c, raw) = row?;
-        if let Some(raw) = raw.map(zeroize::Zeroizing::new)
+        let raw = raw.map(zeroize::Zeroizing::new);
+        if need_text
+            && let Some(raw) = &raw
             && !c.encrypted
         {
-            c.text = crate::mime::summarize(&raw).ok().map(|s| s.search_text);
+            c.text = crate::mime::summarize(raw).ok().map(|s| s.search_text);
         }
-        out.push(c);
+        // Kopfzeilen auch bei verschlüsselten Nachrichten: der äußere Kopf
+        // stammt vom Server (Spam-/Virenprüfung), nicht aus dem Inhalt.
+        let headers = raw
+            .as_deref()
+            .filter(|_| need_headers)
+            .map(|r| header_block(r));
+        out.push((c, headers));
     }
     Ok(out)
 }
@@ -365,7 +526,7 @@ struct Work {
     hits: Vec<Hit>,
 }
 
-fn plan(conn: &Connection, account: &str, cands: &[Candidate]) -> Result<Work> {
+fn plan(conn: &Connection, account: &str, cands: &[(Candidate, Option<String>)]) -> Result<Work> {
     let rules: Vec<Rule> = list(conn)?
         .into_iter()
         .filter(|r| r.enabled && r.account_id == account)
@@ -375,8 +536,8 @@ fn plan(conn: &Connection, account: &str, cands: &[Candidate]) -> Result<Work> {
     for r in &rules {
         let ids: Vec<(i64, i64)> = cands
             .iter()
-            .filter(|m| !moved.contains(&m.id) && matches(r, m))
-            .map(|m| (m.folder_id, m.id))
+            .filter(|(m, h)| !moved.contains(&m.id) && matches_with(r, m, h.as_deref()))
+            .map(|(m, _)| (m.folder_id, m.id))
             .collect();
         if ids.is_empty() {
             continue;
@@ -530,10 +691,18 @@ async fn set_junk<D: Db>(
     Ok(())
 }
 
-fn needs_text(conn: &Connection, account: &str) -> Result<bool> {
-    Ok(list(conn)?.iter().any(|r| {
-        r.enabled && r.account_id == account && r.conditions.iter().any(|c| c.field == Field::Text)
-    }))
+/// Brauchen aktive Regeln des Kontos den Text bzw. den Kopf der Nachricht?
+fn needs(conn: &Connection, account: &str) -> Result<(bool, bool)> {
+    let rules = list(conn)?;
+    let any = |f: &dyn Fn(Field) -> bool| {
+        rules.iter().any(|r| {
+            r.enabled && r.account_id == account && r.conditions.iter().any(|c| f(c.field))
+        })
+    };
+    Ok((
+        any(&|f| f == Field::Text),
+        any(&|f| matches!(f, Field::SpamScore | Field::Virus)),
+    ))
 }
 
 fn has_rules(conn: &Connection, account: &str) -> Result<bool> {
@@ -554,7 +723,7 @@ pub async fn run_new<D: Db>(
         return Ok(RunReport::default());
     }
     let work = db.run(|c| {
-        let text = needs_text(c, account)?;
+        let text = needs(c, account)?;
         let cands = candidates(
             c,
             account,
@@ -577,7 +746,7 @@ pub async fn run_folder<D: Db>(
 ) -> Result<RunReport> {
     let work = db.run(|c| {
         folder_of(c, account, folder_id)?;
-        let text = needs_text(c, account)?;
+        let text = needs(c, account)?;
         let cands = candidates(c, account, "folder_id = ?2", folder_id, text)?;
         plan(c, account, &cands)
     })?;

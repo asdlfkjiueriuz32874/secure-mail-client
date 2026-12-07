@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dav-open-link"
+description = "Enables the dav_open_link command without any pre-configured scope."
+commands.allow = ["dav_open_link"]
+
+[[permission]]
+identifier = "deny-dav-open-link"
+description = "Denies the dav_open_link command without any pre-configured scope."
+commands.deny = ["dav_open_link"]
