@@ -10,6 +10,7 @@
   //   die zuletzt gewählte Nachricht im Tresor.
   import { onMount, tick } from "svelte";
   import { DwellTimer, READ_AFTER_MS } from "./dwell";
+  import { htmlDefault, loadHtmlDefault } from "./htmlDefault.svelte";
   import { labelColor } from "./davcolors";
   import { loadReadAfter, readAfter } from "./readAfter.svelte";
   import PasswordPrompt from "./PasswordPrompt.svelte";
@@ -656,6 +657,7 @@
   }
 
   onMount(() => {
+    void loadHtmlDefault();
     void guard(async () => {
       await loadAccounts();
       await loadLabels();
@@ -960,6 +962,7 @@
               ? (loadImages) => api.htmlView(at!.accountId, openId!, loadImages)
               : undefined}
             onOpenLink={(token, number) => api.openLink(token, number)}
+            htmlDefault={htmlDefault.on}
             onAutocryptImport={at && openId !== null
               ? async () => void (await api.autocryptImport(at!.accountId, openId!))
               : undefined}

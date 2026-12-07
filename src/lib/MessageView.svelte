@@ -21,6 +21,7 @@
     onOpenLink,
     onWriteTo,
     onAutocryptImport,
+    htmlDefault = false,
   }: {
     result: ReadResult;
     onExport?: (index: number) => Promise<ExportResult>;
@@ -36,6 +37,9 @@
     onWriteTo?: (address: string) => void;
     /** Autocrypt-Schlüssel der Nachricht übernehmen (nach Bestätigung). */
     onAutocryptImport?: () => Promise<void>;
+    /** HTML-Fassung beim Öffnen automatisch zeigen (Feature 31; ohne
+     *  fremde Bilder). Standard aus. */
+    htmlDefault?: boolean;
   } = $props();
 
   // Autocrypt: nur Anzeige; übernommen wird erst nach „Prüfen …“ und
@@ -77,6 +81,10 @@
         confirmLink = null;
         acConfirm = false;
         acDone = false;
+        // Feature 31: auf Wunsch gleich die HTML-Ansicht (Bilder nie automatisch).
+        if (htmlDefault && result.state === "ok" && result.view?.hasHtml && !result.crypto?.decryptError && onHtml) {
+          void showHtml(false);
+        }
       });
     }
   });
@@ -86,10 +94,15 @@
     htmlBusy = true;
     htmlError = "";
     confirmLink = null;
+    // Ergebnis nur für die Nachricht übernehmen, für die es angefordert wurde.
+    const forResult = result;
     try {
-      html = await onHtml(loadImages);
+      const view = await onHtml(loadImages);
+      if (result !== forResult) return;
+      html = view;
       mode = "html";
     } catch (e) {
+      if (result !== forResult) return;
       htmlError = typeof e === "string" ? e : "Die HTML-Fassung kann nicht angezeigt werden.";
       mode = "text";
     } finally {

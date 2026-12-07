@@ -469,6 +469,9 @@ export const suggestAddresses = (query: string) => invoke<AddressSuggestion[]>("
 export const autostartGet = () => invoke<boolean>("autostart_get");
 export const autostartSet = (on: boolean) => invoke<boolean>("autostart_set", { on });
 export const trayAvailable = () => invoke<boolean>("tray_available");
+/** HTML-Fassung standardmäßig anzeigen (Feature 31, Standard aus). */
+export const htmlDefaultGet = () => invoke<boolean>("html_default_get");
+export const htmlDefaultSet = (on: boolean) => invoke<boolean>("html_default_set", { on });
 /** Verweildauer bis „gelesen“ in Sekunden (1, 2, 3 oder 5; Standard 3). */
 export const READ_AFTER_CHOICES = [1, 2, 3, 5] as const;
 export const readAfterGet = () => invoke<number>("read_after_get");
