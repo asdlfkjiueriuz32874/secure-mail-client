@@ -520,8 +520,14 @@ pub struct ContactView {
     pub keys: Vec<ContactKeyView>,
 }
 
+// `rename_all` benennt nur die Varianten um; die Felder der Varianten
+// braucht die Oberfläche ebenfalls in camelCase (`collectionId`, #132).
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 pub enum ItemView {
     Event {
         id: i64,

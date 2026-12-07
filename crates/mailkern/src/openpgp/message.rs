@@ -34,8 +34,13 @@ use crate::error::{Error, Result};
 pub const MAX_PLAINTEXT: usize = crate::mime::MAX_MESSAGE;
 
 /// Ergebnis einer Signaturprüfung, für die Anzeige außerhalb des Inhalts.
+// Felder der Varianten ebenfalls camelCase (`senderMatches`, #132).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 pub enum Signature {
     /// Gültig; `sender_matches`: Absenderadresse gehört zum Schlüssel.
     Good {
