@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-unified-inbox"
+description = "Enables the list_unified_inbox command without any pre-configured scope."
+commands.allow = ["list_unified_inbox"]
+
+[[permission]]
+identifier = "deny-list-unified-inbox"
+description = "Denies the list_unified_inbox command without any pre-configured scope."
+commands.deny = ["list_unified_inbox"]

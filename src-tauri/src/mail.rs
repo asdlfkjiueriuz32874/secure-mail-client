@@ -92,6 +92,18 @@ pub(crate) async fn run_sync(
     state: &AppState,
     account_id: &str,
 ) -> CmdResult<Report> {
+    run_sync_scoped(app, state, account_id, None).await
+}
+
+/// Abgleich eines Kontos; mit `only` nur dieses Ordners (Feature 39,
+/// „Ordner abgleichen“). Ein einzelner Ordner zählt nicht als vollständiger
+/// Abgleich (Zeitpunkt „zuletzt abgeglichen“ bleibt).
+pub(crate) async fn run_sync_scoped(
+    app: &AppHandle,
+    state: &AppState,
+    account_id: &str,
+    only: Option<i64>,
+) -> CmdResult<Report> {
     if !state.running.start(account_id) {
         return Err("Für dieses Konto läuft bereits ein Abgleich.".into());
     }
@@ -118,7 +130,10 @@ pub(crate) async fn run_sync(
         let mark = db.run(|c| store::inbox_mark(c, account_id)).ok().flatten();
         let report = crate::cancellable(state, async {
             let mut s = imap::connect(&acc.imap, &acc.username, &password, &state.trust).await?;
-            let r = sync::sync_account(&mut s, &acc.id, &db).await;
+            let r = match only {
+                None => sync::sync_account(&mut s, &acc.id, &db).await,
+                Some(folder) => sync::sync_single_folder(&mut s, &acc.id, folder, &db).await,
+            };
             // Regeln für neue Nachrichten im Posteingang (nicht beim ersten
             // Abgleich). Fehler stehen im Regelprotokoll, der Abgleich gilt.
             if r.is_ok()
@@ -144,7 +159,9 @@ pub(crate) async fn run_sync(
         {
             crate::notify::new_mail(app, &acc.name, total, &list);
         }
-        let _ = db.run(|c| account::set_last_sync(c, account_id, now()));
+        if only.is_none() {
+            let _ = db.run(|c| account::set_last_sync(c, account_id, now()));
+        }
         Ok(report)
     }
     .await;
@@ -340,6 +357,93 @@ pub async fn sync_account(
         let _ = crate::outbox::process(&app2, &st, &account_id).await;
     });
     r
+}
+
+/// Nur einen Ordner abgleichen (Kontextmenü, Feature 39).
+#[tauri::command]
+pub async fn sync_folder(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    folder_id: i64,
+) -> CmdResult<Report> {
+    run_sync_scoped(&app, &state, &account_id, Some(folder_id)).await
+}
+
+/// Posteingänge aller Konten (Feature 39).
+#[tauri::command]
+pub fn list_unified_inbox(
+    state: State<'_, Arc<AppState>>,
+    offset: u32,
+    limit: u32,
+) -> CmdResult<Vec<store::UnifiedRow>> {
+    db(&state)?
+        .run(|c| store::list_unified_inbox(c, offset, limit))
+        .map_err(kern)
+}
+
+/// Alle Nachrichten eines Ordners als gelesen markieren: lokal sofort,
+/// Server über die vorgemerkten Markierungen (Feature 39).
+#[tauri::command]
+pub fn mark_folder_read(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    folder_id: i64,
+) -> CmdResult<usize> {
+    let db = db(&state)?;
+    let n = db
+        .run(|c| store::mark_folder_seen(c, &account_id, folder_id))
+        .map_err(kern)?;
+    if n > 0 {
+        let (app, id) = (app.clone(), account_id.clone());
+        tauri::async_runtime::spawn(async move {
+            let st = tauri::Manager::state::<Arc<AppState>>(&app);
+            let _ = push_flags(&st, &id).await;
+        });
+    }
+    Ok(n)
+}
+
+/// Favoriten-Ordner (Feature 39).
+#[tauri::command]
+pub fn favorites_get(
+    state: State<'_, Arc<AppState>>,
+) -> CmdResult<Vec<mailkern::favorites::Favorite>> {
+    db(&state)?
+        .run(|c| mailkern::favorites::list(c))
+        .map_err(kern)
+}
+
+#[tauri::command]
+pub fn favorites_set(
+    state: State<'_, Arc<AppState>>,
+    favorites: Vec<mailkern::favorites::Favorite>,
+) -> CmdResult<Vec<mailkern::favorites::Favorite>> {
+    db(&state)?
+        .run(|c| mailkern::favorites::set(c, &favorites))
+        .map_err(kern)
+}
+
+/// Kontofarben (Feature 39), nur auf diesem Gerät.
+#[tauri::command]
+pub fn account_colors_get(
+    state: State<'_, Arc<AppState>>,
+) -> CmdResult<std::collections::BTreeMap<String, String>> {
+    db(&state)?
+        .run(|c| mailkern::favorites::colors(c))
+        .map_err(kern)
+}
+
+#[tauri::command]
+pub fn account_color_set(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    color: Option<String>,
+) -> CmdResult<std::collections::BTreeMap<String, String>> {
+    db(&state)?
+        .run(|c| mailkern::favorites::set_color(c, &account_id, color.as_deref()))
+        .map_err(kern)
 }
 
 #[tauri::command]

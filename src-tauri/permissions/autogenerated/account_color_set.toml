@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-account-color-set"
+description = "Enables the account_color_set command without any pre-configured scope."
+commands.allow = ["account_color_set"]
+
+[[permission]]
+identifier = "deny-account-color-set"
+description = "Denies the account_color_set command without any pre-configured scope."
+commands.deny = ["account_color_set"]
