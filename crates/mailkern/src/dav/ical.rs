@@ -1507,6 +1507,461 @@ pub fn update_contact(raw: &str, input: &ContactInput, now: i64) -> Result<Strin
 }
 
 // ---------------------------------------------------------------------------
+// Serien bearbeiten (Feature 36)
+
+/// Häufigkeit einer einfachen Wiederholung.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Freq {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+impl Freq {
+    fn as_str(self) -> &'static str {
+        match self {
+            Freq::Daily => "DAILY",
+            Freq::Weekly => "WEEKLY",
+            Freq::Monthly => "MONTHLY",
+            Freq::Yearly => "YEARLY",
+        }
+    }
+}
+
+/// Ende einer Wiederholung.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum RecurrenceEnd {
+    Never,
+    /// Letzter Tag (einschließlich), `YYYY-MM-DD`.
+    Until {
+        date: String,
+    },
+    Count {
+        count: u32,
+    },
+}
+
+/// Einfache Wiederholung, wie sie der Termin-Editor anbietet.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recurrence {
+    pub freq: Freq,
+    pub interval: u32,
+    pub end: RecurrenceEnd,
+}
+
+/// Wiederholung eines Termins für die Anzeige.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecurrenceInfo {
+    /// Einfache Regel; `None` bei fremden, komplexeren Regeln.
+    pub rule: Option<Recurrence>,
+    /// Geänderte oder abgesagte Einzeltermine vorhanden.
+    pub exceptions: bool,
+}
+
+/// Was beim Speichern eines wiederkehrenden Termins geändert wird.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditScope {
+    /// Haupttermin (alle Vorkommen).
+    Series,
+    /// Nur das Vorkommen mit diesem Beginn (Sekunden).
+    Occurrence { start: i64 },
+}
+
+fn invalid(m: &'static str) -> Error {
+    Error::InvalidInput(m)
+}
+
+/// Einfache Regel aus einem RRULE-Wert (nur FREQ, INTERVAL, COUNT/UNTIL).
+fn simple_rule(v: &str) -> Option<Recurrence> {
+    let (mut freq, mut interval, mut end) = (None, 1u32, RecurrenceEnd::Never);
+    for part in v.split(';').filter(|p| !p.is_empty()) {
+        let (k, val) = part.split_once('=')?;
+        match k.to_ascii_uppercase().as_str() {
+            "FREQ" => {
+                freq = Some(match val.to_ascii_uppercase().as_str() {
+                    "DAILY" => Freq::Daily,
+                    "WEEKLY" => Freq::Weekly,
+                    "MONTHLY" => Freq::Monthly,
+                    "YEARLY" => Freq::Yearly,
+                    _ => return None,
+                })
+            }
+            "INTERVAL" => interval = val.parse().ok().filter(|n| (1..=99).contains(n))?,
+            "COUNT" if end == RecurrenceEnd::Never => {
+                end = RecurrenceEnd::Count {
+                    count: val.parse().ok().filter(|n| (1..=999).contains(n))?,
+                }
+            }
+            "UNTIL" if end == RecurrenceEnd::Never => {
+                let w = When::parse(&Line::new("UNTIL", val))?;
+                end = RecurrenceEnd::Until {
+                    date: w.civil().date().strftime("%Y-%m-%d").to_string(),
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(Recurrence {
+        freq: freq?,
+        interval,
+        end,
+    })
+}
+
+/// Wiederholung des Haupttermins; `None` bei einmaligen Terminen.
+pub fn recurrence_info(raw: &str) -> Option<RecurrenceInfo> {
+    let e = event(raw).ok()?;
+    let rr = e.rrule.as_deref()?;
+    Some(RecurrenceInfo {
+        rule: simple_rule(rr),
+        exceptions: e.overrides || !e.exdates.is_empty(),
+    })
+}
+
+/// RRULE-Wert zu einer einfachen Regel (geprüft).
+fn rrule_value(r: &Recurrence, start: &When) -> Result<String> {
+    if !(1..=99).contains(&r.interval) {
+        return Err(invalid("Wiederholung: Intervall 1 bis 99"));
+    }
+    let mut v = format!("FREQ={}", r.freq.as_str());
+    if r.interval > 1 {
+        v.push_str(&format!(";INTERVAL={}", r.interval));
+    }
+    match &r.end {
+        RecurrenceEnd::Never => {}
+        RecurrenceEnd::Count { count } => {
+            if !(1..=999).contains(count) {
+                return Err(invalid("Wiederholung: 1 bis 999 Termine"));
+            }
+            v.push_str(&format!(";COUNT={count}"));
+        }
+        RecurrenceEnd::Until { date } => {
+            let d =
+                Date::strptime("%Y-%m-%d", date).map_err(|_| invalid("Enddatum ist ungültig"))?;
+            if d < start.civil().date() {
+                return Err(invalid("Das Ende der Wiederholung liegt vor dem Beginn"));
+            }
+            // RFC 5545: UNTIL wie DTSTART als Datum, sonst in UTC.
+            let until = match start {
+                When::Date(_) => d.strftime("%Y%m%d").to_string(),
+                _ => format!("{}T235959Z", d.strftime("%Y%m%d")),
+            };
+            v.push_str(&format!(";UNTIL={until}"));
+        }
+    }
+    Ok(v)
+}
+
+/// Wert einer Zeitangabe im Format ihrer Art.
+fn when_value(w: &When) -> String {
+    match w {
+        When::Date(d) => d.strftime("%Y%m%d").to_string(),
+        When::Utc(t) => utc_stamp(t.as_second()),
+        When::Zoned(n, _) | When::Floating(n) => n.strftime("%Y%m%dT%H%M%S").to_string(),
+    }
+}
+
+/// Zeitpunkt `t` (Sekunden) in der Darstellung von `like` (gleiche Art und
+/// Zeitzone); Ortszeit nach `local` bei Ortszeit-Terminen.
+fn when_like(like: &When, t: i64, local: &TimeZone) -> Option<When> {
+    let ts = Timestamp::from_second(t).ok()?;
+    Some(match like {
+        When::Date(_) => When::Date(local.to_datetime(ts).date()),
+        When::Utc(_) => When::Utc(ts),
+        When::Zoned(_, tz) => When::Zoned(tz.to_datetime(ts), tz.clone()),
+        When::Floating(_) => When::Floating(local.to_datetime(ts)),
+    })
+}
+
+/// Zeile mit Zeitangabe(n) um `delta` (Ortszeit der Angabe) verschieben;
+/// Parameter (TZID, VALUE) bleiben.
+fn shift_line(l: &Line, delta: SignedDuration) -> Line {
+    let mut out = l.clone();
+    let values: Vec<String> = l
+        .value
+        .split(',')
+        .map(|v| {
+            let mut one = l.clone();
+            one.value = v.to_owned();
+            When::parse(&one)
+                .and_then(|w| {
+                    let n = w.civil().checked_add(delta).ok()?;
+                    Some(when_value(&w.with_civil(n)))
+                })
+                .unwrap_or_else(|| v.to_owned())
+        })
+        .collect();
+    out.value = values.join(",");
+    out
+}
+
+/// Bereiche der Ausnahmen (`VEVENT` mit `RECURRENCE-ID`).
+fn override_ranges(lines: &[Line]) -> Vec<(usize, usize)> {
+    component_ranges(lines, "VEVENT")
+        .into_iter()
+        .filter(|r| get(&own_lines(lines, *r), "RECURRENCE-ID").is_some())
+        .collect()
+}
+
+/// Titel, Ort und Notiz eines Bereichs setzen (leer: entfernen).
+fn set_texts(lines: &mut Vec<Line>, range: (usize, usize), input: &EventInput) {
+    let names = ["SUMMARY", "LOCATION", "DESCRIPTION"];
+    let remove: Vec<usize> = own_lines(lines, range)
+        .iter()
+        .filter(|(_, l)| names.contains(&l.name.as_str()))
+        .map(|(i, _)| *i)
+        .collect();
+    for i in remove.into_iter().rev() {
+        lines.remove(i);
+    }
+    let mut add = vec![Line::new("SUMMARY", &escape(input.summary.trim()))];
+    for (n, v) in [
+        ("LOCATION", &input.location),
+        ("DESCRIPTION", &input.description),
+    ] {
+        if !v.trim().is_empty() {
+            add.push(Line::new(n, &escape(v.trim())));
+        }
+    }
+    // Nach BEGIN:VEVENT einfügen (Bereich hat sich ggf. verkürzt).
+    let at = range.0 + 1;
+    lines.splice(at..at, add);
+}
+
+/// Neue DTSTART/DTEND in der Darstellung des bisherigen Beginns.
+fn timing_like(
+    start: &When,
+    timing: &Timing,
+    local: &TimeZone,
+    params: &[(String, String)],
+) -> Result<Vec<Line>> {
+    match (timing, start) {
+        (Timing::AllDay { .. }, When::Date(_)) => Ok(timing_lines(timing)),
+        (Timing::AllDay { .. }, _) | (Timing::Timed { .. }, When::Date(_)) => {
+            Err(invalid("Bei Serien lässt sich „ganztägig“ nicht umstellen"))
+        }
+        (Timing::Timed { start: s, end: e }, like) => {
+            let (Some(ws), Some(we)) = (when_like(like, *s, local), when_like(like, *e, local))
+            else {
+                return Err(invalid("Zeitangabe ist ungültig"));
+            };
+            let mk = |name: &str, w: &When| {
+                let mut l = Line::new(name, &when_value(w));
+                if matches!(w, When::Zoned(..)) {
+                    l.params = params.to_vec();
+                }
+                l
+            };
+            Ok(vec![mk("DTSTART", &ws), mk("DTEND", &we)])
+        }
+    }
+}
+
+/// Ändert den Haupttermin einer Serie bzw. wandelt einen einmaligen Termin
+/// in eine Serie um. `recurrence`: `None` = Wiederholung unverändert,
+/// `Some(None)` = keine Wiederholung mehr (Ausnahmen entfallen),
+/// `Some(Some(r))` = neue Regel. Verschiebt sich der Beginn, werden
+/// Ausnahmen (RECURRENCE-ID) und EXDATE um denselben Betrag mitverschoben.
+pub fn edit_series(
+    raw: &str,
+    input: &EventInput,
+    recurrence: Option<Option<Recurrence>>,
+    local: &TimeZone,
+    now: i64,
+) -> Result<String> {
+    input.validate()?;
+    let current = event(raw)?;
+    let mut lines = parse(raw)?;
+    let start_line = get(
+        &own_lines(&lines, master(&lines, true).ok_or(Error::Unparsable)?),
+        "DTSTART",
+    )
+    .cloned()
+    .ok_or(Error::Unparsable)?;
+    let new_timing = timing_like(&current.start, &input.timing, local, &start_line.params)?;
+    let new_start = When::parse(&new_timing[0]).ok_or(Error::Unparsable)?;
+    let delta = new_start.civil().duration_since(current.start.civil());
+
+    // Titel, Ort, Notiz des Haupttermins.
+    let m = master(&lines, true).ok_or(Error::Unparsable)?;
+    set_texts(&mut lines, m, input);
+    // Zeit.
+    let m = master(&lines, true).ok_or(Error::Unparsable)?;
+    if delta != SignedDuration::ZERO || when_value(&new_start) != when_value(&current.start) || {
+        let old_end = get(&own_lines(&lines, m), "DTEND").and_then(When::parse);
+        old_end.map(|w| when_value(&w)) != When::parse(&new_timing[1]).map(|w| when_value(&w))
+    } {
+        replace_field(
+            &mut lines,
+            true,
+            &["DTSTART", "DTEND", "DURATION"],
+            &new_timing,
+        )
+        .ok_or(Error::Unparsable)?;
+    }
+    if delta != SignedDuration::ZERO {
+        // EXDATE des Haupttermins und RECURRENCE-ID der Ausnahmen.
+        let m = master(&lines, true).ok_or(Error::Unparsable)?;
+        let ex: Vec<usize> = own_lines(&lines, m)
+            .iter()
+            .filter(|(_, l)| l.name == "EXDATE")
+            .map(|(i, _)| *i)
+            .collect();
+        for i in ex {
+            lines[i] = shift_line(&lines[i], delta);
+        }
+        for r in override_ranges(&lines) {
+            let rid: Vec<usize> = own_lines(&lines, r)
+                .iter()
+                .filter(|(_, l)| l.name == "RECURRENCE-ID")
+                .map(|(i, _)| *i)
+                .collect();
+            for i in rid {
+                lines[i] = shift_line(&lines[i], delta);
+            }
+        }
+    }
+    // Wiederholung.
+    match recurrence {
+        None => {}
+        Some(Some(r)) => {
+            let v = rrule_value(&r, &new_start)?;
+            replace_field(&mut lines, true, &["RRULE"], &[Line::new("RRULE", &v)])
+                .ok_or(Error::Unparsable)?;
+        }
+        Some(None) => {
+            replace_field(&mut lines, true, &["RRULE", "RDATE", "EXDATE"], &[])
+                .ok_or(Error::Unparsable)?;
+            for (s, e) in override_ranges(&lines).into_iter().rev() {
+                lines.drain(s..=e);
+            }
+        }
+    }
+    touch(&mut lines, true, now).ok_or(Error::Unparsable)?;
+    Ok(write(&lines))
+}
+
+/// Ändert nur ein Vorkommen einer Serie (Ausnahme mit RECURRENCE-ID; eine
+/// vorhandene Ausnahme wird überschrieben). `start`: Beginn des Vorkommens,
+/// wie der Kalender es zeigt (auch einer schon verschobenen Ausnahme).
+pub fn edit_occurrence(
+    raw: &str,
+    start: i64,
+    input: &EventInput,
+    local: &TimeZone,
+    now: i64,
+) -> Result<String> {
+    input.validate()?;
+    let current = event(raw)?;
+    if !current.recurring() {
+        return Err(invalid("Kein wiederkehrender Termin"));
+    }
+    if current.all_day() != matches!(input.timing, Timing::AllDay { .. }) {
+        return Err(invalid("Bei Serien lässt sich „ganztägig“ nicht umstellen"));
+    }
+    // Ursprünglicher Beginn (RECURRENCE-ID) des Vorkommens.
+    let rid = match current
+        .moved
+        .iter()
+        .find(|m| m.start.epoch(local) == start || m.recurrence_id.epoch(local) == start)
+    {
+        Some(m) => m.recurrence_id.clone(),
+        None => {
+            let (occ, _) = series(&current, start, start + 1, local);
+            if !occ.iter().any(|o| o.start == start) {
+                return Err(Error::NotFound);
+            }
+            when_like(&current.start, start, local).ok_or(Error::Unparsable)?
+        }
+    };
+    let mut lines = parse(raw)?;
+    let m = master(&lines, true).ok_or(Error::Unparsable)?;
+    let start_params = get(&own_lines(&lines, m), "DTSTART")
+        .map(|l| l.params.clone())
+        .unwrap_or_default();
+    let mut rid_line = Line::new("RECURRENCE-ID", &when_value(&rid));
+    if !matches!(rid, When::Utc(_)) {
+        rid_line.params = start_params;
+    }
+    let seq = own_lines(&lines, m)
+        .iter()
+        .find(|(_, l)| l.name == "SEQUENCE")
+        .and_then(|(_, l)| l.value.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+        + 1;
+    let fresh = |lines: &[Line], range: (usize, usize)| -> Vec<Line> {
+        // Haupttermin bzw. alte Ausnahme ohne Zeit-, Text-, Regel- und
+        // Verwaltungsfelder; Unterkomponenten (VALARM) bleiben.
+        let drop = [
+            "RRULE",
+            "RDATE",
+            "EXDATE",
+            "EXRULE",
+            "DTSTART",
+            "DTEND",
+            "DURATION",
+            "SUMMARY",
+            "LOCATION",
+            "DESCRIPTION",
+            "RECURRENCE-ID",
+            "DTSTAMP",
+            "LAST-MODIFIED",
+            "SEQUENCE",
+        ];
+        let own: Vec<usize> = own_lines(lines, range)
+            .iter()
+            .filter(|(_, l)| drop.contains(&l.name.as_str()))
+            .map(|(i, _)| *i)
+            .collect();
+        let mut body: Vec<Line> = lines[range.0 + 1..range.1]
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| !own.contains(&(range.0 + 1 + k)))
+            .map(|(_, l)| l.clone())
+            .collect();
+        let mut head = vec![Line::new("BEGIN", "VEVENT"), rid_line.clone()];
+        head.extend(timing_lines(&input.timing));
+        head.push(Line::new("SUMMARY", &escape(input.summary.trim())));
+        for (n, v) in [
+            ("LOCATION", &input.location),
+            ("DESCRIPTION", &input.description),
+        ] {
+            if !v.trim().is_empty() {
+                head.push(Line::new(n, &escape(v.trim())));
+            }
+        }
+        head.push(Line::new("DTSTAMP", &utc_stamp(now)));
+        head.push(Line::new("LAST-MODIFIED", &utc_stamp(now)));
+        head.push(Line::new("SEQUENCE", &seq.to_string()));
+        head.append(&mut body);
+        head.push(Line::new("END", "VEVENT"));
+        head
+    };
+    let existing = override_ranges(&lines).into_iter().find(|r| {
+        get(&own_lines(&lines, *r), "RECURRENCE-ID")
+            .and_then(When::parse)
+            .is_some_and(|w| w.epoch(local) == rid.epoch(local))
+    });
+    match existing {
+        Some(r) => {
+            let new = fresh(&lines, r);
+            lines.splice(r.0..=r.1, new);
+        }
+        None => {
+            let new = fresh(&lines, m);
+            let at = m.1 + 1;
+            lines.splice(at..at, new);
+        }
+    }
+    Ok(write(&lines))
+}
+
+// ---------------------------------------------------------------------------
 // Erinnerungen (VALARM)
 
 /// Auslöser einer Erinnerung.

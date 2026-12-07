@@ -8,9 +8,12 @@
   import Icon from "./Icon.svelte";
   import RecipientInput from "./RecipientInput.svelte";
   import { collectionColor } from "./davcolors";
+  import { loadSeriesEdit, seriesEdit } from "./seriesEdit.svelte";
+  import { tick } from "svelte";
 
   let {
     itemId,
+    occurrence = null,
     day,
     slot = null,
     calendars,
@@ -19,6 +22,8 @@
     onnotice = () => {},
   }: {
     itemId: number | null;
+    /** Angeklicktes Vorkommen eines wiederkehrenden Termins (Kalender). */
+    occurrence?: api.EventOccurrence | null;
     day: Date | null;
     /** Neuer Termin: vorgegebener Zeitraum (Klick/Ziehen im Kalender). */
     slot?: { start: Date; end: Date } | null;
@@ -75,6 +80,72 @@
     !!item?.server?.organizer && (item.server.attendees?.length ?? 0) > 0 && ownEmails.includes(item.server.organizer.email),
   );
 
+  // Serien (Feature 36, Einstellung „Serientermine“, Standard aus).
+  void loadSeriesEdit();
+  let scope = $state<"series" | "occurrence">("series");
+  let askScope = $state(false);
+  let scopeBox = $state<HTMLDivElement | null>(null);
+  let repFreq = $state<api.RecurrenceFreq | "" | "custom">("");
+  let repInitFreq = $state<api.RecurrenceFreq | "" | "custom">("");
+  let repInterval = $state<number | null>(1);
+  let repEnd = $state<"never" | "until" | "count">("never");
+  let repUntil = $state("");
+  let repCount = $state<number | null>(10);
+  let repStart = $state("");
+  const recurringItem = $derived(!!item?.server?.recurring);
+  const occEditable = $derived(!!occurrence && !occurrence.partial && occurrence.itemId === item?.id);
+  const repUnit = $derived(api.RECURRENCE_FREQS.find((f) => f.id === repFreq)?.unit[1] ?? "");
+  const repKey = () => JSON.stringify([repFreq, repInterval, repEnd, repUntil, repCount]);
+
+  function fillRepeat(info: api.RecurrenceInfo | null | undefined) {
+    const r = info?.rule ?? null;
+    repFreq = info && !r ? "custom" : (r?.freq ?? "");
+    repInitFreq = repFreq;
+    repInterval = r?.interval ?? 1;
+    repEnd = r?.end.kind ?? "never";
+    repUntil = r?.end.kind === "until" ? r.end.date : "";
+    repCount = r?.end.kind === "count" ? r.end.count : 10;
+    repStart = repKey();
+  }
+
+  /** Wiederholung als Text, z. B. „alle 2 Wochen, 3 Termine“. */
+  function repeatLabel(r: api.Recurrence): string {
+    const f = api.RECURRENCE_FREQS.find((x) => x.id === r.freq);
+    let t = r.interval > 1 ? `alle ${r.interval} ${f?.unit[1] ?? ""}` : (f?.label.toLowerCase() ?? "");
+    if (r.end.kind === "until") {
+      const [y, m, d] = r.end.date.split("-");
+      t += `, bis ${d}.${m}.${y}`;
+    } else if (r.end.kind === "count") t += `, ${r.end.count} Termine`;
+    return t;
+  }
+
+  /** Geänderte Wiederholung; `undefined` = unverändert, `null` = ungültig. */
+  function recurrenceChange(): api.RecurrenceChange | undefined | null {
+    if (!seriesEdit.on || scope === "occurrence" || repKey() === repStart || repFreq === "custom") return undefined;
+    if (repFreq === "") return recurringItem ? { kind: "none" } : undefined;
+    const interval = Math.trunc(Number(repInterval));
+    if (!(interval >= 1 && interval <= 99)) {
+      error = "Wiederholung: Intervall 1 bis 99.";
+      return null;
+    }
+    let end: api.RecurrenceEnd = { kind: "never" };
+    if (repEnd === "until") {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(repUntil) || repUntil < sDate) {
+        error = "Das Ende der Wiederholung liegt vor dem Beginn.";
+        return null;
+      }
+      end = { kind: "until", date: repUntil };
+    } else if (repEnd === "count") {
+      const c = Math.trunc(Number(repCount));
+      if (!(c >= 1 && c <= 999)) {
+        error = "Wiederholung: 1 bis 999 Termine.";
+        return null;
+      }
+      end = { kind: "count", count: c };
+    }
+    return { kind: "set", rule: { freq: repFreq, interval, end } };
+  }
+
   // Abonnierte Kalender sind nur lesbar: nie Ziel für neue Termine.
   const writable = $derived(calendars.filter((c) => c.enabled && !c.readonly));
   const calendar = $derived(item ? calendars.find((c) => c.id === item!.collectionId) : undefined);
@@ -110,6 +181,8 @@
 
   $effect(() => {
     confirmDelete = false;
+    askScope = false;
+    scope = "series";
     if (itemId !== null) {
       editing = false;
       item = null;
@@ -131,6 +204,7 @@
       }
       collectionId = writable[0]?.id ?? null;
       orgAccount = null;
+      fillRepeat(null);
     }
   });
 
@@ -147,10 +221,65 @@
   });
 
   function startEdit() {
-    if (!item?.server || item.server.recurring) return;
+    if (!item?.server || item.mine) return;
+    if (item.server.recurring) {
+      if (!seriesEdit.on) return;
+      askScope = true;
+      void tick().then(() => scopeBox?.querySelector<HTMLButtonElement>("button")?.focus());
+      return;
+    }
+    scope = "series";
     fill(item.server);
+    fillRepeat(null);
     editing = true;
   }
+
+  /** Nach der Frage „nur dieser Termin“ oder „ganze Serie“. */
+  function chooseScope(s: "series" | "occurrence") {
+    const v = item?.server;
+    if (!v) return;
+    askScope = false;
+    scope = s === "occurrence" && occEditable ? "occurrence" : "series";
+    fill(v);
+    fillRepeat(v.recurrence);
+    if (scope === "occurrence" && occurrence) {
+      summary = occurrence.title;
+      location = occurrence.location;
+      const st = new Date(occurrence.start * 1000);
+      const en = new Date(occurrence.end * 1000);
+      sDate = isoDate(st);
+      if (v.allDay) {
+        eDate = isoDate(occurrence.end > occurrence.start ? addDays(en, -1) : st);
+      } else {
+        sTime = isoTime(st);
+        eDate = isoDate(en);
+        eTime = isoTime(en);
+      }
+    }
+    editing = true;
+  }
+
+  function cancelScope() {
+    askScope = false;
+    void tick().then(() => document.querySelector<HTMLElement>('[data-testid="termin-bearbeiten"]')?.focus());
+  }
+
+  function escScope(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      cancelScope();
+    }
+  }
+
+  function cancelEdit() {
+    if (!item) return onclose();
+    editing = false;
+    scope = "series";
+  }
+
+  const occLabel = $derived(
+    occurrence ? new Date(occurrence.start * 1000).toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "long" }) : "",
+  );
 
   function input(): api.EventInput | null {
     if (!summary.trim()) {
@@ -179,7 +308,8 @@
 
   /** Teilnehmer nur mitschicken, wenn sie geändert werden dürfen. */
   function invites(): Pick<api.EventInput, "attendees" | "organizerAccount"> {
-    if (!canInvite) return {};
+    // Teilnehmer gelten für die ganze Serie.
+    if (!canInvite || scope === "occurrence") return {};
     return { attendees: attendeeList, organizerAccount: item ? null : orgAccount };
   }
 
@@ -188,6 +318,13 @@
     info = "";
     const ev = input();
     if (!ev) return;
+    const rec = recurrenceChange();
+    if (rec === null) return;
+    if (item && recurringItem) {
+      ev.scope = scope === "occurrence" && occurrence ? { kind: "occurrence", start: occurrence.start } : { kind: "series" };
+    }
+    if (rec) ev.recurrence = rec;
+    if (ev.scope || ev.recurrence) ev.tz = api.localZone();
     const coll = item?.collectionId ?? collectionId;
     if (coll === null) {
       error = "Kein beschreibbarer Kalender vorhanden (abonnierte Kalender sind nur lesbar).";
@@ -195,9 +332,10 @@
     }
     busy = true;
     try {
-      const mailing = (ev.attendees?.length ?? 0) > 0 || removedAttendees > 0;
+      const mailing = (ev.attendees?.length ?? 0) > 0 || removedAttendees > 0 || (scope === "occurrence" && ownInvite);
       const r = await api.davSaveEvent(coll, item?.id ?? null, ev);
       editing = false;
+      scope = "series";
       onchanged(r.id);
       await load(r.id);
       info = api.outcomeText(r.outcome) + (mailing ? " Einladungen und Absagen liegen im Postausgang." : "");
@@ -287,8 +425,9 @@
         type="button"
         class="iconbtn"
         aria-label="Bearbeiten"
-        title={item.server?.recurring ? "Wiederkehrende Termine bearbeiten – folgt in einer späteren Etappe" : "Bearbeiten"}
-        aria-disabled={item.server?.recurring || !!item.mine ? "true" : undefined}
+        title={item.server?.recurring && !seriesEdit.on ? "Serientermine bearbeiten: in den Einstellungen unter „Kalender & Kontakte“ einschalten" : "Bearbeiten"}
+        aria-disabled={(item.server?.recurring && !seriesEdit.on) || !!item.mine ? "true" : undefined}
+        aria-expanded={item.server?.recurring && seriesEdit.on ? askScope : undefined}
         onclick={startEdit}
         data-testid="termin-bearbeiten"
       >
@@ -330,11 +469,36 @@
       </p>
     {/if}
 
+    {#if askScope && !editing}
+      <div
+        class="scope"
+        role="group"
+        aria-labelledby="serie-frage"
+        bind:this={scopeBox}
+        data-testid="serie-frage"
+      >
+        <p id="serie-frage" class="v-title">Wiederkehrenden Termin bearbeiten</p>
+        <div class="actions">
+          {#if occEditable}
+            <button type="button" onclick={() => chooseScope("occurrence")} onkeydown={escScope} data-testid="nur-dieser">Nur diesen Termin ({occLabel})</button>
+          {/if}
+          <button type="button" class:secondary={occEditable} onclick={() => chooseScope("series")} onkeydown={escScope} data-testid="ganze-serie">Ganze Serie</button>
+          <button type="button" class="secondary" onclick={cancelScope} onkeydown={escScope}>Abbrechen</button>
+        </div>
+        {#if occurrence?.partial}
+          <p class="hint">Diese Wiederholung lässt sich nur als ganze Serie bearbeiten.</p>
+        {:else if !occEditable}
+          <p class="hint">Einen einzelnen Termin wählst du im Kalender aus.</p>
+        {/if}
+      </div>
+    {/if}
+
     {#if editing}
       <form onsubmit={(e) => { e.preventDefault(); void save(); }}>
-        <h2>{item ? "Termin bearbeiten" : "Neuer Termin"}</h2>
+        <h2>{item ? (scope === "occurrence" ? `Nur diesen Termin bearbeiten (${occLabel})` : recurringItem ? "Serie bearbeiten" : "Termin bearbeiten") : "Neuer Termin"}</h2>
         <label>Titel <input bind:value={summary} maxlength="300" required data-testid="titel" /></label>
-        <label class="check"><input type="checkbox" bind:checked={allDay} /> Ganztägig</label>
+        <label class="check"><input type="checkbox" bind:checked={allDay} disabled={recurringItem} aria-describedby={recurringItem ? "ganztags-hinweis" : undefined} /> Ganztägig</label>
+        {#if recurringItem}<p class="hint" id="ganztags-hinweis">Bei Serien lässt sich „ganztägig“ nicht umstellen.</p>{/if}
         <div class="row">
           <label>Beginn <input type="date" bind:value={sDate} required data-testid="beginn-datum" /></label>
           {#if !allDay}<label>Uhrzeit <input type="time" bind:value={sTime} required data-testid="beginn-zeit" /></label>{/if}
@@ -345,7 +509,46 @@
         </div>
         <label>Ort <input bind:value={location} maxlength="300" /></label>
         <label>Notiz <textarea bind:value={description} rows="5" maxlength="10000"></textarea></label>
-        {#if canInvite}
+        {#if seriesEdit.on && scope !== "occurrence"}
+          <fieldset class="repeat" data-testid="wiederholung">
+            <legend>Wiederholung</legend>
+            <label>Wiederholen
+              <select bind:value={repFreq} data-testid="wiederholung-art">
+                <option value="">Nie (einmalig)</option>
+                {#if repInitFreq === "custom"}<option value="custom">Eigene Wiederholung (unverändert)</option>{/if}
+                {#each api.RECURRENCE_FREQS as f (f.id)}<option value={f.id}>{f.label}</option>{/each}
+              </select>
+            </label>
+            {#if repFreq && repFreq !== "custom"}
+              <div class="row">
+                <label>Alle ({repUnit})
+                  <input type="number" min="1" max="99" step="1" bind:value={repInterval} data-testid="wiederholung-intervall" />
+                </label>
+                <label>Ende
+                  <select bind:value={repEnd} data-testid="wiederholung-ende">
+                    <option value="never">Nie</option>
+                    <option value="until">Am Datum</option>
+                    <option value="count">Nach Anzahl</option>
+                  </select>
+                </label>
+              </div>
+              {#if repEnd === "until"}
+                <label>Letzter Tag <input type="date" bind:value={repUntil} min={sDate} data-testid="wiederholung-bis" /></label>
+              {:else if repEnd === "count"}
+                <label>Anzahl Termine <input type="number" min="1" max="999" step="1" bind:value={repCount} data-testid="wiederholung-anzahl" /></label>
+              {/if}
+            {/if}
+            {#if recurringItem && repFreq === "" && item?.server?.recurrence?.exceptions}
+              <p class="hint" data-testid="ausnahmen-hinweis">Ohne Wiederholung entfallen geänderte und abgesagte Einzeltermine.</p>
+            {/if}
+            {#if recurringItem && repFreq !== "" && repFreq !== repInitFreq && item?.server?.recurrence?.exceptions}
+              <p class="hint">Geänderte und abgesagte Einzeltermine bleiben an ihrem bisherigen Datum.</p>
+            {/if}
+          </fieldset>
+        {/if}
+        {#if scope === "occurrence"}
+          <p class="hint" data-testid="nur-dieser-hinweis">Änderungen gelten nur für diesen Termin; Teilnehmer und Wiederholung gelten für die ganze Serie.</p>
+        {:else if canInvite}
           <div class="invitees" data-testid="teilnehmer-feld">
             <RecipientInput label="Teilnehmer" bind:value={attendeesText} placeholder="name@example.org" testid="teilnehmer" chips />
             {#if attendeeList.length > 0 || removedAttendees > 0}
@@ -374,7 +577,7 @@
         {/if}
         <div class="actions">
           <button type="submit" disabled={busy}>{busy ? "Wird gespeichert …" : "Speichern"}</button>
-          <button type="button" class="secondary" onclick={() => (item ? (editing = false) : onclose())}>Abbrechen</button>
+          <button type="button" class="secondary" onclick={cancelEdit}>Abbrechen</button>
         </div>
         <p class="hint">Wird direkt auf dem Server gespeichert.</p>
       </form>
@@ -412,7 +615,9 @@
         <h1>{v.summary || "(ohne Titel)"}</h1>
         <p class="when">{whenLabel(v)}</p>
         {#if v.recurring}
-          <p class="pill"><Icon name="sync" size="s" /> Wiederkehrend – Bearbeiten folgt in einer späteren Etappe</p>
+          <p class="pill" data-testid="serie-hinweis">
+            <Icon name="sync" size="s" /> Wiederkehrend{v.recurrence?.rule ? ` – ${repeatLabel(v.recurrence.rule)}` : ""}{seriesEdit.on ? "" : " – nur lesbar"}
+          </p>
         {/if}
         {#if v.location}<p class="line"><Icon name="pin" size="s" /> {v.location}</p>{/if}
         {#if v.description}<pre class="desc">{v.description}</pre>{/if}
@@ -443,6 +648,32 @@
 </aside>
 
 <style>
+  .scope {
+    display: grid;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-m);
+  }
+  .scope .hint {
+    margin: 0;
+  }
+  .repeat {
+    display: grid;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-m);
+  }
+  .repeat legend {
+    padding: 0 var(--sp-1);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+  .repeat .hint {
+    margin: 0;
+  }
   .invitees {
     display: grid;
     gap: var(--sp-1);

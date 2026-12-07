@@ -496,6 +496,8 @@ pub struct EventView {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
     pub recurring: bool,
+    /// Wiederholung des Haupttermins (nur bei wiederkehrenden Terminen).
+    pub recurrence: Option<ical::RecurrenceInfo>,
     /// Organisator und Teilnehmer mit Status (leer ohne Teilnehmer).
     pub organizer: Option<invite::Person>,
     pub attendees: Vec<invite::Person>,
@@ -522,9 +524,9 @@ pub enum ItemView {
         collection_id: i64,
         /// Gültige Fassung; bei Konflikt die Serverfassung (`None`: auf dem
         /// Server gelöscht).
-        server: Option<EventView>,
+        server: Option<Box<EventView>>,
         /// Eigene Fassung, die nicht automatisch zusammengeführt werden konnte.
-        mine: Option<EventView>,
+        mine: Option<Box<EventView>>,
         /// Offene lokale Änderung (wartet auf den Server).
         pending: Option<Pending>,
         pending_error: Option<String>,
@@ -532,8 +534,8 @@ pub enum ItemView {
     Contact {
         id: i64,
         collection_id: i64,
-        server: Option<ContactView>,
-        mine: Option<ContactView>,
+        server: Option<Box<ContactView>>,
+        mine: Option<Box<ContactView>>,
         pending: Option<Pending>,
         pending_error: Option<String>,
     },
@@ -552,6 +554,7 @@ fn event_view(raw: &str, local: &jiff::tz::TimeZone) -> Option<EventView> {
         end_date: date(&e.end),
         all_day: e.all_day(),
         recurring: e.recurring(),
+        recurrence: ical::recurrence_info(raw),
         summary: e.summary,
         location: e.location,
         description: e.description,
@@ -646,19 +649,24 @@ pub fn view(item: &Item, local: &jiff::tz::TimeZone) -> ItemView {
         CollectionKind::Calendar => ItemView::Event {
             id: item.id,
             collection_id: item.collection.id,
-            server: current.and_then(|r| event_view(r, local)),
+            server: current.and_then(|r| event_view(r, local)).map(Box::new),
             mine: item
                 .conflict_raw
                 .as_deref()
-                .and_then(|r| event_view(r, local)),
+                .and_then(|r| event_view(r, local))
+                .map(Box::new),
             pending: item.pending,
             pending_error: item.pending_error.clone(),
         },
         CollectionKind::Addressbook => ItemView::Contact {
             id: item.id,
             collection_id: item.collection.id,
-            server: current.and_then(contact_view),
-            mine: item.conflict_raw.as_deref().and_then(contact_view),
+            server: current.and_then(contact_view).map(Box::new),
+            mine: item
+                .conflict_raw
+                .as_deref()
+                .and_then(contact_view)
+                .map(Box::new),
             pending: item.pending,
             pending_error: item.pending_error.clone(),
         },

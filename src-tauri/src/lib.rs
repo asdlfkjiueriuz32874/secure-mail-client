@@ -597,6 +597,8 @@ pub fn run() {
             ui::ui_selection_set,
             ui::read_after_get,
             ui::read_after_set,
+            ui::series_edit_get,
+            ui::series_edit_set,
             accounts::update_account,
             accounts::account_deletion_summary,
             keys::lookup_keys,
