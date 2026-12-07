@@ -496,6 +496,8 @@ pub struct EventView {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
     pub recurring: bool,
+    /// Wiederholung des Haupttermins (nur bei wiederkehrenden Terminen).
+    pub recurrence: Option<ical::RecurrenceInfo>,
     /// Web-Adressen aus der Notiz (Bug 30), geprüft; Öffnen nur über den Kern.
     pub links: Vec<String>,
     /// Erinnerung des Termins (Feature 38).
@@ -556,6 +558,7 @@ fn event_view(raw: &str, local: &jiff::tz::TimeZone) -> Option<EventView> {
         end_date: date(&e.end),
         all_day: e.all_day(),
         recurring: e.recurring(),
+        recurrence: ical::recurrence_info(raw),
         links: text_links(&e.description),
         alarm: ical::alarm_choice(raw),
         summary: e.summary,

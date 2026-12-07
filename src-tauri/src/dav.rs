@@ -388,6 +388,84 @@ pub struct EventDto {
     /// Erinnerung (Feature 38); `None`: unverändert.
     #[serde(default)]
     alarm: Option<ical::AlarmChoice>,
+    /// Bei wiederkehrenden Terminen Pflicht: ganze Serie oder ein Vorkommen.
+    #[serde(default)]
+    scope: Option<ScopeDto>,
+    /// Wiederholung setzen oder entfernen; fehlt: unverändert.
+    #[serde(default)]
+    recurrence: Option<RecurrenceDto>,
+    /// Zeitzone der Oberfläche (IANA) für Serien und Vorkommen.
+    #[serde(default)]
+    tz: Option<String>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
+pub enum ScopeDto {
+    Series,
+    /// Vorkommen mit diesem Beginn (Sekunden, wie im Kalender angezeigt).
+    Occurrence {
+        start: i64,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
+pub enum RecurrenceDto {
+    /// Keine Wiederholung mehr (Ausnahmen entfallen).
+    None,
+    Set {
+        rule: ical::Recurrence,
+    },
+}
+
+impl RecurrenceDto {
+    fn into_change(self) -> Option<ical::Recurrence> {
+        match self {
+            RecurrenceDto::None => None,
+            RecurrenceDto::Set { rule } => Some(rule),
+        }
+    }
+}
+
+/// Neue Fassung eines vorhandenen Termins: einmalige Termine wie bisher,
+/// wiederkehrende nur mit ausdrücklichem Umfang (Serie oder Vorkommen).
+fn edited_event(
+    raw: &str,
+    input: &EventInput,
+    scope: Option<ScopeDto>,
+    recurrence: Option<RecurrenceDto>,
+    tz: &str,
+) -> CmdResult<String> {
+    let local = &ical::local_zone(tz);
+    let current = ical::event(raw).map_err(kern)?;
+    let change = recurrence.map(RecurrenceDto::into_change);
+    if !current.recurring() {
+        if matches!(scope, Some(ScopeDto::Occurrence { .. })) {
+            return Err(kern(mailkern::Error::InvalidInput(
+                "Kein wiederkehrender Termin",
+            )));
+        }
+        let data = ical::update_event(raw, input, now()).map_err(kern)?;
+        return match change {
+            Some(Some(rule)) => {
+                ical::edit_series(&data, input, Some(Some(rule)), local, now()).map_err(kern)
+            }
+            _ => Ok(data),
+        };
+    }
+    match scope {
+        None => Err("Bitte wählen: nur dieser Termin oder die ganze Serie.".into()),
+        Some(ScopeDto::Occurrence { start }) => {
+            if change.is_some() {
+                return Err(kern(mailkern::Error::InvalidInput(
+                    "Die Wiederholung gilt nur für die ganze Serie",
+                )));
+            }
+            ical::edit_occurrence(raw, start, input, local, now()).map_err(kern)
+        }
+        Some(ScopeDto::Series) => ical::edit_series(raw, input, change, local, now()).map_err(kern),
+    }
 }
 
 impl EventDto {
@@ -505,11 +583,28 @@ pub async fn dav_save_event(
     id: Option<i64>,
     mut event: EventDto,
 ) -> CmdResult<SaveResult> {
-    let attendees = event.attendees.take();
+    let mut attendees = event.attendees.take();
     let chosen = event.organizer_account.take();
+    let scope = event.scope.take();
+    let recurrence = event.recurrence.take();
+    let tz = event.tz.take().unwrap_or_default();
+    // Teilnehmer gelten für die ganze Serie; ein Vorkommen ändert sie nicht.
+    if matches!(scope, Some(ScopeDto::Occurrence { .. })) {
+        attendees = None;
+    }
     let alarm = event.alarm.take();
     let input = event.into_input()?;
     let db = db(&state)?;
+    // Die Erinnerung gilt für die ganze Serie (set_alarm ändert den Haupttermin).
+    if alarm.is_some() && matches!(scope, Some(ScopeDto::Occurrence { .. })) {
+        return Err(kern(mailkern::Error::InvalidInput(
+            "Die Erinnerung gilt für die ganze Serie",
+        )));
+    }
+    // Feature 36 nur, wenn in den Einstellungen eingeschaltet (Standard aus).
+    if (scope.is_some() || recurrence.is_some()) && !crate::ui::series_edit_on(&db) {
+        return Err("Serientermine bearbeiten ist in den Einstellungen ausgeschaltet.".into());
+    }
     match id {
         None => {
             let coll = collection_of_kind(&db, collection_id, client::CollectionKind::Calendar)?;
@@ -517,6 +612,21 @@ pub async fn dav_save_event(
             let uid = dav::new_uid();
             let mut data = ical::new_event(&format!("{uid}@secure-mail-client"), &input, now())
                 .map_err(kern)?;
+            if scope.is_some() {
+                return Err(kern(mailkern::Error::InvalidInput(
+                    "Neuer Termin hat keine Serie",
+                )));
+            }
+            if let Some(RecurrenceDto::Set { rule }) = recurrence {
+                data = ical::edit_series(
+                    &data,
+                    &input,
+                    Some(Some(rule)),
+                    &ical::local_zone(&tz),
+                    now(),
+                )
+                .map_err(kern)?;
+            }
             if let Some(a) = alarm {
                 data = ical::set_alarm(&data, a, now()).map_err(kern)?;
             }
@@ -549,7 +659,7 @@ pub async fn dav_save_event(
             if item.collection.kind != client::CollectionKind::Calendar {
                 return Err(kern(mailkern::Error::InvalidInput("Kein Termin")));
             }
-            let mut data = ical::update_event(&item.raw, &input, now()).map_err(kern)?;
+            let mut data = edited_event(&item.raw, &input, scope, recurrence, &tz)?;
             if let Some(a) = alarm {
                 data = ical::set_alarm(&data, a, now()).map_err(kern)?;
             }

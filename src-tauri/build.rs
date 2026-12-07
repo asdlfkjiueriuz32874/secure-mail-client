@@ -55,6 +55,8 @@ const COMMANDS: &[&str] = &[
     "conversation_view_get",
     "conversation_view_set",
     "message_threads",
+    "series_edit_get",
+    "series_edit_set",
     "update_account",
     "account_deletion_summary",
     "lookup_keys",

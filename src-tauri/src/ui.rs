@@ -207,6 +207,31 @@ pub fn conversation_view_set(state: State<'_, Arc<AppState>>, on: bool) -> CmdRe
     Ok(on)
 }
 
+const SERIES_EDIT_KEY: &str = "ui.series_edit";
+
+/// Serientermine bearbeiten und anlegen (Feature 36). Standard aus, solange
+/// AGENTS.md Abschn. 8 wiederkehrende Termine als „vorerst nur lesbar“
+/// festlegt; nur der gespeicherte Wert `1` schaltet ein.
+pub(crate) fn series_edit_on(db: &VaultDb) -> bool {
+    db.run(|c| store::get_setting(c, SERIES_EDIT_KEY))
+        .ok()
+        .flatten()
+        .is_some_and(|v| v.trim() == "1")
+}
+
+#[tauri::command]
+pub fn series_edit_get(state: State<'_, Arc<AppState>>) -> CmdResult<bool> {
+    Ok(series_edit_on(&db(&state)?))
+}
+
+#[tauri::command]
+pub fn series_edit_set(state: State<'_, Arc<AppState>>, on: bool) -> CmdResult<bool> {
+    db(&state)?
+        .run(|c| store::set_setting(c, SERIES_EDIT_KEY, if on { "1" } else { "0" }))
+        .map_err(|e| e.to_string())?;
+    Ok(on)
+}
+
 /// HTML-Fassung standardmäßig anzeigen (Standard aus; nur „1“ zählt).
 #[tauri::command]
 pub fn html_default_get(state: State<'_, Arc<AppState>>) -> CmdResult<bool> {
