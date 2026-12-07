@@ -5,6 +5,8 @@
   import * as api from "./api";
   import { listDate } from "./format";
   import Icon from "./Icon.svelte";
+  import ColorPicker from "./ColorPicker.svelte";
+  import { collectionColor } from "./davcolors";
 
   let accounts = $state<api.DavAccount[]>([]);
   let collections = $state<api.DavCollection[]>([]);
@@ -99,6 +101,18 @@
       const id = v === "" ? null : Number(v);
       await api.inviteCalendarSet(accountId, id);
       inviteCal = { ...inviteCal, [accountId]: id };
+    } catch (e) {
+      error = api.errorText(e);
+    }
+  }
+
+  // Feature 29: Farbe je Kalender/Adressbuch, nur auf diesem Gerät.
+  const localColls = $derived(collections.filter((c) => c.local));
+  async function setColor(c: api.DavCollection, key: string | null) {
+    error = "";
+    try {
+      await api.davSetCollectionColor(c.id, key);
+      collections = collections.map((x) => (x.id === c.id ? { ...x, colorKey: key } : x));
     } catch (e) {
       error = api.errorText(e);
     }
@@ -216,6 +230,16 @@
     Ohne Server, verschlüsselt im Tresor. Ausschalten blendet sie aus; Termine und Kontakte bleiben erhalten
     und erscheinen beim Einschalten wieder.
   </p>
+  {#if localOn && localColls.length > 0}
+    <ul class="colls" data-testid="lokal-farben">
+      {#each localColls as c (c.id)}
+        <li>
+          <span class="cname">{c.name} <small>({c.kind === "calendar" ? "Kalender" : "Adressbuch"})</small></span>
+          <ColorPicker collection={c} onchange={(k) => setColor(c, k)} />
+        </li>
+      {/each}
+    </ul>
+  {/if}
 </div>
 
 {#if mailAccounts.length > 0}
@@ -303,6 +327,10 @@
             </select>
           </dd>
           <dt>Termine</dt><dd>{mine[0]?.count ?? 0}</dd>
+          {#if mine[0]}
+            <dt>Farbe</dt>
+            <dd><ColorPicker collection={mine[0]} onchange={(k) => setColor(mine[0]!, k)} /></dd>
+          {/if}
         </dl>
         <p class="hint">
           Termine kommen nur aus der abonnierten Datei. Sie lassen sich ansehen, aber nicht ändern; jede
@@ -346,12 +374,15 @@
             <ul class="colls">
               {#each mine as c (c.id)}
                 <li>
-                  {#if c.kind === "calendar"}
-                    <span class="swatch" style:--cal-color={c.color ?? "var(--accent)"} aria-hidden="true"></span>
-                  {:else}
-                    <Icon name="contacts" size="s" />
-                  {/if}
-                  {c.name} <small>({c.kind === "calendar" ? "Kalender" : "Adressbuch"}, {c.count})</small>
+                  <span class="cname">
+                    {#if c.kind === "calendar"}
+                      <span class="swatch" style:--cal-color={collectionColor(c)} aria-hidden="true" data-testid="sammlung-farbe"></span>
+                    {:else}
+                      <span class="book" style:--cal-color={collectionColor(c)} aria-hidden="true" data-testid="sammlung-farbe"><Icon name="contacts" size="s" /></span>
+                    {/if}
+                    {c.name} <small>({c.kind === "calendar" ? "Kalender" : "Adressbuch"}, {c.count})</small>
+                  </span>
+                  <ColorPicker collection={c} onchange={(k) => setColor(c, k)} />
                 </li>
               {/each}
             </ul>
@@ -616,12 +647,23 @@
     margin: 0;
     padding: 0;
     display: grid;
-    gap: 2px;
+    gap: var(--sp-2);
   }
   .colls li {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--sp-1) var(--sp-3);
+  }
+  .cname {
+    display: inline-flex;
+    align-items: center;
     gap: var(--sp-2);
+  }
+  .book {
+    display: inline-flex;
+    color: var(--cal-color);
   }
   .colls small {
     color: var(--text-2);

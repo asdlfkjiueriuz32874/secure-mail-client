@@ -104,6 +104,18 @@
   --danger-bg: #fcebea;
   --flag: #b07800;
   --shadow-dialog: 0 20px 50px rgb(0 0 0 / 25%), 0 0 0 1px var(--line);
+  /* Palette für Kalender und Adressbücher (Feature 29), Farbtöne wie macOS,
+   * hell abgedunkelt: jede Farbe ≥ 3:1 gegen #ffffff und #f2f2f7
+   * (Rot 4,3/3,9 · Orange 3,8/3,4 · Gelb 3,7/3,3 · Grün 4,4/3,9 · Blau 5,5/4,9
+   * · Lila 5,4/4,8 · Braun 4,9/4,3 · Graphit 5,1/4,5). */
+  --cal-red: #e5342a;
+  --cal-orange: #c76a00;
+  --cal-yellow: #a87e00;
+  --cal-green: #248a3d;
+  --cal-blue: #0a64d8;
+  --cal-purple: #9a3fc9;
+  --cal-brown: #8b6c47;
+  --cal-graphite: #6e6e73;
 }
 
 :root[data-theme="dark"] {
@@ -140,6 +152,18 @@
   --danger-bg: #3a1f1d;
   --flag: #ffc84a;
   --shadow-dialog: 0 20px 50px rgb(0 0 0 / 60%), 0 0 0 1px var(--line);
+  /* Palette Kalender/Adressbücher: macOS-Dunkelwerte, jede ≥ 3:1 gegen
+   * #28282a und #1e1e20 (Rot 4,3/4,9 · Orange 7,2/8,1 · Gelb 10,4/11,8
+   * · Grün 7,7/8,7 · Blau 4,0/4,6 · Lila 4,2/4,7 · Braun 4,8/5,4
+   * · Graphit 5,1/5,8). */
+  --cal-red: #ff453a;
+  --cal-orange: #ff9f0a;
+  --cal-yellow: #ffd60a;
+  --cal-green: #32d74b;
+  --cal-blue: #0a84ff;
+  --cal-purple: #bf5af2;
+  --cal-brown: #ac8e68;
+  --cal-graphite: #98989d;
 }
 
 * {

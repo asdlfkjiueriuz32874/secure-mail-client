@@ -23,6 +23,7 @@
   import EventPanel from "./EventPanel.svelte";
   import Icon from "./Icon.svelte";
   import type { Mode } from "./ModeSwitch.svelte";
+  import { collectionColor } from "./davcolors";
 
   let {
     onmode,
@@ -52,7 +53,7 @@
   const calendars = $derived(collections.filter((c) => c.kind === "calendar"));
   // Neue Termine nur in eingeschalteten, beschreibbaren Kalendern (keine Abos).
   const canCreate = $derived(calendars.some((c) => c.enabled && !c.readonly));
-  const colorOf = (id: number) => collections.find((c) => c.id === id)?.color ?? "var(--accent)";
+  const colorOf = (id: number) => collectionColor(collections.find((c) => c.id === id));
 
   const days = $derived(
     view === "month" ? monthGrid(cursor) : view === "day" ? [cursor] : Array.from({ length: 7 }, (_, i) => addDays(startOfWeek(cursor), i)),

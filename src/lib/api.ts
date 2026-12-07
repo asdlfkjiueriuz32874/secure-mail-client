@@ -486,6 +486,26 @@ export interface DefaultMailInfo {
 export const mailtoStatus = () => invoke<DefaultMailInfo>("mailto_status");
 export const mailtoRegisterDefault = () => invoke<void>("mailto_register_default");
 
+/** Aktualisierung beim Start (Feature 28). */
+export type UpdateState =
+  | { state: "idle" | "unsupported" | "off" | "checking" | "current" }
+  | { state: "downloading" | "ready" | "manual"; version: string }
+  | { state: "failed"; version: string; reason: string }
+  | { state: "error"; reason: string };
+export interface UpdateInfo {
+  /** Beim Start nach Updates suchen (Standard an). */
+  enabled: boolean;
+  status: UpdateState;
+}
+export const updateStatus = () => invoke<UpdateInfo>("update_status");
+export const updateSetEnabled = (enabled: boolean) => invoke<UpdateInfo>("update_set_enabled", { enabled });
+/** Neustart; installiert das bereitliegende Update. */
+export const updateRestart = () => invoke<void>("update_restart");
+/** Debian-Paket mit dem Paketinstaller des Systems öffnen. */
+export const updateOpenPackage = () => invoke<void>("update_open_package");
+export const onUpdate = (cb: (s: UpdateState) => void): Promise<UnlistenFn> =>
+  listen<UpdateState>("aktualisierung", (e) => cb(e.payload));
+
 // Etappe 15: Verschieben, Archivieren, Markieren, Signatur
 /** Ordner anlegen (IMAP CREATE); `parentFolderId` null = oberste Ebene. */
 export const createFolder = (accountId: string, parentFolderId: number | null, name: string) =>
@@ -719,6 +739,8 @@ export interface DavCollection {
   name: string;
   /** `#rrggbb` vom Server oder null. */
   color: string | null;
+  /** Auf diesem Gerät gewählte Palettenfarbe (Feature 29) oder null. */
+  colorKey?: string | null;
   enabled: boolean;
   count: number;
   /** Nur auf diesem Gerät (kein Server). */
@@ -951,6 +973,9 @@ export const davSync = (id: string) => invoke<{ collections: number; changed: nu
 export const davListCollections = () => invoke<DavCollection[]>("dav_list_collections");
 export const davSetCollectionEnabled = (id: number, enabled: boolean) =>
   invoke<void>("dav_set_collection_enabled", { id, enabled });
+/** Farbe einer Sammlung auf diesem Gerät; `null` = Ausgangswert. */
+export const davSetCollectionColor = (id: number, color: string | null) =>
+  invoke<void>("dav_set_collection_color", { id, color });
 export const davEvents = (from: number, to: number) =>
   invoke<EventOccurrence[]>("dav_events", { from, to, tz: localZone() });
 export const davContacts = () => invoke<ContactRow[]>("dav_contacts");
