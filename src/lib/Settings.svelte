@@ -6,6 +6,7 @@
   import LabelSettings from "./LabelSettings.svelte";
   import RulesSettings from "./RulesSettings.svelte";
   import StartSettings from "./StartSettings.svelte";
+  import ReadSettings from "./ReadSettings.svelte";
   // Einstellungen als Dialog mit Reitern: Konten, Schlüssel, Sicherheit, Relay, Darstellung.
   import { onMount } from "svelte";
   import * as api from "./api";
@@ -203,6 +204,7 @@
               <dd>Vorherige oder nächste Nachricht</dd>
             </dl>
           </section>
+          <section class="card" aria-labelledby="lesen-titel"><ReadSettings /></section>
           <section class="card" aria-labelledby="labels-titel"><LabelSettings /></section>
         </div>
       {/if}

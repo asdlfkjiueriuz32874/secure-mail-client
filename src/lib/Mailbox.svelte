@@ -10,6 +10,7 @@
   //   die zuletzt gewählte Nachricht im Tresor.
   import { onMount, tick } from "svelte";
   import { DwellTimer, READ_AFTER_MS } from "./dwell";
+  import { loadReadAfter, readAfter } from "./readAfter.svelte";
   import PasswordPrompt from "./PasswordPrompt.svelte";
   import SaveContact from "./SaveContact.svelte";
   import IcsImport from "./IcsImport.svelte";
@@ -74,9 +75,12 @@
     }
   }
 
-  // Gelesen nach 3 s Verweildauer: nur die tatsächlich angezeigte Nachricht,
+  // Gelesen nach einstellbarer Verweildauer (Standard 3 s): nur die tatsächlich angezeigte Nachricht,
   // Wechsel bricht ab, ohne Fensterfokus pausiert der Zeitgeber.
   const dwell = new DwellTimer(READ_AFTER_MS, () => void markOpenRead());
+  // Einstellbare Verweildauer (Einstellungen → Darstellung → Lesen).
+  $effect(() => dwell.setDuration(readAfter.seconds * 1000));
+  void loadReadAfter();
   let dwellFor: number | null = null;
   // Von Hand als ungelesen markiert: bis zum Öffnen einer anderen Nachricht
   // nicht automatisch wieder als gelesen markieren.
