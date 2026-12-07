@@ -12,6 +12,7 @@ mod hwtoken_cmd;
 mod invite;
 mod keys;
 mod mail;
+mod mailto;
 mod notify;
 mod outbox;
 mod relay;
@@ -445,6 +446,12 @@ fn vault_dir(data: &std::path::Path) -> PathBuf {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Zuerst: nur eine Instanz. Ein zweiter Start (z. B. über einen
+        // mailto-Link) gibt Link und Fokus an die laufende App weiter.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            mailto::show_main(app);
+        }))
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         // Nur für den Kern (Links aus der HTML-Ansicht); die Oberfläche hat
@@ -511,6 +518,8 @@ pub fn run() {
             spawn_dav_timer(app.handle().clone(), Arc::clone(&state));
             relay::spawn_monitor(app.handle().clone());
             app.manage(state);
+            // mailto-Links (beim Start übergeben oder später).
+            mailto::init(app.handle());
             notify::init(app.handle());
             tray::init(app.handle());
             // Autostart: ausgeblendet starten (nur mit Tray, sonst sichtbar).
@@ -583,6 +592,9 @@ pub fn run() {
             outbox::reply_info,
             outbox::check_recipients,
             ui::ui_preferences_get,
+            mailto::mailto_take,
+            mailto::mailto_status,
+            mailto::mailto_register_default,
             ui::ui_preferences_set,
             ui::ui_selection_get,
             ui::ui_selection_set,
