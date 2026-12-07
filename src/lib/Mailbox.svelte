@@ -39,8 +39,9 @@
     onsettings?: () => void;
     onlock?: () => void;
     onmode?: (m: Mode) => void;
-    /** Neue Nachricht an diese Adresse öffnen (aus den Kontakten). */
-    composeTo?: { address: string } | null;
+    /** Neue Nachricht öffnen: an diese Adresse (aus den Kontakten) bzw.
+     *  vorbelegt aus einem mailto-Link (jedes neue Objekt öffnet einmal). */
+    composeTo?: { address: string; cc?: string; bcc?: string; subject?: string; body?: string } | null;
   } = $props();
 
   type Place =
@@ -250,6 +251,27 @@
     const sig = await api.accountSignatureGet(accountId).catch(() => "");
     return { ...d, body: insertSignature(d.body, sig) };
   }
+
+  // Vorbelegtes Schreibfenster (Kontakte, mailto-Link): jedes neue Objekt
+  // öffnet genau einmal, sobald die Konten geladen sind.
+  let composeReady = $state(false);
+  let composeDone: object | null = null;
+  $effect(() => {
+    const c = composeTo;
+    if (!composeReady || !c || c === composeDone) return;
+    composeDone = c;
+    const first = selected?.accountId ?? accounts[0]?.id;
+    if (!first) return;
+    const fields = { to: c.address, cc: c.cc ?? "", bcc: c.bcc ?? "", subject: c.subject ?? "" };
+    if (!fields.to && !fields.cc && !fields.bcc && !fields.subject && !c.body) {
+      void compose(first);
+      return;
+    }
+    void signed(first, { ...emptyDraft(), ...fields }).then((draft) =>
+      // Text aus dem Link vor der Signatur.
+      showPane({ kind: "compose", accountId: first, draft: { ...draft, body: (c.body ?? "") + draft.body } }),
+    );
+  });
 
   async function compose(accountId: string) {
     showPane({ kind: "compose", accountId, draft: await signed(accountId, emptyDraft()) });
@@ -659,9 +681,7 @@
     void guard(async () => {
       await loadAccounts();
       await loadLabels();
-      const to = composeTo?.address;
-      const first = selected?.accountId ?? accounts[0]?.id;
-      if (to && first) void signed(first, { ...emptyDraft(), to }).then((draft) => showPane({ kind: "compose", accountId: first, draft }));
+      composeReady = true;
     });
     const unlisten = api.onSync((e) => {
       const next = new Set(syncing);

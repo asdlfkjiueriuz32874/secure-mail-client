@@ -6,6 +6,7 @@
   import LabelSettings from "./LabelSettings.svelte";
   import RulesSettings from "./RulesSettings.svelte";
   import StartSettings from "./StartSettings.svelte";
+  import DefaultMailSettings from "./DefaultMailSettings.svelte";
   import ReadSettings from "./ReadSettings.svelte";
   import SeriesSettings from "./SeriesSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
@@ -149,6 +150,7 @@
         <div class="cards">
           <section class="card" aria-labelledby="krypto-titel"><CryptoSettings /></section>
           <section class="card" aria-labelledby="start-titel"><StartSettings /></section>
+          <section class="card" aria-labelledby="standard-titel"><DefaultMailSettings /></section>
           <section class="card" aria-labelledby="update-titel"><UpdateSettings /></section>
           <section class="card" aria-labelledby="sicherung-titel"><BackupSettings /></section>
           <section class="card" aria-labelledby="hwtoken-titel"><HwTokenSettings /></section>
