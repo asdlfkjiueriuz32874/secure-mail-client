@@ -5,6 +5,7 @@
   import * as api from "./api";
   import { fingerprint as fmtFp, initials } from "./format";
   import Icon from "./Icon.svelte";
+  import { collectionColor } from "./davcolors";
 
   let {
     itemId,
@@ -33,6 +34,8 @@
   const kindLabel = (k: api.EntryKind) => KINDS.find((x) => x.id === k)?.label ?? "Sonstige";
 
   let item = $state<Extract<api.ItemView, { kind: "contact" }> | null>(null);
+  // Feature 29: Adressbuch des Kontakts mit seiner Farbe.
+  const book = $derived(item ? books.find((b) => b.id === item!.collectionId) : undefined);
   let editing = $state(false);
   let busy = $state(false);
   let error = $state("");
@@ -396,6 +399,11 @@
           <span class="av" aria-hidden="true">{initials(v.fullName)}</span>
           <h1>{v.fullName || "(ohne Namen)"}</h1>
           {#if v.org}<p class="org">{v.org}</p>{/if}
+          {#if book}
+            <p class="bookname" data-testid="kontakt-adressbuch">
+              <span class="swatch" style:--cal-color={collectionColor(book)} aria-hidden="true"></span>{book.name}
+            </p>
+          {/if}
         </div>
         {#if v.emails.length}
           <dl>
@@ -568,6 +576,21 @@
   .org {
     margin: 0;
     color: var(--text-2);
+  }
+  .bookname {
+    margin: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    color: var(--text-2);
+    font-size: var(--fs-s);
+  }
+  .swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--cal-color);
   }
   dl {
     display: grid;

@@ -295,6 +295,19 @@ pub fn dav_set_collection_enabled(
         .map_err(kern)
 }
 
+/// Farbe eines Kalenders/Adressbuchs auf diesem Gerät (Palettenschlüssel,
+/// `None` = Ausgangswert vom Server bzw. Vorschlag).
+#[tauri::command]
+pub fn dav_set_collection_color(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    color: Option<String>,
+) -> CmdResult<()> {
+    db(&state)?
+        .run(|c| dstore::set_color(c, id, color.as_deref()))
+        .map_err(kern)
+}
+
 /// Termine im Zeitraum `[from, to)` (Sekunden), Ortszeit nach `tz` (IANA).
 #[tauri::command]
 pub fn dav_events(
