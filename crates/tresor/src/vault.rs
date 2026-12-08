@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -394,8 +394,21 @@ fn open_db(path: &Path, dek: &[u8; KEY_LEN], create: bool) -> Result<Connection>
         "PRAGMA cipher_memory_security = ON;
          PRAGMA secure_delete = ON;
          PRAGMA temp_store = MEMORY;
-         PRAGMA journal_mode = DELETE;
          PRAGMA foreign_keys = ON;",
+    )?;
+    // WAL (#145): Schreiben ohne fsync je Änderung, Lesen wartet nicht auf
+    // Schreiben. Die WAL-Datei ist wie die Datenbank seitenweise
+    // verschlüsselt (SQLCipher); `-shm` enthält nur Verwaltungsdaten. Beim
+    // Schließen (Sperre) wird zurückgeschrieben und beides gelöscht.
+    // `synchronous = NORMAL` ist im WAL-Modus sicher vor Beschädigung; nach
+    // einem Stromausfall können die letzten Änderungen fehlen.
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(Error::InvalidValue("WAL-Modus nicht verfügbar"));
+    }
+    conn.execute_batch(
+        "PRAGMA synchronous = NORMAL;
+         PRAGMA journal_size_limit = 67108864;",
     )?;
 
     // Erster Lesezugriff prüft den Schlüssel.
@@ -410,6 +423,9 @@ fn open_db(path: &Path, dek: &[u8; KEY_LEN], create: bool) -> Result<Connection>
     })?;
 
     migrate(&conn)?;
+    // Statistik für den Planer bei Bedarf auffrischen (Tabellen wachsen
+    // nach dem Anlegen stark; begrenzte Analyse, kein voller Durchlauf).
+    conn.execute_batch("PRAGMA optimize = 0x10002;")?;
     Ok(conn)
 }
 
@@ -667,6 +683,18 @@ const MIGRATIONS: &[&str] = &[
     // berechnet.
     "ALTER TABLE messages ADD COLUMN thread_refs TEXT
          CHECK (thread_refs IS NULL OR length(thread_refs) <= 50000);",
+    // 22: Leistung bei vielen Nachrichten (#145). Zähler gesamt/ungelesen
+    // nur aus dem Index; Nachberechnung von Vorschau und Konversations-
+    // bezügen findet offene Zeilen ohne Durchlauf; Konversationsliste aus
+    // dem Index (ohne die großen Zeilen mit dem Inhalt zu lesen).
+    "CREATE INDEX messages_folder_flags ON messages(folder_id, account_id, flags);
+     CREATE INDEX messages_preview_open ON messages(folder_id, account_id)
+         WHERE preview IS NULL;
+     CREATE INDEX messages_threads_open ON messages(folder_id, account_id)
+         WHERE thread_refs IS NULL;
+     CREATE INDEX messages_folder_threads
+         ON messages(folder_id, account_id, date DESC, uid DESC, message_id, thread_refs);
+     ANALYZE;",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {
