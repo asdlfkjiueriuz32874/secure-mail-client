@@ -38,6 +38,9 @@
     onseen,
     threads = null,
     expandAll = false,
+    hasMore = false,
+    loadingMore = false,
+    onloadmore,
     filterbar,
     accent,
   }: {
@@ -79,7 +82,20 @@
     accent?: (m: ListRow) => { color: string; name: string } | null;
     /** Konversationen anfangs aufgeklappt (Einstellung, #136). */
     expandAll?: boolean;
+    /** Nachladen (#148): Es gibt weitere Nachrichten. */
+    hasMore?: boolean;
+    loadingMore?: boolean;
+    onloadmore?: () => void;
   } = $props();
+
+  // Nachladen (#148): kurz vor dem Ende der Liste (oder per Pfeil nach
+  // unten auf der letzten Zeile) weitere Nachrichten anfordern.
+  const MORE_MARGIN = 400;
+  function moreIfNeeded(force: boolean) {
+    if (!hasMore || loadingMore || !onloadmore) return;
+    const el = listEl;
+    if (force || (el && el.scrollTop + el.clientHeight >= el.scrollHeight - MORE_MARGIN)) onloadmore();
+  }
 
   // Ziehen auf einen Ordner (Pointer-Ereignisse, siehe messageDrag.svelte.ts).
   // Unter der Schwelle bleibt es ein Klick. Ist die gezogene Zeile Teil der
@@ -402,6 +418,8 @@
     const focused = (document.activeElement as HTMLElement | null)?.dataset?.id;
     const from = multi && e.shiftKey && focused ? Number(focused) : selectedId;
     const i = visible.findIndex((m) => m.id === from);
+    // Letzte Zeile erreicht: weitere nachladen (#148).
+    if (e.key === "ArrowDown" && i >= visible.length - 1) moreIfNeeded(true);
     const next = visible[e.key === "ArrowDown" ? Math.min(visible.length - 1, i + 1) : Math.max(0, i - 1)];
     if (!next) return;
     if (multi && e.shiftKey) {
@@ -609,7 +627,7 @@
         {/if}
   {/snippet}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <ul class="rows" class:picking={marked.length > 0} role={conv ? "tree" : "listbox"} aria-label={title} aria-multiselectable={multi ? "true" : undefined} bind:this={listEl} onkeydown={key} data-testid={conv ? "konversationsliste" : undefined}>
+  <ul class="rows" class:picking={marked.length > 0} role={conv ? "tree" : "listbox"} aria-label={title} aria-multiselectable={multi ? "true" : undefined} bind:this={listEl} onkeydown={key} onscroll={() => moreIfNeeded(false)} data-testid={conv ? "konversationsliste" : undefined}>
     {#each visible as m (m.id)}
       {@const sel = isSel(m.id)}
       {@const ci = conv ? rowInfo.get(m.id) : undefined}
@@ -662,6 +680,16 @@
       {/if}
     {/each}
   </ul>
+  {#if hasMore || loadingMore}
+    <div class="more" data-testid="weitere-laden">
+      <span class="sr-only" aria-live="polite">{loadingMore ? "Weitere Nachrichten werden geladen" : ""}</span>
+      {#if loadingMore}
+        <span class="hint" aria-hidden="true">Wird geladen …</span>
+      {:else}
+        <button type="button" class="small secondary" onclick={() => onloadmore?.()}>Weitere Nachrichten laden</button>
+      {/if}
+    </div>
+  {/if}
   {/if}
   {#if menu}
     <div
@@ -878,6 +906,14 @@
   }
   .empty {
     padding: var(--sp-4);
+  }
+  .more {
+    display: flex;
+    justify-content: center;
+    padding: var(--sp-1) var(--sp-2) var(--sp-2);
+  }
+  .more .hint {
+    margin: 0;
   }
   .rows {
     list-style: none;

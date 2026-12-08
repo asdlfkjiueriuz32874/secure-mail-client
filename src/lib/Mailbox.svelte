@@ -651,13 +651,62 @@
     if (save) remember();
   }
 
+  // Nachladen (#148): zuerst 200, beim Scrollen je 20 weitere. Neuladen
+  // (Abgleich, Aktionen) behält die geladene Anzahl derselben Ansicht.
+  const PAGE_FIRST = 200;
+  const PAGE_MORE = 20;
+  /** Höchstzahl je Abruf im Kern (`store::MAX_PAGE`). */
+  const PAGE_MAX = 500;
+  let hasMore = $state(false);
+  let loadingMore = $state(false);
+  let loadedFor = "";
+  const viewKey = () => (unified ? "u" : selected ? `${selected.accountId}:${selected.folderId}` : "");
+  // Erste Seite mit den Standardwerten der API (0, 200) wie bisher.
+  const fetchPage = (offset: number, limit: number): Promise<ListRow[]> => {
+    const first = offset === 0 && limit === PAGE_FIRST;
+    if (unified) return first ? api.listUnifiedInbox() : api.listUnifiedInbox(offset, limit);
+    if (!selected) return Promise.resolve([]);
+    return first
+      ? api.listMessages(selected.accountId, selected.folderId)
+      : api.listMessages(selected.accountId, selected.folderId, offset, limit);
+  };
+
   async function loadMessages() {
-    if (unified) {
-      messages = await api.listUnifiedInbox();
-      return;
+    const key = viewKey();
+    if (!key) return;
+    const want = key === loadedFor ? Math.max(PAGE_FIRST, messages.length) : PAGE_FIRST;
+    const out: ListRow[] = [];
+    let full = true;
+    while (out.length < want) {
+      const n = Math.min(PAGE_MAX, want - out.length);
+      const page = await fetchPage(out.length, n);
+      if (viewKey() !== key) return;
+      out.push(...page);
+      if (page.length < n) {
+        full = false;
+        break;
+      }
     }
-    if (!selected) return;
-    messages = await api.listMessages(selected.accountId, selected.folderId);
+    messages = out;
+    hasMore = full;
+    loadedFor = key;
+  }
+
+  async function loadMore() {
+    const key = viewKey();
+    if (!hasMore || loadingMore || !key || key !== loadedFor || query.trim() || special) return;
+    loadingMore = true;
+    try {
+      const page = await fetchPage(messages.length, PAGE_MORE);
+      if (viewKey() !== key) return;
+      const known = new Set(messages.map((m) => m.id));
+      messages = [...messages, ...page.filter((m) => !known.has(m.id))];
+      hasMore = page.length === PAGE_MORE;
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      loadingMore = false;
+    }
   }
 
   function selectPlace(p: Place) {
@@ -1035,6 +1084,9 @@
     subtitle={listSubtitle}
     body={special ? specialBody : undefined}
     messages={special ? [] : rows}
+    hasMore={!special && !query.trim() && hasMore}
+    {loadingMore}
+    onloadmore={() => void loadMore()}
     threads={special || query.trim() ? null : threadMap}
     expandAll={conversation.expanded}
     filterbar={unified && !special ? chipsBar : undefined}
