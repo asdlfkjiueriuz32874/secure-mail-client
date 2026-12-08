@@ -95,6 +95,91 @@ pub(crate) async fn run_sync(
     run_sync_scoped(app, state, account_id, None).await
 }
 
+/// Was nach einer Aktion abgeglichen wird (#145).
+pub(crate) enum Resync {
+    /// Nichts (z. B. Suche auf dem Server, Prüfung).
+    None,
+    /// Das ganze Konto (Ordnerliste hat sich geändert, Ziele unbekannt).
+    Account,
+    /// Nur diese Ordner.
+    Folders(Vec<i64>),
+}
+
+/// Ordner, die nach Aktionen auf den Abgleich warten (je Konto), damit
+/// mehrere Aktionen kurz hintereinander einen Abgleich teilen.
+static PENDING_FOLDERS: Mutex<Vec<(String, Vec<i64>)>> = Mutex::new(Vec::new());
+/// Wartezeit, bevor nach einer Aktion die betroffenen Ordner abgeglichen
+/// werden (sammelt schnelle Folgeaktionen).
+const FOLDER_SYNC_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn after_action(app: &AppHandle, account_id: &str, resync: Resync) {
+    match resync {
+        Resync::None => {}
+        Resync::Account => sync_soon(app, account_id),
+        Resync::Folders(f) => sync_folders_soon(app, account_id, f),
+    }
+}
+
+/// Merkt Ordner zum Abgleich vor (ohne Doppelte). `true`: erster Eintrag
+/// des Kontos, der Abgleich muss geplant werden.
+fn queue_folders(
+    pending: &mut Vec<(String, Vec<i64>)>,
+    account_id: &str,
+    folders: Vec<i64>,
+) -> bool {
+    match pending.iter_mut().find(|(a, _)| a == account_id) {
+        Some((_, f)) => {
+            for id in folders {
+                if !f.contains(&id) {
+                    f.push(id);
+                }
+            }
+            false
+        }
+        None => {
+            let mut f: Vec<i64> = Vec::new();
+            for id in folders {
+                if !f.contains(&id) {
+                    f.push(id);
+                }
+            }
+            pending.push((account_id.to_owned(), f));
+            true
+        }
+    }
+}
+
+/// Nach einer Aktion nur die betroffenen Ordner abgleichen (#145): statt
+/// des ganzen Kontos, gesammelt für 2 s.
+pub(crate) fn sync_folders_soon(app: &AppHandle, account_id: &str, folders: Vec<i64>) {
+    if folders.is_empty() {
+        return;
+    }
+    let first = queue_folders(
+        &mut PENDING_FOLDERS.lock().unwrap_or_else(|e| e.into_inner()),
+        account_id,
+        folders,
+    );
+    if !first {
+        return;
+    }
+    let (app, id) = (app.clone(), account_id.to_owned());
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(FOLDER_SYNC_DELAY).await;
+        let folders = {
+            let mut p = PENDING_FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+            let i = p.iter().position(|(a, _)| *a == id);
+            i.map(|i| p.remove(i).1).unwrap_or_default()
+        };
+        let state = tauri::Manager::state::<Arc<AppState>>(&app);
+        if state.vault().is_none_or(|v| !v.is_unlocked()) {
+            return;
+        }
+        // Läuft gerade ein Abgleich des Kontos, erfasst er die Änderungen.
+        let _ = run_sync_scoped(&app, &state, &id, Some(&folders)).await;
+    });
+}
+
 /// Abgleich eines Kontos; mit `only` nur dieses Ordners (Feature 39,
 /// „Ordner abgleichen“). Ein einzelner Ordner zählt nicht als vollständiger
 /// Abgleich (Zeitpunkt „zuletzt abgeglichen“ bleibt).
@@ -102,7 +187,7 @@ pub(crate) async fn run_sync_scoped(
     app: &AppHandle,
     state: &AppState,
     account_id: &str,
-    only: Option<i64>,
+    only: Option<&[i64]>,
 ) -> CmdResult<Report> {
     if !state.running.start(account_id) {
         return Err("Für dieses Konto läuft bereits ein Abgleich.".into());
@@ -132,7 +217,29 @@ pub(crate) async fn run_sync_scoped(
             let mut s = imap::connect(&acc.imap, &acc.username, &password, &state.trust).await?;
             let r = match only {
                 None => sync::sync_account(&mut s, &acc.id, &db).await,
-                Some(folder) => sync::sync_single_folder(&mut s, &acc.id, folder, &db).await,
+                Some(folders) => {
+                    let mut total = Report::default();
+                    let mut res = Ok(());
+                    for &folder in folders {
+                        match sync::sync_single_folder(&mut s, &acc.id, folder, &db).await {
+                            Ok(r) => {
+                                total.folders += r.folders;
+                                total.new_messages += r.new_messages;
+                                total.removed += r.removed;
+                                total.reset_folders += r.reset_folders;
+                                total.flags_sent += r.flags_sent;
+                                total.flag_changes += r.flag_changes;
+                            }
+                            // Ordner inzwischen gelöscht: überspringen.
+                            Err(mailkern::Error::NotFound) => {}
+                            Err(e) => {
+                                res = Err(e);
+                                break;
+                            }
+                        }
+                    }
+                    res.map(|()| total)
+                }
             };
             // Regeln für neue Nachrichten im Posteingang (nicht beim ersten
             // Abgleich). Fehler stehen im Regelprotokoll, der Abgleich gilt.
@@ -367,7 +474,7 @@ pub async fn sync_folder(
     account_id: String,
     folder_id: i64,
 ) -> CmdResult<Report> {
-    run_sync_scoped(&app, &state, &account_id, Some(folder_id)).await
+    run_sync_scoped(&app, &state, &account_id, Some(&[folder_id])).await
 }
 
 /// Posteingänge aller Konten (Feature 39).
@@ -554,11 +661,17 @@ pub async fn server_search(
     let name = db0
         .run(|c| mailkern::store::selectable_folder_name(c, &account_id, folder_id))
         .map_err(kern)?;
-    let uids = with_session(&app, &state, &account_id, move |db, s, acc| {
-        Box::pin(async move {
-            mailkern::sync::server_search(s, acc, folder_id, &name, &criteria, db).await
-        })
-    })
+    let uids = with_session(
+        &app,
+        &state,
+        &account_id,
+        Resync::None,
+        move |db, s, acc| {
+            Box::pin(async move {
+                mailkern::sync::server_search(s, acc, folder_id, &name, &criteria, db).await
+            })
+        },
+    )
     .await?;
     let has_attachment = q.has_attachment;
     let hits = db0
@@ -659,42 +772,33 @@ pub async fn delete_messages(
     let plan = db
         .run(|c| remove::plan(c, &acc.id, folder_id, &message_ids, permanent))
         .map_err(kern)?;
-    // Nicht gleichzeitig mit einem Abgleich desselben Kontos: kurz warten.
-    if !state.running.acquire(&acc.id, ACTION_WAIT).await {
-        return Err(
-            "Für dieses Konto läuft gerade ein Abgleich. Bitte gleich erneut versuchen.".into(),
-        );
+    // Im Hintergrund (#147): lokal sofort, der Server folgt beim Abgleich
+    // (gezielt für Quelle und Papierkorb, gesammelt für 2 s; ohne Netz
+    // beim nächsten Abgleich).
+    let mut resync = vec![plan.folder_id];
+    if let Some(trash) = &plan.trash
+        && let Some(id) = db
+            .run(|c| store::local_folders(c, &acc.id))
+            .ok()
+            .and_then(|l| l.into_iter().find(|f| &f.name == trash).map(|f| f.id))
+    {
+        resync.push(id);
     }
-    let result = async {
-        // Nach dem Warten neu prüfen: Inzwischen gesperrt → kein Auftrag.
-        let db = crate::mail::db(&state)?;
-        let password = state
-            .creds
-            .load(&CredentialKey::new(&acc, Service::Imap))
-            .map_err(kern)?
-            .ok_or_else(|| kern(mailkern::Error::MissingCredentials))?;
-        crate::cancellable(&state, async {
-            let mut s = imap::connect(&acc.imap, &acc.username, &password, &state.trust).await?;
-            let r = remove::execute(&db, &mut s, &acc.id, &plan).await;
-            let _ = s.logout().await;
-            r
-        })
-        .await
-    }
-    .await;
-    state.running.stop(&acc.id);
-    if result.is_ok() {
-        sync_soon(&app, &acc.id);
-    }
-    result
+    let outcome = db
+        .run(|c| remove::enqueue(c, &acc.id, &plan))
+        .map_err(kern)?;
+    sync_folders_soon(&app, &acc.id, resync);
+    Ok(outcome)
 }
 
 /// Führt eine IMAP-Aktion für ein Konto aus (nicht gleichzeitig mit einem
-/// Abgleich desselben Kontos; Sperre bricht ab). Danach baldiger Abgleich.
+/// Abgleich desselben Kontos; Sperre bricht ab). Danach Abgleich nach
+/// `resync`: nichts, betroffene Ordner oder das Konto (#145).
 async fn with_session<T, F>(
     app: &AppHandle,
     state: &AppState,
     account_id: &str,
+    resync: Resync,
     f: F,
 ) -> CmdResult<T>
 where
@@ -734,7 +838,7 @@ where
     .await;
     state.running.stop(account_id);
     if result.is_ok() {
-        sync_soon(app, account_id);
+        after_action(app, account_id, resync);
     }
     result
 }
@@ -755,9 +859,15 @@ pub async fn move_messages(
             mailkern::actions::move_plan(c, &account_id, folder_id, &message_ids, target_folder_id)
         })
         .map_err(kern)?;
-    with_session(&app, &state, &account_id, move |db, s, acc| {
-        Box::pin(async move { mailkern::actions::execute_move(db, s, acc, &plan).await })
-    })
+    with_session(
+        &app,
+        &state,
+        &account_id,
+        Resync::Folders(vec![folder_id, target_folder_id]),
+        move |db, s, acc| {
+            Box::pin(async move { mailkern::actions::execute_move(db, s, acc, &plan).await })
+        },
+    )
     .await
 }
 
@@ -775,11 +885,17 @@ pub async fn create_folder(
     let (full, delimiter) = db
         .run(|c| mailkern::folders::plan_create(c, &account_id, parent_folder_id, &name))
         .map_err(kern)?;
-    with_session(&app, &state, &account_id, move |db, s, acc| {
-        Box::pin(
-            async move { mailkern::folders::create(db, s, acc, &full, delimiter.as_deref()).await },
-        )
-    })
+    with_session(
+        &app,
+        &state,
+        &account_id,
+        Resync::Account,
+        move |db, s, acc| {
+            Box::pin(async move {
+                mailkern::folders::create(db, s, acc, &full, delimiter.as_deref()).await
+            })
+        },
+    )
     .await
 }
 
@@ -796,9 +912,15 @@ pub async fn rename_folder(
     let plan = db
         .run(|c| mailkern::folders::plan_rename(c, &account_id, folder_id, &name))
         .map_err(kern)?;
-    with_session(&app, &state, &account_id, move |db, s, acc| {
-        Box::pin(async move { mailkern::folders::rename(db, s, acc, &plan).await })
-    })
+    with_session(
+        &app,
+        &state,
+        &account_id,
+        Resync::Account,
+        move |db, s, acc| {
+            Box::pin(async move { mailkern::folders::rename(db, s, acc, &plan).await })
+        },
+    )
     .await
 }
 
@@ -815,9 +937,15 @@ pub async fn folder_delete_check(
     let plan = db
         .run(|c| mailkern::folders::plan_delete(c, &account_id, folder_id))
         .map_err(kern)?;
-    with_session(&app, &state, &account_id, move |_db, s, _acc| {
-        Box::pin(async move { mailkern::folders::server_count(s, &plan).await })
-    })
+    with_session(
+        &app,
+        &state,
+        &account_id,
+        Resync::None,
+        move |_db, s, _acc| {
+            Box::pin(async move { mailkern::folders::server_count(s, &plan).await })
+        },
+    )
     .await
 }
 
@@ -835,9 +963,15 @@ pub async fn delete_folder(
     let plan = db
         .run(|c| mailkern::folders::plan_delete(c, &account_id, folder_id))
         .map_err(kern)?;
-    with_session(&app, &state, &account_id, move |db, s, acc| {
-        Box::pin(async move { mailkern::folders::delete(db, s, acc, &plan, confirmed).await })
-    })
+    with_session(
+        &app,
+        &state,
+        &account_id,
+        Resync::Account,
+        move |db, s, acc| {
+            Box::pin(async move { mailkern::folders::delete(db, s, acc, &plan, confirmed).await })
+        },
+    )
     .await
 }
 
@@ -884,9 +1018,15 @@ pub async fn rules_run(
     account_id: String,
     folder_id: i64,
 ) -> CmdResult<mailkern::rules::RunReport> {
-    with_session(&app, &state, &account_id, move |db, s, acc| {
-        Box::pin(async move { mailkern::rules::run_folder(db, s, acc, folder_id).await })
-    })
+    with_session(
+        &app,
+        &state,
+        &account_id,
+        Resync::Account,
+        move |db, s, acc| {
+            Box::pin(async move { mailkern::rules::run_folder(db, s, acc, folder_id).await })
+        },
+    )
     .await
 }
 
@@ -947,11 +1087,17 @@ pub async fn set_message_label(
     keyword: String,
     on: bool,
 ) -> CmdResult<usize> {
-    with_session(&app, &state, &account_id, move |db, s, acc| {
-        Box::pin(async move {
-            mailkern::labels::set(db, s, acc, folder_id, &message_ids, &keyword, on).await
-        })
-    })
+    with_session(
+        &app,
+        &state,
+        &account_id,
+        Resync::Folders(vec![folder_id]),
+        move |db, s, acc| {
+            Box::pin(async move {
+                mailkern::labels::set(db, s, acc, folder_id, &message_ids, &keyword, on).await
+            })
+        },
+    )
     .await
 }
 
@@ -983,11 +1129,17 @@ pub async fn set_message_flag(
     flag: mailkern::actions::Flag,
     on: bool,
 ) -> CmdResult<usize> {
-    with_session(&app, &state, &account_id, move |db, s, acc| {
-        Box::pin(async move {
-            mailkern::actions::set_flag(db, s, acc, folder_id, &message_ids, flag, on).await
-        })
-    })
+    with_session(
+        &app,
+        &state,
+        &account_id,
+        Resync::Folders(vec![folder_id]),
+        move |db, s, acc| {
+            Box::pin(async move {
+                mailkern::actions::set_flag(db, s, acc, folder_id, &message_ids, flag, on).await
+            })
+        },
+    )
     .await
 }
 
@@ -1019,5 +1171,23 @@ mod tests {
             // Jetzt gehört das Konto der Aktion.
             assert!(!r.start("konto-a"));
         });
+    }
+}
+
+#[cfg(test)]
+mod resync_tests {
+    use super::queue_folders;
+
+    // #145: Folgeaktionen teilen einen Abgleich; jedes Konto für sich.
+    #[test]
+    fn ordner_sammeln() {
+        let mut p = Vec::new();
+        assert!(queue_folders(&mut p, "a", vec![3, 7, 3]));
+        assert!(!queue_folders(&mut p, "a", vec![7, 9]));
+        assert!(queue_folders(&mut p, "b", vec![1]));
+        assert_eq!(
+            p,
+            vec![("a".to_owned(), vec![3, 7, 9]), ("b".to_owned(), vec![1])]
+        );
     }
 }

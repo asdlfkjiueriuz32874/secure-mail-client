@@ -129,6 +129,8 @@ pub async fn sync_account<D: Db>(
 
     // 2. Eigene Gelesen-Markierungen zuerst an den Server.
     report.flags_sent = push_seen(session, account, db).await?;
+    // Vorgemerkte Löschaufträge zuerst (#147).
+    crate::remove::push_pending(session, account, db).await?;
 
     // CONDSTORE (RFC 7162): Server meldet je Ordner HIGHESTMODSEQ; dann
     // werden nur geänderte Markierungen geholt. Ohne Unterstützung wie bisher.
@@ -173,6 +175,8 @@ pub async fn sync_single_folder<D: Db>(
         ..Report::default()
     };
     report.flags_sent = push_seen(session, account, db).await?;
+    // Vorgemerkte Löschaufträge zuerst (#147).
+    crate::remove::push_pending(session, account, db).await?;
     let condstore = session
         .capabilities()
         .await
@@ -445,7 +449,16 @@ async fn sync_folder<D: Db>(
             .collect(),
         _ => server.clone(),
     };
-    let mut new: Vec<u32> = wanted.difference(&local).copied().collect();
+    // Vorgemerkte Löschaufträge (#147) nicht erneut laden.
+    let pending: HashSet<u32> = db
+        .run(|c| crate::remove::pending_uids(c, account, folder))?
+        .into_iter()
+        .collect();
+    let mut new: Vec<u32> = wanted
+        .difference(&local)
+        .filter(|u| !pending.contains(u))
+        .copied()
+        .collect();
     new.sort_unstable_by(|a, b| b.cmp(a));
     new.truncate(MAX_NEW_PER_FOLDER);
 
