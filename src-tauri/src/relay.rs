@@ -249,7 +249,13 @@ pub async fn relay_forget_token(
     state: State<'_, Arc<AppState>>,
 ) -> CmdResult<RelayStatus> {
     require_unlocked(&state)?;
-    let file = load(&config_dir(&app)?);
+    forget_token(&app, &state.trust)
+}
+
+/// Token aus dem Schlüsselbund entfernen und alle Relay-Verbindungen
+/// sperren (auch beim Remote-Wipe „all“).
+pub(crate) fn forget_token(app: &AppHandle, trust: &Trust) -> CmdResult<RelayStatus> {
+    let file = load(&config_dir(app)?);
     if let Ok(Some(f)) = &file
         && let Ok(url) = relay::parse_url(&f.url)
         && SystemKeyring::available()
@@ -258,7 +264,7 @@ pub async fn relay_forget_token(
             .remove(&CredentialKey::relay(&url))
             .map_err(|e| e.to_string())?;
     }
-    relay::set_mode(mode_for(file, |_| None, &state.trust));
+    relay::set_mode(mode_for(file, |_| None, trust));
     let st = relay::status();
     let _ = app.emit(EVENT, &st);
     Ok(st)

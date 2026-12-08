@@ -1219,5 +1219,21 @@ export const relayConfigApply = () => invoke<RelayConfigReport>("relay_config_ap
 /** Lokale Kennungen der vom Relay eingerichteten (schreibgeschützten) Einträge. */
 export const relayManaged = () => invoke<{ accounts: string[]; dav: string[] }>("relay_managed");
 export const appRestart = () => invoke<void>("app_restart");
+/** Remote-Wipe (Feature 40): Umfang laut Relay. */
+export type WipeScope = "managed" | "all";
+/** Ereignis nach einem Remote-Wipe; Anzahlen der entfernten Konten. */
+export interface WipeEvent {
+  scope: WipeScope;
+  accounts: number;
+  dav: number;
+  failed: number;
+}
+/** Eintrag im Protokoll (`at`: Unix-Sekunden). */
+export interface WipeRecord extends WipeEvent {
+  at: number;
+}
+export const relayWipeLog = () => invoke<WipeRecord[]>("relay_wipe_log");
+export const onRelayWipe = (cb: (e: WipeEvent) => void): Promise<UnlistenFn> =>
+  listen<WipeEvent>("relay-wipe", (e) => cb(e.payload));
 export const onRelayStatus = (cb: (s: RelayStatus) => void): Promise<UnlistenFn> =>
   listen<RelayStatus>("relay-status", (e) => cb(e.payload));

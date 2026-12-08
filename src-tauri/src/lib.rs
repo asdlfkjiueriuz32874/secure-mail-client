@@ -19,6 +19,7 @@ mod relay;
 mod tray;
 mod ui;
 mod update;
+mod wipe;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -253,6 +254,11 @@ pub(crate) fn after_unlock(app: AppHandle, state: &Arc<AppState>) {
     drafts::purge_orphans(state);
     let st = Arc::clone(state);
     tauri::async_runtime::spawn(async move {
+        // Remote-Wipe zuerst: nichts abgleichen, was gelöscht werden soll.
+        wipe::check(&app, &st).await;
+        if !st.vault().is_some_and(|v| v.is_unlocked()) {
+            return;
+        }
         notify::refresh(&app);
         mail::sync_all(&app, &st).await;
         dav::sync_all(&app, &st).await;
@@ -520,6 +526,7 @@ pub fn run() {
             spawn_sync_timer(app.handle().clone(), Arc::clone(&state));
             spawn_dav_timer(app.handle().clone(), Arc::clone(&state));
             relay::spawn_monitor(app.handle().clone());
+            wipe::spawn_timer(app.handle().clone(), Arc::clone(&state));
             // Nach relay::init: Update-Suche läuft über einen eingestellten Relay.
             update::spawn_check(app.handle());
             app.manage(state);
@@ -579,6 +586,7 @@ pub fn run() {
             relay::relay_probe,
             autoconfig::relay_config_fetch,
             autoconfig::relay_config_apply,
+            wipe::relay_wipe_log,
             autoconfig::relay_managed,
             autoconfig::app_restart,
             html::open_link,

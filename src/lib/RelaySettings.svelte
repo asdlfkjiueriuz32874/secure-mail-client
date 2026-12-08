@@ -18,6 +18,10 @@
   let busy = $state(false);
   let error = $state("");
   let info = $state("");
+  // Remote-Wipe-Protokoll (Feature 40), neueste zuerst.
+  let wipeLog = $state<api.WipeRecord[]>([]);
+  const wipeDate = (at: number) =>
+    new Date(at * 1000).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" });
 
   // Ein gespeichertes Token gilt nur für die Adresse, unter der es abgelegt wurde.
   const keepsToken = $derived(hasToken && url.trim() === savedUrl.trim());
@@ -50,6 +54,11 @@
     } finally {
       loaded = true;
     }
+    // Protokoll unabhängig vom Rest; fehlt es, bleibt die Liste leer.
+    wipeLog = await Promise.resolve()
+      .then(() => api.relayWipeLog())
+      .then((l) => (Array.isArray(l) ? l : []))
+      .catch(() => []);
   });
 
   async function run(f: () => Promise<api.RelayStatus>, done: string) {
@@ -248,6 +257,27 @@
     {/if}
   </section>
 {/if}
+{#if loaded}
+  <section class="autocfg" aria-labelledby="wipe-titel" data-testid="relay-wipe">
+    <h3 id="wipe-titel">Remote-Wipe</h3>
+    <p class="hint">
+      Der Betreiber des Relay kann dieses Gerät anweisen, Konten zu löschen: nur die vom Relay bereitgestellten Konten
+      oder alles einschließlich Tresor. Die App fragt beim Entsperren und danach stündlich nach.
+    </p>
+    {#if wipeLog.length === 0}
+      <p class="hint" data-testid="relay-wipe-leer">Bisher kein Remote-Wipe.</p>
+    {:else}
+      <ul class="wipelog" data-testid="relay-wipe-protokoll">
+        {#each wipeLog as w (w.at + w.scope)}
+          <li>
+            {wipeDate(w.at)}: {w.scope === "all" ? "alles gelöscht" : "bereitgestellte Konten gelöscht"} ({w.accounts}
+            Mail, {w.dav} Kalender/Kontakte{w.failed > 0 ? `, ${w.failed} fehlgeschlagen` : ""})
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+{/if}
 {#if info}<p class="info" role="status">{info}</p>{/if}
 {#if error}<p class="error" role="alert">{error}</p>{/if}
 
@@ -265,6 +295,12 @@
   }
   .autocfg .hint {
     margin: 0;
+  }
+  .wipelog {
+    margin: 0;
+    padding-left: var(--sp-5);
+    display: grid;
+    gap: var(--sp-1);
   }
   .preview {
     display: grid;

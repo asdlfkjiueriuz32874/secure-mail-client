@@ -28,6 +28,7 @@ const COMMANDS: &[&str] = &[
     "relay_probe",
     "relay_config_fetch",
     "relay_config_apply",
+    "relay_wipe_log",
     "relay_managed",
     "app_restart",
     "list_accounts",

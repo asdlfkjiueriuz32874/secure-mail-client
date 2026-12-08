@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./lib/api";
+  import WipeNotice from "./lib/WipeNotice.svelte";
   import Mailbox from "./lib/Mailbox.svelte";
   import Calendar from "./lib/Calendar.svelte";
   import Contacts from "./lib/Contacts.svelte";
@@ -45,6 +46,9 @@
   let error = $state("");
   let info = $state("");
   let autoLockMinutes = $state(15);
+  // Remote-Wipe „managed“: Hinweis, danach Ansichten neu aufbauen.
+  let wipeNotice = $state<api.WipeEvent | null>(null);
+  let viewGen = $state(0);
 
   // Formularfelder; werden nach jedem Vorgang geleert.
   let password = $state("");
@@ -166,8 +170,30 @@
       error = "";
       info = api.lockReasonText[reason];
     });
+    const stopWipe = api
+      .onRelayWipe((w) => {
+        settingsOpen = false;
+        mode = "mail";
+        composeTo = null;
+        if (w.scope === "all") {
+          // Tresor ist gelöscht: zurück zur Einrichtung.
+          wipeNotice = null;
+          forgot = false;
+          password = confirm = "";
+          void refresh().then(() => {
+            error = "";
+            info =
+              "Der Betreiber deines Relay hat ein Remote-Wipe angewiesen. Alle Konten, der Tresor und alle lokalen Daten wurden gelöscht. Lege ein neues Master-Passwort fest, um neu zu beginnen.";
+          });
+        } else {
+          viewGen += 1;
+          wipeNotice = w;
+        }
+      })
+      .catch(() => null);
     refresh().catch((e) => (error = api.errorText(e)));
     return () => {
+      void stopWipe.then((f) => f?.());
       void stopMailto.then((f) => f?.());
       stopTheme();
       void unlisten.then((f) => f());
@@ -179,23 +205,28 @@
 
 {#if view === "unlocked"}
   <div class="app">
-    {#if mode === "mail"}
-      <Mailbox onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} {composeTo} />
-    {:else if mode === "calendar"}
-      <Calendar onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} />
-    {:else}
-      <Contacts
-        onsettings={() => (settingsOpen = true)}
-        onlock={doLock}
-        onmode={setMode}
-        oncompose={(address) => {
-          mode = "mail";
-          composeTo = { address };
-        }}
-      />
-    {/if}
+    {#key viewGen}
+      {#if mode === "mail"}
+        <Mailbox onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} {composeTo} />
+      {:else if mode === "calendar"}
+        <Calendar onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} />
+      {:else}
+        <Contacts
+          onsettings={() => (settingsOpen = true)}
+          onlock={doLock}
+          onmode={setMode}
+          oncompose={(address) => {
+            mode = "mail";
+            composeTo = { address };
+          }}
+        />
+      {/if}
+    {/key}
     {#if settingsOpen}
       <Settings {autoLockMinutes} onclose={() => (settingsOpen = false)} />
+    {/if}
+    {#if wipeNotice}
+      <WipeNotice wipe={wipeNotice} onclose={() => (wipeNotice = null)} />
     {/if}
     <Toasts />
     <UpdateNotice />
