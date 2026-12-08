@@ -13,11 +13,17 @@
   let token = $state("");
   let hasToken = $state(false);
   let tokenStored = $state(false);
+  // #142: nach angewendeter Konfiguration vom Relay festgelegt.
+  let locked = $state(false);
   let savedUrl = $state("");
   let status = $state<api.RelayStatus | null>(null);
   let busy = $state(false);
   let error = $state("");
   let info = $state("");
+  // Remote-Wipe-Protokoll (Feature 40), neueste zuerst.
+  let wipeLog = $state<api.WipeRecord[]>([]);
+  const wipeDate = (at: number) =>
+    new Date(at * 1000).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" });
 
   // Ein gespeichertes Token gilt nur für die Adresse, unter der es abgelegt wurde.
   const keepsToken = $derived(hasToken && url.trim() === savedUrl.trim());
@@ -37,6 +43,8 @@
     pin = s.pin ?? "";
     hasToken = s.hasToken;
     tokenStored = s.tokenStored;
+    locked = s.locked === true;
+    if (locked) enabled = true;
     token = "";
   }
 
@@ -50,6 +58,11 @@
     } finally {
       loaded = true;
     }
+    // Protokoll unabhängig vom Rest; fehlt es, bleibt die Liste leer.
+    wipeLog = await Promise.resolve()
+      .then(() => api.relayWipeLog())
+      .then((l) => (Array.isArray(l) ? l : []))
+      .catch(() => []);
   });
 
   async function run(f: () => Promise<api.RelayStatus>, done: string) {
@@ -134,14 +147,27 @@
 {#if loaded}
   <form onsubmit={save}>
     <label class="check">
-      <input type="checkbox" bind:checked={enabled} data-testid="relay-enabled" />
+      <input
+        type="checkbox"
+        bind:checked={enabled}
+        disabled={locked}
+        aria-describedby={locked ? "relay-festgelegt" : undefined}
+        data-testid="relay-enabled"
+      />
       Alle Verbindungen über den Relay leiten
     </label>
+    {#if locked}
+      <p class="hint" id="relay-festgelegt" data-testid="relay-festgelegt">
+        Festgelegt durch die Konfiguration vom Relay: Der Relay lässt sich nicht ausschalten und die Adresse nicht
+        ändern. Token und Schlüssel-Pin bleiben änderbar.
+      </p>
+    {/if}
     <label>Adresse
       <input
         type="text"
         inputmode="url"
         bind:value={url}
+        readonly={locked}
         placeholder="wss://relay.example.org"
         autocomplete="off"
         autocapitalize="off"
@@ -248,6 +274,27 @@
     {/if}
   </section>
 {/if}
+{#if loaded}
+  <section class="autocfg" aria-labelledby="wipe-titel" data-testid="relay-wipe">
+    <h3 id="wipe-titel">Remote-Wipe</h3>
+    <p class="hint">
+      Der Betreiber des Relay kann dieses Gerät anweisen, Konten zu löschen: nur die vom Relay bereitgestellten Konten
+      oder alles einschließlich Tresor. Die App fragt beim Entsperren und danach stündlich nach.
+    </p>
+    {#if wipeLog.length === 0}
+      <p class="hint" data-testid="relay-wipe-leer">Bisher kein Remote-Wipe.</p>
+    {:else}
+      <ul class="wipelog" data-testid="relay-wipe-protokoll">
+        {#each wipeLog as w (w.at + w.scope)}
+          <li>
+            {wipeDate(w.at)}: {w.scope === "all" ? "alles gelöscht" : "bereitgestellte Konten gelöscht"} ({w.accounts}
+            Mail, {w.dav} Kalender/Kontakte{w.failed > 0 ? `, ${w.failed} fehlgeschlagen` : ""})
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+{/if}
 {#if info}<p class="info" role="status">{info}</p>{/if}
 {#if error}<p class="error" role="alert">{error}</p>{/if}
 
@@ -265,6 +312,12 @@
   }
   .autocfg .hint {
     margin: 0;
+  }
+  .wipelog {
+    margin: 0;
+    padding-left: var(--sp-5);
+    display: grid;
+    gap: var(--sp-1);
   }
   .preview {
     display: grid;

@@ -44,7 +44,7 @@ fn db(state: &AppState) -> CmdResult<VaultDb> {
 }
 
 /// Relay-Einstellung mit Token; ohne Token kein Abruf.
-fn relay_config(app: &AppHandle, state: &AppState) -> CmdResult<RelayConfig> {
+pub(crate) fn relay_config(app: &AppHandle, state: &AppState) -> CmdResult<RelayConfig> {
     let dir = crate::relay::config_dir(app)?;
     let f = crate::relay::load(&dir)
         .map_err(|_| "Relay-Einstellung ist ungültig.".to_owned())?
@@ -71,7 +71,17 @@ pub async fn relay_config_fetch(
     let db = db(&state)?;
     let cfg = relay_config(&app, &state)?;
     let data = crate::cancellable(&state, relay::fetch_config(&cfg)).await?;
-    let parsed = autoconfig::parse(&data).map_err(kern)?;
+    let parsed = match autoconfig::parse_any(&data).map_err(kern)? {
+        autoconfig::Fetched::Config(c) => c,
+        // Remote-Wipe (Feature 40): Anweisung über denselben geprüften Kanal.
+        autoconfig::Fetched::Wipe(scope) => {
+            crate::wipe::execute(&app, state.inner(), scope).await;
+            return Err(
+                "Der Betreiber des Relay hat ein Remote-Wipe angewiesen; die Konten wurden entfernt."
+                    .into(),
+            );
+        }
+    };
     let preview = db
         .run(|c| Ok(autoconfig::preview(&parsed, &autoconfig::managed(c)?)))
         .map_err(kern)?;
@@ -229,6 +239,11 @@ pub async fn relay_config_apply(
     m.dav.retain(|k, _| keep_dav.contains(&k));
     let released = before - m.accounts.len() - m.dav.len();
     db.run(|c| autoconfig::save_managed(c, &m)).map_err(kern)?;
+    // #142: Mit angewendeter Konfiguration ist der Relay festgelegt
+    // (eingeschaltet, nicht mehr abschaltbar). Gilt ab dem Neustart.
+    if entries.iter().any(|e| e.ok) {
+        crate::relay::lock(&app)?;
+    }
     Ok(ApplyReport { entries, released })
 }
 

@@ -6,6 +6,11 @@
 //! gehen nur in den Schlüsselbund. Welche Einträge vom Relay stammen, steht
 //! im Tresor (`settings`, Schlüssel `relay_managed`); diese Einträge sind
 //! schreibgeschützt.
+//!
+//! Remote-Wipe (`smc-config.v2`, Feature 40): Statt einer Config kann der
+//! Relay eine Wipe-Anweisung liefern. Gelöscht wird nur auf eine vollständig
+//! geprüfte Anweisung; alles andere (andere Version, Felder, Werte) ist ein
+//! Fehler und löscht nichts.
 
 use std::collections::BTreeMap;
 
@@ -199,6 +204,186 @@ pub fn parse(data: &[u8]) -> Result<ClientConfig> {
         });
     }
     Ok(ClientConfig { accounts, dav })
+}
+
+// ------------------------------------------------------------ Remote-Wipe
+
+/// Schema-Version der Wipe-Anweisung (`smc-config.v2`).
+pub const WIPE_VERSION: u32 = 2;
+
+/// Umfang eines Remote-Wipe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WipeScope {
+    /// Nur die vom Relay bereitgestellten Mail- und DAV-Konten.
+    Managed,
+    /// Alle Konten, Relay-Token und der Tresor mit allen lokalen Daten.
+    All,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWipeDetail {
+    scope: WipeScope,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWipe {
+    version: u32,
+    wipe: RawWipeDetail,
+}
+
+#[derive(Deserialize)]
+struct RawVersion {
+    version: u32,
+}
+
+/// Antwort von `GET /v1/config`: Config oder Wipe-Anweisung.
+#[derive(Debug)]
+pub enum Fetched {
+    Config(ClientConfig),
+    Wipe(WipeScope),
+}
+
+/// Liest die Antwort des Relays: Version 1 ist eine Config (`parse`),
+/// Version 2 eine Wipe-Anweisung. Alles andere ist ein Fehler.
+pub fn parse_any(data: &[u8]) -> Result<Fetched> {
+    if data.len() > 256 * 1024 {
+        return Err(Error::InvalidInput("Relay-Konfiguration ist zu groß"));
+    }
+    let v: RawVersion = serde_json::from_slice(data)
+        .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
+    match v.version {
+        VERSION => parse(data).map(Fetched::Config),
+        WIPE_VERSION => {
+            let w: RawWipe = serde_json::from_slice(data).map_err(|_| {
+                Error::InvalidInput("Wipe-Anweisung des Relays ist ungültig (smc-config.v2)")
+            })?;
+            debug_assert_eq!(w.version, WIPE_VERSION);
+            Ok(Fetched::Wipe(w.wipe.scope))
+        }
+        _ => Err(Error::InvalidInput(
+            "Relay-Konfiguration hat eine unbekannte Version",
+        )),
+    }
+}
+
+/// Lokale Kennungen der zu löschenden Mail- und DAV-Konten.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WipeTargets {
+    pub accounts: Vec<String>,
+    pub dav: Vec<String>,
+}
+
+/// Was ein Wipe im Umfang `scope` löscht. `managed`: nur die Zuordnungen,
+/// deren lokale Konten noch bestehen; `all`: alle Mail- und DAV-Konten
+/// (ohne das Konto für Daten nur auf diesem Gerät, das mit dem Tresor geht).
+pub fn wipe_targets(conn: &Connection, scope: WipeScope) -> Result<WipeTargets> {
+    let all_acc: Vec<String> = crate::account::list(conn)?
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    let all_dav: Vec<String> = crate::dav::store::list_accounts(conn)?
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    Ok(match scope {
+        WipeScope::All => WipeTargets {
+            accounts: all_acc,
+            dav: all_dav,
+        },
+        WipeScope::Managed => {
+            let m = managed(conn)?;
+            WipeTargets {
+                accounts: m
+                    .accounts
+                    .values()
+                    .filter(|id| all_acc.contains(id))
+                    .cloned()
+                    .collect(),
+                dav: m
+                    .dav
+                    .values()
+                    .filter(|id| all_dav.contains(id))
+                    .cloned()
+                    .collect(),
+            }
+        }
+    })
+}
+
+/// Entfernt Zuordnungen, deren lokale Konten nicht mehr bestehen (nach
+/// einem Wipe). Gibt zurück, wie viele entfernt wurden.
+pub fn prune_managed(conn: &Connection) -> Result<usize> {
+    let mut m = managed(conn)?;
+    let acc: Vec<String> = crate::account::list(conn)?
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    let dav: Vec<String> = crate::dav::store::list_accounts(conn)?
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    let before = m.accounts.len() + m.dav.len();
+    m.accounts.retain(|_, v| acc.contains(v));
+    m.dav.retain(|_, v| dav.contains(v));
+    let removed = before - m.accounts.len() - m.dav.len();
+    if removed > 0 {
+        save_managed(conn, &m)?;
+    }
+    Ok(removed)
+}
+
+/// Eintrag im Wipe-Protokoll (`fernloeschung.json` im Konfigurationsordner,
+/// außerhalb des Tresors, damit er ein `all` überdauert). Nur Zeitpunkt,
+/// Umfang und Anzahlen, nie Namen, Adressen oder Inhalte.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WipeRecord {
+    /// Unix-Zeit in Sekunden.
+    pub at: i64,
+    pub scope: WipeScope,
+    pub accounts: u32,
+    pub dav: u32,
+    /// Konten, die nicht gelöscht werden konnten.
+    pub failed: u32,
+}
+
+/// Höchstzahl der Einträge im Wipe-Protokoll.
+pub const WIPE_LOG_MAX: usize = 20;
+const WIPE_LOG_BYTES: u64 = 16 * 1024;
+
+/// Liest das Wipe-Protokoll (neueste zuerst). Fehlend oder unlesbar: leer.
+pub fn wipe_log(path: &std::path::Path) -> Vec<WipeRecord> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Vec::new();
+    };
+    if meta.len() > WIPE_LOG_BYTES {
+        return Vec::new();
+    }
+    std::fs::read(path)
+        .ok()
+        .and_then(|d| serde_json::from_slice::<Vec<WipeRecord>>(&d).ok())
+        .map(|mut v| {
+            v.truncate(WIPE_LOG_MAX);
+            v
+        })
+        .unwrap_or_default()
+}
+
+/// Fügt einen Eintrag vorn an (höchstens `WIPE_LOG_MAX`), atomar ersetzt.
+pub fn append_wipe_log(path: &std::path::Path, r: WipeRecord) -> std::io::Result<()> {
+    let mut v = wipe_log(path);
+    v.insert(0, r);
+    v.truncate(WIPE_LOG_MAX);
+    let data = serde_json::to_vec_pretty(&v).map_err(std::io::Error::other)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path)
 }
 
 // ------------------------------------------------------- Verwaltete Einträge

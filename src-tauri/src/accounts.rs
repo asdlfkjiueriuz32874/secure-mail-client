@@ -218,6 +218,13 @@ pub fn delete_account(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<
     db(&state)?
         .run(|c| mailkern::autoconfig::ensure_not_managed_account(c, &id))
         .map_err(kern)?;
+    delete_account_impl(&state, &id)
+}
+
+/// Konto samt Zugangsdaten im Schlüsselbund löschen (auch beim
+/// Remote-Wipe, dort ohne Schreibschutz der verwalteten Konten).
+pub(crate) fn delete_account_impl(state: &AppState, id: &str) -> CmdResult<()> {
+    let id = id.to_owned();
     let vault = state
         .vault()
         .ok_or_else(|| tresor_err(tresor::Error::Locked))?;

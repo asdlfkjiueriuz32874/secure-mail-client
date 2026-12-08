@@ -34,6 +34,7 @@
     "allow-relay-probe",
     "allow-relay-config-fetch",
     "allow-relay-config-apply",
+    "allow-relay-wipe-log",
     "allow-relay-managed",
     "allow-app-restart",
     "allow-list-accounts",
