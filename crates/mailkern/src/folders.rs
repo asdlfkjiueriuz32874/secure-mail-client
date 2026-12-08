@@ -1,4 +1,5 @@
-//! Ordner anlegen (IMAP `CREATE` + `SUBSCRIBE`).
+//! Ordner anlegen (IMAP `CREATE` + `SUBSCRIBE`), umbenennen (`RENAME`) und
+//! löschen (`DELETE`).
 //!
 //! - Der Name ist Nutzereingabe: höchstens 100 Zeichen, keine
 //!   Steuerzeichen, kein Hierarchie-Trenner des Servers, keine
@@ -7,6 +8,11 @@
 //! - Unterordner nur unter Ordnern dieses Kontos und nur, wenn der Server
 //!   einen Trenner meldet (sonst kennt er keine Hierarchie).
 //! - Erst nach Erfolg auf dem Server wird der Ordner lokal eingetragen.
+//! - Spezialordner (Posteingang, Gesendet, Entwürfe, Papierkorb, Spam,
+//!   Archiv) lassen sich weder umbenennen noch löschen.
+//! - Umbenennen nimmt Unterordner mit (RFC 3501 6.3.5); Nachrichten bleiben
+//!   an ihrer lokalen Ordner-ID. Löschen nur ohne Unterordner und nur, wenn
+//!   die bestätigte Nachrichtenzahl der des Servers entspricht.
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -167,6 +173,214 @@ pub async fn create<D: Db>(
             params![account, full],
             |r| r.get(0),
         )?)
+    })
+}
+
+/// Ordner dieses Kontos: Name, Trenner, Spezialrolle.
+fn own_folder(
+    conn: &Connection,
+    account: &str,
+    id: i64,
+) -> Result<(String, Option<String>, Option<String>, bool)> {
+    conn.query_row(
+        "SELECT name, delimiter, special_use, selectable FROM folders WHERE id = ?1 AND account_id = ?2",
+        params![id, account],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+    .optional()?
+    .ok_or(Error::NotFound)
+}
+
+fn is_protected(name: &str, special: Option<&str>) -> bool {
+    special.is_some() || name.eq_ignore_ascii_case("INBOX")
+}
+
+/// Namen der Unterordner (alle Ebenen) von `name` mit Trenner `delim`.
+fn descendants(
+    conn: &Connection,
+    account: &str,
+    name: &str,
+    delim: &str,
+) -> Result<Vec<(i64, String)>> {
+    let prefix = format!("{name}{delim}");
+    let mut st = conn.prepare("SELECT id, name FROM folders WHERE account_id = ?1")?;
+    let rows = st
+        .query_map([account], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, n)| n.starts_with(&prefix))
+        .collect())
+}
+
+/// Geplantes Umbenennen (Servernamen alt und neu).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenamePlan {
+    pub folder_id: i64,
+    pub old: String,
+    pub new: String,
+    pub delimiter: Option<String>,
+}
+
+/// Prüft das Umbenennen: eigener Ordner, kein Spezialordner, gültiger und
+/// freier Name auf derselben Ebene.
+pub fn plan_rename(
+    conn: &Connection,
+    account: &str,
+    folder_id: i64,
+    name: &str,
+) -> Result<RenamePlan> {
+    let (old, delim, special, _) = own_folder(conn, account, folder_id)?;
+    if is_protected(&old, special.as_deref()) {
+        return Err(invalid("Spezialordner lassen sich nicht umbenennen"));
+    }
+    let delim = delim.filter(|d| !d.is_empty());
+    let clean = validate_name(name, delim.as_deref())?;
+    let prefix = delim
+        .as_deref()
+        .and_then(|d| old.rfind(d).map(|i| old[..i + d.len()].to_owned()))
+        .unwrap_or_default();
+    let new = format!("{prefix}{}", encode_mutf7(&clean));
+    if new == old {
+        return Err(invalid("Der Name ist unverändert"));
+    }
+    if new.len() > 1000 {
+        return Err(invalid("Ordnerpfad ist zu lang"));
+    }
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND name = ?2",
+            params![account, new],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_some() {
+        return Err(invalid("Diesen Ordner gibt es schon"));
+    }
+    Ok(RenamePlan {
+        folder_id,
+        old,
+        new,
+        delimiter: delim,
+    })
+}
+
+/// Lokaler Teil des Umbenennens: Ordner und alle Unterordner.
+pub fn rename_local(conn: &mut Connection, account: &str, plan: &RenamePlan) -> Result<()> {
+    let tx = conn.transaction()?;
+    let children = match plan.delimiter.as_deref() {
+        Some(d) => descendants(&tx, account, &plan.old, d)?,
+        None => Vec::new(),
+    };
+    let n = tx.execute(
+        "UPDATE folders SET name = ?3 WHERE id = ?1 AND account_id = ?2 AND name = ?4",
+        params![plan.folder_id, account, plan.new, plan.old],
+    )?;
+    if n == 0 {
+        return Err(Error::NotFound);
+    }
+    for (id, name) in children {
+        let renamed = format!("{}{}", plan.new, &name[plan.old.len()..]);
+        tx.execute(
+            "UPDATE folders SET name = ?3 WHERE id = ?1 AND account_id = ?2",
+            params![id, account, renamed],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Benennt den Ordner auf dem Server um (Abo mit) und danach lokal.
+pub async fn rename<D: Db>(
+    db: &D,
+    session: &mut ImapSession,
+    account: &str,
+    plan: &RenamePlan,
+) -> Result<()> {
+    session
+        .rename(&plan.old, &plan.new)
+        .await
+        .map_err(|e| match e {
+            async_imap::error::Error::No(_) => Error::InvalidInput(
+                "Der Server hat das Umbenennen abgelehnt (Name vergeben oder nicht erlaubt)",
+            ),
+            other => imap_err(other),
+        })?;
+    // Abo nur für andere Programme; Fehler ändern nichts am Ergebnis.
+    let _ = session.unsubscribe(&plan.old).await;
+    let _ = session.subscribe(&plan.new).await;
+    db.run(|c| rename_local(c, account, plan))
+}
+
+/// Geplantes Löschen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletePlan {
+    pub folder_id: i64,
+    pub name: String,
+    pub selectable: bool,
+}
+
+/// Prüft das Löschen: eigener Ordner, kein Spezialordner, ohne Unterordner.
+pub fn plan_delete(conn: &Connection, account: &str, folder_id: i64) -> Result<DeletePlan> {
+    let (name, delim, special, selectable) = own_folder(conn, account, folder_id)?;
+    if is_protected(&name, special.as_deref()) {
+        return Err(invalid("Spezialordner lassen sich nicht löschen"));
+    }
+    if let Some(d) = delim.as_deref().filter(|d| !d.is_empty())
+        && !descendants(conn, account, &name, d)?.is_empty()
+    {
+        return Err(invalid(
+            "Der Ordner hat Unterordner. Bitte zuerst die Unterordner löschen oder verschieben.",
+        ));
+    }
+    Ok(DeletePlan {
+        folder_id,
+        name,
+        selectable,
+    })
+}
+
+/// Zahl der Nachrichten im Ordner laut Server (für die Sicherheitsabfrage).
+pub async fn server_count(session: &mut ImapSession, plan: &DeletePlan) -> Result<u32> {
+    if !plan.selectable {
+        return Ok(0);
+    }
+    let mb = session
+        .status(&plan.name, "(MESSAGES)")
+        .await
+        .map_err(imap_err)?;
+    Ok(mb.exists)
+}
+
+/// Löscht den Ordner auf dem Server und lokal (samt Nachrichten). Nur, wenn
+/// der Server noch genau `confirmed` Nachrichten meldet.
+pub async fn delete<D: Db>(
+    db: &D,
+    session: &mut ImapSession,
+    account: &str,
+    plan: &DeletePlan,
+    confirmed: u32,
+) -> Result<()> {
+    if server_count(session, plan).await? != confirmed {
+        return Err(invalid(
+            "Die Zahl der Nachrichten im Ordner hat sich geändert. Bitte erneut bestätigen.",
+        ));
+    }
+    session.delete(&plan.name).await.map_err(|e| match e {
+        async_imap::error::Error::No(_) => {
+            Error::InvalidInput("Der Server hat das Löschen abgelehnt")
+        }
+        other => imap_err(other),
+    })?;
+    let _ = session.unsubscribe(&plan.name).await;
+    db.run(|c| {
+        c.execute(
+            "DELETE FROM folders WHERE id = ?1 AND account_id = ?2",
+            params![plan.folder_id, account],
+        )?;
+        Ok(())
     })
 }
 

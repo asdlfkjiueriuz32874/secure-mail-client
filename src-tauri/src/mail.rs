@@ -783,6 +783,64 @@ pub async fn create_folder(
     .await
 }
 
+/// Ordner umbenennen (IMAP RENAME, Unterordner wandern mit; #137).
+#[tauri::command]
+pub async fn rename_folder(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    folder_id: i64,
+    name: String,
+) -> CmdResult<()> {
+    let db = db(&state)?;
+    let plan = db
+        .run(|c| mailkern::folders::plan_rename(c, &account_id, folder_id, &name))
+        .map_err(kern)?;
+    with_session(&app, &state, &account_id, move |db, s, acc| {
+        Box::pin(async move { mailkern::folders::rename(db, s, acc, &plan).await })
+    })
+    .await
+}
+
+/// Vor dem Löschen: Zahl der Nachrichten laut Server für die
+/// Sicherheitsabfrage (prüft Spezialordner und Unterordner; #137).
+#[tauri::command]
+pub async fn folder_delete_check(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    folder_id: i64,
+) -> CmdResult<u32> {
+    let db = db(&state)?;
+    let plan = db
+        .run(|c| mailkern::folders::plan_delete(c, &account_id, folder_id))
+        .map_err(kern)?;
+    with_session(&app, &state, &account_id, move |_db, s, _acc| {
+        Box::pin(async move { mailkern::folders::server_count(s, &plan).await })
+    })
+    .await
+}
+
+/// Ordner löschen (IMAP DELETE) samt Nachrichten; nur mit der bestätigten
+/// Nachrichtenzahl (`confirmed`), die der Server noch melden muss (#137).
+#[tauri::command]
+pub async fn delete_folder(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    folder_id: i64,
+    confirmed: u32,
+) -> CmdResult<()> {
+    let db = db(&state)?;
+    let plan = db
+        .run(|c| mailkern::folders::plan_delete(c, &account_id, folder_id))
+        .map_err(kern)?;
+    with_session(&app, &state, &account_id, move |db, s, acc| {
+        Box::pin(async move { mailkern::folders::delete(db, s, acc, &plan, confirmed).await })
+    })
+    .await
+}
+
 /// Regeln (Liste im Tresor, Reihenfolge = Prüfreihenfolge).
 #[tauri::command]
 pub fn rules_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<mailkern::rules::Rule>> {

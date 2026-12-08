@@ -981,6 +981,21 @@
       await loadFolders(accountId);
       return id;
     }}
+    onrenamefolder={async (accountId, folderId, name) => {
+      await api.renameFolder(accountId, folderId, name);
+      await loadFolders(accountId);
+    }}
+    ondeletecheck={(accountId, folderId) => api.folderDeleteCheck(accountId, folderId)}
+    ondeletefolder={async (accountId, folderId, confirmed) => {
+      await api.deleteFolder(accountId, folderId, confirmed);
+      await loadFolders(accountId);
+      favorites = await safe(() => api.favoritesGet(), favorites);
+      // War der gelöschte Ordner gewählt: zum Posteingang des Kontos.
+      if (selected?.accountId === accountId && selected.folderId === folderId) {
+        const inbox = folders[accountId]?.find((f) => f.specialUse === "inbox");
+        if (inbox) await guard(() => selectFolder(accountId, inbox.id));
+      }
+    }}
   />
 
   {#snippet chipsBar()}

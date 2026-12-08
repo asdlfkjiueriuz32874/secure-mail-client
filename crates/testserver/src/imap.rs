@@ -98,6 +98,8 @@ pub struct Mailstore {
     pub searches: Vec<String>,
     /// Abonnierte Postfächer (SUBSCRIBE).
     pub subscribed: Vec<String>,
+    /// `RENAME` und `DELETE` (Postfach) scheitern mit NO.
+    pub folder_ops_fail: bool,
     /// Server ohne eigene Schlüsselwörter (PERMANENTFLAGS ohne `\*`):
     /// STORE mit Schlüsselwort scheitert mit NO.
     pub no_keywords: bool,
@@ -130,6 +132,7 @@ impl Default for Mailstore {
             arrive_on_done: Vec::new(),
             searches: Vec::new(),
             subscribed: Vec::new(),
+            folder_ops_fail: false,
             no_keywords: false,
             store_fails: false,
             quiet_store: false,
@@ -482,7 +485,56 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                         .await?;
                     continue;
                 }
-                "STORE" | "EXPUNGE" | "COPY" | "MOVE" | "DELETE" | "RENAME" => {
+                "UNSUBSCRIBE" => {
+                    let name = parse_args(&line).into_iter().next().unwrap_or_default();
+                    cfg.store.lock().unwrap().subscribed.retain(|n| *n != name);
+                    s.write_all(format!("{tag} OK UNSUBSCRIBE erledigt\r\n").as_bytes())
+                        .await?;
+                    continue;
+                }
+                "RENAME" | "DELETE" => {
+                    let args = parse_args(&line);
+                    let from = args.first().cloned().unwrap_or_default();
+                    let ok = {
+                        let mut st = cfg.store.lock().unwrap();
+                        st.write_commands += 1;
+                        let exists =
+                            |st: &Mailstore, n: &str| st.mailboxes.iter().any(|m| m.name == n);
+                        if st.folder_ops_fail
+                            || !exists(&st, &from)
+                            || from.eq_ignore_ascii_case("INBOX")
+                        {
+                            false
+                        } else if cmd == "DELETE" {
+                            st.mailboxes.retain(|m| m.name != from);
+                            true
+                        } else {
+                            let to = args.get(1).cloned().unwrap_or_default();
+                            if to.is_empty() || exists(&st, &to) {
+                                false
+                            } else {
+                                // Unterordner wandern mit (RFC 3501 6.3.5).
+                                let child = format!("{from}/");
+                                for m in st.mailboxes.iter_mut() {
+                                    if m.name == from {
+                                        m.name = to.clone();
+                                    } else if let Some(rest) = m.name.strip_prefix(&child) {
+                                        m.name = format!("{to}/{rest}");
+                                    }
+                                }
+                                true
+                            }
+                        }
+                    };
+                    let reply = if ok {
+                        format!("OK {cmd} erledigt")
+                    } else {
+                        format!("NO {cmd} abgelehnt")
+                    };
+                    s.write_all(format!("{tag} {reply}\r\n").as_bytes()).await?;
+                    continue;
+                }
+                "STORE" | "EXPUNGE" | "COPY" | "MOVE" => {
                     {
                         let mut st = cfg.store.lock().unwrap();
                         st.write_commands += 1;
