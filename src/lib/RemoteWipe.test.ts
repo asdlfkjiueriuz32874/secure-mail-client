@@ -99,9 +99,9 @@ describe("Remote-Wipe", () => {
     const liste = await screen.findByTestId("relay-wipe-protokoll");
     const eintraege = liste.querySelectorAll("li");
     expect(eintraege.length).toBe(2);
-    expect(eintraege[0].textContent).toContain("bereitgestellte Konten gelöscht");
-    expect(eintraege[0].textContent).toContain("1 fehlgeschlagen");
-    expect(eintraege[1].textContent).toContain("alles gelöscht");
+    expect(eintraege[0]!.textContent).toContain("bereitgestellte Konten gelöscht");
+    expect(eintraege[0]!.textContent).toContain("1 fehlgeschlagen");
+    expect(eintraege[1]!.textContent).toContain("alles gelöscht");
     expect(api.relayWipeLog).toHaveBeenCalled();
   });
 });
