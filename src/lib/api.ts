@@ -578,6 +578,15 @@ export const onUpdate = (cb: (s: UpdateState) => void): Promise<UnlistenFn> =>
 /** Ordner anlegen (IMAP CREATE); `parentFolderId` null = oberste Ebene. */
 export const createFolder = (accountId: string, parentFolderId: number | null, name: string) =>
   invoke<number>("create_folder", { accountId, parentFolderId, name });
+/** Ordner umbenennen (IMAP RENAME; Unterordner wandern mit). */
+export const renameFolder = (accountId: string, folderId: number, name: string) =>
+  invoke<void>("rename_folder", { accountId, folderId, name });
+/** Vor dem Löschen: Zahl der Nachrichten laut Server. */
+export const folderDeleteCheck = (accountId: string, folderId: number) =>
+  invoke<number>("folder_delete_check", { accountId, folderId });
+/** Ordner samt Nachrichten löschen; `confirmed` = bestätigte Nachrichtenzahl. */
+export const deleteFolder = (accountId: string, folderId: number, confirmed: number) =>
+  invoke<void>("delete_folder", { accountId, folderId, confirmed });
 export const moveMessages = (accountId: string, folderId: number, messageIds: number[], targetFolderId: number) =>
   invoke<number>("move_messages", { accountId, folderId, messageIds, targetFolderId });
 export const archiveMessages = (accountId: string, folderId: number, messageIds: number[]) =>

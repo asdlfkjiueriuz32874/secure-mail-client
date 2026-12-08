@@ -36,6 +36,9 @@
     onfavorites,
     onsyncfolder,
     onmarkread,
+    onrenamefolder,
+    ondeletecheck,
+    ondeletefolder,
   }: {
     accounts: api.Account[];
     folders: Record<string, api.Folder[]>;
@@ -67,6 +70,12 @@
     onsyncfolder?: (accountId: string, folderId: number) => void;
     /** Kontextmenü „Alle als gelesen markieren“ (`null`: alle Posteingänge). */
     onmarkread?: (target: { accountId: string; folderId: number } | null) => void;
+    /** Kontextmenü „Umbenennen …“ (Server; #137). */
+    onrenamefolder?: (accountId: string, folderId: number, name: string) => Promise<unknown>;
+    /** Vor „Löschen …“: Zahl der Nachrichten laut Server (#137). */
+    ondeletecheck?: (accountId: string, folderId: number) => Promise<number>;
+    /** Ordner löschen mit bestätigter Nachrichtenzahl (#137). */
+    ondeletefolder?: (accountId: string, folderId: number, confirmed: number) => Promise<unknown>;
   } = $props();
 
   const curAccount = $derived(current && "accountId" in current ? current.accountId : null);
@@ -166,6 +175,83 @@
     newFolderName = "";
     newFolderError = "";
     newFolderParent = String(f.id);
+  }
+
+  // Umbenennen und Löschen (#137). Spezialordner und Ordner mit
+  // Unterordnern (nur Löschen) sind im Menü ausgegraut, mit Grund.
+  const errText = (err: unknown, fallback: string) =>
+    typeof err === "string" ? err : err instanceof Error ? err.message : fallback;
+  const isProtected = (f: api.Folder) => f.specialUse !== null || f.name.toUpperCase() === "INBOX";
+  const hasChildren = (accountId: string, f: api.Folder) =>
+    !!f.delimiter && (folders[accountId] ?? []).some((x) => x.name.startsWith(f.name + f.delimiter));
+  const leafName = (f: api.Folder) =>
+    f.delimiter && f.displayName.includes(f.delimiter)
+      ? f.displayName.slice(f.displayName.lastIndexOf(f.delimiter) + f.delimiter.length)
+      : f.displayName;
+
+  let renameFor = $state<{ accountId: string; f: api.Folder } | null>(null);
+  let renameName = $state("");
+  let renameBusy = $state(false);
+  let renameError = $state("");
+
+  function startRename(accountId: string, f: api.Folder) {
+    closedAccounts = new Set([...closedAccounts].filter((x) => x !== accountId));
+    newFolderFor = null;
+    delFor = null;
+    renameFor = { accountId, f };
+    renameName = leafName(f);
+    renameError = "";
+  }
+  async function submitRename(e: SubmitEvent) {
+    e.preventDefault();
+    const t = renameFor;
+    if (!t || !onrenamefolder) return;
+    renameBusy = true;
+    renameError = "";
+    try {
+      await onrenamefolder(t.accountId, t.f.id, renameName);
+      renameFor = null;
+    } catch (err) {
+      renameError = errText(err, "Ordner konnte nicht umbenannt werden.");
+    } finally {
+      renameBusy = false;
+    }
+  }
+
+  let delFor = $state<{ accountId: string; f: api.Folder; count: number | null; busy: boolean; error: string } | null>(null);
+  let delBox = $state<HTMLDivElement | null>(null);
+
+  async function startDelete(accountId: string, f: api.Folder) {
+    if (!ondeletecheck) return;
+    closedAccounts = new Set([...closedAccounts].filter((x) => x !== accountId));
+    newFolderFor = null;
+    renameFor = null;
+    delFor = { accountId, f, count: null, busy: true, error: "" };
+    try {
+      const n = await ondeletecheck(accountId, f.id);
+      if (delFor?.f.id === f.id) delFor = { ...delFor, count: n, busy: false };
+    } catch (err) {
+      if (delFor?.f.id === f.id) delFor = { ...delFor, busy: false, error: errText(err, "Ordner kann nicht gelöscht werden.") };
+    }
+    await tick();
+    delBox?.querySelector<HTMLButtonElement>("button:not([disabled])")?.focus();
+  }
+  async function confirmDelete() {
+    const t = delFor;
+    if (!t || t.count === null || !ondeletefolder) return;
+    delFor = { ...t, busy: true, error: "" };
+    try {
+      await ondeletefolder(t.accountId, t.f.id, t.count);
+      delFor = null;
+    } catch (err) {
+      if (delFor) delFor = { ...delFor, busy: false, error: errText(err, "Ordner konnte nicht gelöscht werden.") };
+    }
+  }
+  function panelKey(e: KeyboardEvent, close: () => void) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    }
   }
 
   const canDrop = (accountId: string, f: api.Folder) =>
@@ -476,6 +562,67 @@
             {#if newFolderError}<p class="error" role="alert">{newFolderError}</p>{/if}
           </form>
         {/if}
+        {#if renameFor?.accountId === a.id}
+          {@const rf = renameFor.f}
+          <form
+            class="newfolder"
+            onsubmit={submitRename}
+            aria-label={`Ordner ${folderLabel(rf)} umbenennen`}
+            data-testid="ordner-umbenennen"
+          >
+            <label>Neuer Name für „{leafName(rf)}“
+              <!-- svelte-ignore a11y_autofocus -->
+              <input
+                bind:value={renameName}
+                maxlength="100"
+                required
+                autofocus
+                onkeydown={(e) => panelKey(e, () => (renameFor = null))}
+                data-testid="umbenennen-name"
+              />
+            </label>
+            {#if rf.delimiter && (folders[a.id] ?? []).some((x) => x.name.startsWith(rf.name + rf.delimiter))}
+              <p class="hint">Unterordner werden mit umbenannt.</p>
+            {/if}
+            <div class="nf-actions">
+              <button type="submit" class="small" disabled={renameBusy} data-testid="umbenennen-ok">{renameBusy ? "Wird umbenannt …" : "Umbenennen"}</button>
+              <button type="button" class="small secondary" onclick={() => (renameFor = null)} disabled={renameBusy}>Abbrechen</button>
+            </div>
+            {#if renameError}<p class="error" role="alert">{renameError}</p>{/if}
+          </form>
+        {/if}
+        {#if delFor?.accountId === a.id}
+          {@const d = delFor}
+          <div
+            class="newfolder"
+            role="alertdialog"
+            aria-labelledby="ordner-loeschen-titel"
+            aria-describedby="ordner-loeschen-text"
+            tabindex="-1"
+            bind:this={delBox}
+            onkeydown={(e) => panelKey(e, () => (delFor = null))}
+            data-testid="ordner-loeschen"
+          >
+            <strong id="ordner-loeschen-titel">Ordner „{folderLabel(d.f)}“ löschen?</strong>
+            <p id="ordner-loeschen-text" class="hint" aria-live="polite">
+              {#if d.count === null && d.busy}
+                Nachrichten werden gezählt …
+              {:else if d.count === 0}
+                Der Ordner ist leer. Er wird auf dem Server gelöscht.
+              {:else if d.count !== null}
+                Der Ordner enthält {d.count === 1 ? "1 Nachricht" : `${d.count} Nachrichten`}. Sie werden mit dem Ordner auf dem Server
+                endgültig gelöscht (nicht in den Papierkorb).
+              {/if}
+            </p>
+            <div class="nf-actions">
+              <button type="button" class="small danger" disabled={d.busy || d.count === null} onclick={() => void confirmDelete()} data-testid="loeschen-ok">
+                {d.busy && d.count !== null ? "Wird gelöscht …" : "Löschen"}
+              </button>
+              <button type="button" class="small secondary" onclick={() => (delFor = null)} disabled={d.busy && d.count !== null}>Abbrechen</button>
+            </div>
+            {#if d.error}<p class="error" role="alert">{d.error}</p>{/if}
+          </div>
+        {/if}
         {#if open}
           <ul aria-label={`Ordner von ${a.name}`}>
             {#each tree(a.id, folders[a.id] ?? []) as n (n.f.id)}
@@ -573,6 +720,34 @@
             <Icon name="plus" size="s" />Neuer Unterordner …
           </button>
         {/if}
+        {#if onrenamefolder}
+          {@const why = isProtected(t.f) ? "Spezialordner" : ""}
+          <button
+            type="button"
+            role="menuitem"
+            tabindex="-1"
+            aria-disabled={why ? "true" : undefined}
+            title={why ? "Spezialordner lassen sich nicht umbenennen" : undefined}
+            onclick={() => !why && act((x) => startRename(x.accountId, x.f), false)}
+            data-testid="ctx-umbenennen"
+          >
+            <Icon name="edit" size="s" />Umbenennen …{#if why}<span class="why">{why}</span>{/if}
+          </button>
+        {/if}
+        {#if ondeletefolder && ondeletecheck}
+          {@const why = isProtected(t.f) ? "Spezialordner" : hasChildren(t.accountId, t.f) ? "hat Unterordner" : ""}
+          <button
+            type="button"
+            role="menuitem"
+            tabindex="-1"
+            aria-disabled={why ? "true" : undefined}
+            title={why === "Spezialordner" ? "Spezialordner lassen sich nicht löschen" : why ? "Erst die Unterordner löschen oder verschieben" : undefined}
+            onclick={() => !why && act((x) => void startDelete(x.accountId, x.f), false)}
+            data-testid="ctx-loeschen"
+          >
+            <Icon name="trash" size="s" />Löschen …{#if why}<span class="why">{why}</span>{/if}
+          </button>
+        {/if}
         {#if onsyncfolder && t.f.selectable}
           <button type="button" role="menuitem" tabindex="-1" disabled={syncing.has(t.accountId)} onclick={() => act((x) => onsyncfolder(x.accountId, x.f.id))} data-testid="ctx-abgleichen">
             <Icon name="sync" size="s" />Ordner abgleichen
@@ -660,8 +835,14 @@
     cursor: default;
     min-height: 0;
   }
-  .ctxmenu button:disabled {
+  .ctxmenu button:disabled,
+  .ctxmenu button[aria-disabled="true"] {
     color: var(--text-disabled);
+  }
+  .ctxmenu .why {
+    margin-left: auto;
+    padding-left: var(--sp-3);
+    font-size: var(--fs-s);
   }
   .ctxmenu button:not(:disabled):hover,
   .ctxmenu button:not(:disabled):focus-visible {
@@ -676,6 +857,7 @@
   }
   .newfolder {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-2);
     margin: var(--sp-1) var(--sp-3) var(--sp-2);
     padding: var(--sp-2);
@@ -689,6 +871,7 @@
   }
   .nf-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--sp-2);
   }
   .small-icon {
