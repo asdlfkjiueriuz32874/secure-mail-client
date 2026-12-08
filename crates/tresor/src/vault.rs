@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 22;
+const SCHEMA_VERSION: i64 = 23;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -695,6 +695,17 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX messages_folder_threads
          ON messages(folder_id, account_id, date DESC, uid DESC, message_id, thread_refs);
      ANALYZE;",
+    // 23: Löschen im Hintergrund (#147): lokal sofort entfernt, der
+    // Serverauftrag wartet hier bis zum nächsten Abgleich. `to_trash`:
+    // in den Papierkorb verschieben, sonst endgültig (bestätigt).
+    "CREATE TABLE pending_removals (
+         account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+         folder_id   INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+         uidvalidity INTEGER NOT NULL,
+         uid         INTEGER NOT NULL,
+         to_trash    INTEGER NOT NULL CHECK (to_trash IN (0, 1)),
+         PRIMARY KEY (folder_id, uid)
+     );",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

@@ -772,7 +772,9 @@ pub async fn delete_messages(
     let plan = db
         .run(|c| remove::plan(c, &acc.id, folder_id, &message_ids, permanent))
         .map_err(kern)?;
-    // Danach nur Quelle und Papierkorb abgleichen (#145).
+    // Im Hintergrund (#147): lokal sofort, der Server folgt beim Abgleich
+    // (gezielt für Quelle und Papierkorb, gesammelt für 2 s; ohne Netz
+    // beim nächsten Abgleich).
     let mut resync = vec![plan.folder_id];
     if let Some(trash) = &plan.trash
         && let Some(id) = db
@@ -782,34 +784,11 @@ pub async fn delete_messages(
     {
         resync.push(id);
     }
-    // Nicht gleichzeitig mit einem Abgleich desselben Kontos: kurz warten.
-    if !state.running.acquire(&acc.id, ACTION_WAIT).await {
-        return Err(
-            "Für dieses Konto läuft gerade ein Abgleich. Bitte gleich erneut versuchen.".into(),
-        );
-    }
-    let result = async {
-        // Nach dem Warten neu prüfen: Inzwischen gesperrt → kein Auftrag.
-        let db = crate::mail::db(&state)?;
-        let password = state
-            .creds
-            .load(&CredentialKey::new(&acc, Service::Imap))
-            .map_err(kern)?
-            .ok_or_else(|| kern(mailkern::Error::MissingCredentials))?;
-        crate::cancellable(&state, async {
-            let mut s = imap::connect(&acc.imap, &acc.username, &password, &state.trust).await?;
-            let r = remove::execute(&db, &mut s, &acc.id, &plan).await;
-            let _ = s.logout().await;
-            r
-        })
-        .await
-    }
-    .await;
-    state.running.stop(&acc.id);
-    if result.is_ok() {
-        sync_folders_soon(&app, &acc.id, resync);
-    }
-    result
+    let outcome = db
+        .run(|c| remove::enqueue(c, &acc.id, &plan))
+        .map_err(kern)?;
+    sync_folders_soon(&app, &acc.id, resync);
+    Ok(outcome)
 }
 
 /// Führt eine IMAP-Aktion für ein Konto aus (nicht gleichzeitig mit einem
