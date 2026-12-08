@@ -1,5 +1,11 @@
 //! Regeln: mehrere Bedingungen (alle/eine), mehrere Aktionen.
 //!
+//! - Konto (#143): Bedingung `account` grenzt die Regel auf Konten ein
+//!   (mehrere = eines davon), unabhängig von „alle/eine“. Ohne sie gilt die
+//!   Regel für alle Konten. Alte Regeln mit `accountId` werden beim Lesen
+//!   und Speichern zur Konto-Bedingung. „In Ordner verschieben“ verlangt
+//!   genau das Konto des Zielordners als Bedingung.
+//!
 //! - Bedingungen: Absender, Empfänger, Betreff, Text (enthält, ohne
 //!   Groß-/Kleinschreibung), Ordner, Label, gelesen/ungelesen. Der Text
 //!   verschlüsselter Nachrichten wird nicht geprüft (passt nie).
@@ -47,6 +53,8 @@ pub enum Field {
     SpamScore,
     /// Virus erkannt laut Kopfzeile (Feature 37); `value`: Kopfzeile.
     Virus,
+    /// Konto ist … (#143); `value`: Konto-ID. Wirkt als Filter.
+    Account,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +95,8 @@ pub struct Rule {
     pub id: String,
     pub name: String,
     pub enabled: bool,
+    /// Nur noch für alte Regeln (vor #143): wird zur Konto-Bedingung.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub account_id: String,
     #[serde(rename = "match")]
     pub matching: Match,
@@ -130,12 +140,68 @@ fn put_json<T: Serialize>(conn: &Connection, key: &str, v: &T) -> Result<()> {
     Ok(())
 }
 
+impl Rule {
+    /// Konten aus den Konto-Bedingungen (und dem alten Feld); leer = alle.
+    pub fn accounts(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = self
+            .conditions
+            .iter()
+            .filter(|c| c.field == Field::Account)
+            .map(|c| c.value.as_str())
+            .collect();
+        if !self.account_id.is_empty() && !v.contains(&self.account_id.as_str()) {
+            v.push(&self.account_id);
+        }
+        v
+    }
+
+    /// Gilt die Regel für dieses Konto?
+    pub fn applies_to(&self, account: &str) -> bool {
+        let a = self.accounts();
+        a.is_empty() || a.contains(&account)
+    }
+
+    /// Altes Feld `accountId` in eine Konto-Bedingung (vorn) überführen.
+    fn normalize(&mut self) {
+        if self.account_id.is_empty() {
+            return;
+        }
+        let id = std::mem::take(&mut self.account_id);
+        if !self
+            .conditions
+            .iter()
+            .any(|c| c.field == Field::Account && c.value == id)
+        {
+            self.conditions.insert(
+                0,
+                Condition {
+                    field: Field::Account,
+                    value: id,
+                },
+            );
+        }
+    }
+}
+
 pub fn list(conn: &Connection) -> Result<Vec<Rule>> {
-    get_json(conn, RULES)
+    let mut v: Vec<Rule> = get_json(conn, RULES)?;
+    v.iter_mut().for_each(Rule::normalize);
+    Ok(v)
 }
 
 pub fn log(conn: &Connection) -> Result<Vec<LogEntry>> {
     get_json(conn, LOG)
+}
+
+/// Konto eines wählbaren Ordners.
+fn folder_account(conn: &Connection, id: i64) -> Result<String> {
+    conn.query_row(
+        "SELECT account_id FROM folders WHERE id = ?1 AND selectable = 1",
+        [id],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or(invalid("Ordner der Regel gibt es nicht"))
 }
 
 fn folder_of(conn: &Connection, account: &str, id: i64) -> Result<(String, Option<String>)> {
@@ -154,9 +220,24 @@ pub fn validate(conn: &Connection, r: &Rule) -> Result<()> {
     if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
         return Err(invalid("Regelname fehlt oder ist zu lang"));
     }
-    crate::account::get(conn, &r.account_id)?;
-    if r.conditions.is_empty() || r.conditions.len() > MAX_CONDITIONS {
-        return Err(invalid("1 bis 10 Bedingungen"));
+    let mut r = r.clone();
+    r.normalize();
+    let scope: Vec<String> = r.accounts().iter().map(|s| (*s).to_owned()).collect();
+    for (i, a) in scope.iter().enumerate() {
+        crate::account::get(conn, a)?;
+        if scope[..i].contains(a) {
+            return Err(invalid("Ein Konto steht doppelt in den Bedingungen"));
+        }
+    }
+    let others = r
+        .conditions
+        .iter()
+        .filter(|c| c.field != Field::Account)
+        .count();
+    if others == 0 || others > MAX_CONDITIONS || scope.len() > MAX_CONDITIONS {
+        return Err(invalid(
+            "1 bis 10 Bedingungen außer „Konto“ (Konto allein wäre jede Nachricht)",
+        ));
     }
     if r.actions.is_empty() || r.actions.len() > MAX_ACTIONS {
         return Err(invalid("1 bis 5 Aktionen"));
@@ -171,8 +252,14 @@ pub fn validate(conn: &Connection, r: &Rule) -> Result<()> {
             }
             Field::Folder => {
                 let id: i64 = c.value.parse().map_err(|_| invalid("Ordner fehlt"))?;
-                folder_of(conn, &r.account_id, id)?;
+                let acc = folder_account(conn, id)?;
+                if !scope.is_empty() && !scope.contains(&acc) {
+                    return Err(invalid(
+                        "Der Ordner der Bedingung gehört zu keinem Konto der Regel",
+                    ));
+                }
             }
+            Field::Account => {}
             Field::Label => {
                 if !labels::valid_keyword(&c.value) || c.value.starts_with('$') {
                     return Err(invalid("Ungültiges Label in der Bedingung"));
@@ -201,12 +288,22 @@ pub fn validate(conn: &Connection, r: &Rule) -> Result<()> {
             }
             Action::Spam => {
                 moves += 1;
-                junk_folder(conn, &r.account_id)?
-                    .ok_or(invalid("Dieses Konto hat keinen Spam-Ordner"))?;
+                // Mit Konto-Bedingung muss jedes Konto einen Spam-Ordner
+                // haben; ohne sie wird in Konten ohne Spam-Ordner nur
+                // markiert ($Junk).
+                for a in &scope {
+                    junk_folder(conn, a)?
+                        .ok_or(invalid("Ein Konto der Regel hat keinen Spam-Ordner"))?;
+                }
             }
             Action::Move { folder_id } => {
                 moves += 1;
-                folder_of(conn, &r.account_id, *folder_id)?;
+                let acc = folder_account(conn, *folder_id)?;
+                if scope.len() != 1 || scope[0] != acc {
+                    return Err(invalid(
+                        "Verschieben in einen Ordner braucht die Bedingung „Konto ist“ mit genau dem Konto des Zielordners",
+                    ));
+                }
             }
         }
     }
@@ -232,6 +329,7 @@ fn junk_folder(conn: &Connection, account: &str) -> Result<Option<i64>> {
 /// Speichert eine Regel (neu oder ersetzt nach `id`). Gibt sie zurück.
 pub fn save(conn: &Connection, mut r: Rule) -> Result<Rule> {
     validate(conn, &r)?;
+    r.normalize();
     r.name = r.name.trim().to_owned();
     for c in &mut r.conditions {
         c.value = c.value.trim().to_owned();
@@ -453,10 +551,13 @@ pub fn matches_with(r: &Rule, m: &Candidate, headers: Option<&str>) -> bool {
         Field::Unread => !m.flags.split_whitespace().any(|f| f == "\\Seen"),
         Field::Read => m.flags.split_whitespace().any(|f| f == "\\Seen"),
         Field::SpamScore | Field::Virus => header_test(c, headers),
+        // Konto wirkt als Filter (`applies_to`), nicht hier.
+        Field::Account => true,
     };
+    let mut conds = r.conditions.iter().filter(|c| c.field != Field::Account);
     match r.matching {
-        Match::All => r.conditions.iter().all(test),
-        Match::Any => r.conditions.iter().any(test),
+        Match::All => conds.all(test),
+        Match::Any => conds.any(test),
     }
 }
 
@@ -529,7 +630,7 @@ struct Work {
 fn plan(conn: &Connection, account: &str, cands: &[(Candidate, Option<String>)]) -> Result<Work> {
     let rules: Vec<Rule> = list(conn)?
         .into_iter()
-        .filter(|r| r.enabled && r.account_id == account)
+        .filter(|r| r.enabled && r.applies_to(account))
         .collect();
     let mut moved: Vec<i64> = Vec::new();
     let mut work = Work::default();
@@ -619,14 +720,16 @@ async fn apply<D: Db>(
                 }
                 let target = acts.iter().find_map(|a| match a {
                     Action::Move { folder_id } => Some(Ok(*folder_id)),
-                    Action::Spam => Some(
-                        db.run(|c| junk_folder(c, account))
-                            .and_then(|j| j.ok_or(invalid("Dieses Konto hat keinen Spam-Ordner"))),
-                    ),
+                    // Ohne Spam-Ordner (Regel für alle Konten): nur markiert.
+                    Action::Spam => db.run(|c| junk_folder(c, account)).transpose(),
                     _ => None,
                 });
                 if let Some(t) = target {
                     let t = t?;
+                    // Zielordner eines anderen Kontos: nie verschieben.
+                    if db.run(|c| folder_of(c, account, t)).is_err() {
+                        return Err(invalid("Zielordner gehört nicht zu diesem Konto"));
+                    }
                     if t != folder {
                         let p = db.run(|c| actions::move_plan(c, account, folder, &ids, t))?;
                         actions::execute_move(db, session, account, &p).await?;
@@ -695,9 +798,9 @@ async fn set_junk<D: Db>(
 fn needs(conn: &Connection, account: &str) -> Result<(bool, bool)> {
     let rules = list(conn)?;
     let any = |f: &dyn Fn(Field) -> bool| {
-        rules.iter().any(|r| {
-            r.enabled && r.account_id == account && r.conditions.iter().any(|c| f(c.field))
-        })
+        rules
+            .iter()
+            .any(|r| r.enabled && r.applies_to(account) && r.conditions.iter().any(|c| f(c.field)))
     };
     Ok((
         any(&|f| f == Field::Text),
@@ -708,7 +811,7 @@ fn needs(conn: &Connection, account: &str) -> Result<(bool, bool)> {
 fn has_rules(conn: &Connection, account: &str) -> Result<bool> {
     Ok(list(conn)?
         .iter()
-        .any(|r| r.enabled && r.account_id == account))
+        .any(|r| r.enabled && r.applies_to(account)))
 }
 
 /// Nach dem Abgleich: Regeln für neue Nachrichten im Posteingang (ID größer
