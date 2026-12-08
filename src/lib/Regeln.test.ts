@@ -50,12 +50,15 @@ describe("Regeln", () => {
     await fireEvent.click(screen.getByTestId("regel-speichern"));
     await waitFor(() => expect(api.rulesSave).toHaveBeenCalled());
     const r = vi.mocked(api.rulesSave).mock.calls[0]![0];
+    // #143 (Vorgabe Andreas 2026-12-08): Konto ist eine Bedingung; der
+    // Zielordner setzt sie auf sein Konto, ein Feld `accountId` gibt es nicht.
+    expect(r.accountId).toBeUndefined();
     expect(r).toMatchObject({
       name: "Rechnungen",
-      accountId: "a",
       match: "any",
       enabled: true,
       conditions: [
+        { field: "account", value: "a" },
         { field: "subject", value: "Rechnung" },
         { field: "label", value: "Buchhaltung" },
       ],

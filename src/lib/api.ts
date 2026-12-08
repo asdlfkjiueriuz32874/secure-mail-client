@@ -209,7 +209,10 @@ export type RuleField =
   /** `value`: `<Kopfzeile>|<ge|le|eq>|<Zahl>` (Feature 37). */
   | "spamScore"
   /** `value`: Kopfzeile, z. B. `X-Virus-Status`. */
-  | "virus";
+  | "virus"
+  /** Konto ist … (#143); `value`: Konto-ID. Grenzt die Regel ein; ohne
+   *  diese Bedingung gilt die Regel für alle Konten. */
+  | "account";
 export interface RuleCondition {
   field: RuleField;
   value: string;
@@ -223,7 +226,8 @@ export interface Rule {
   id: string;
   name: string;
   enabled: boolean;
-  accountId: string;
+  /** Nur alte Regeln (vor #143); der Kern liefert stattdessen Konto-Bedingungen. */
+  accountId?: string;
   match: "all" | "any";
   conditions: RuleCondition[];
   actions: RuleAction[];

@@ -1,7 +1,8 @@
 <script lang="ts">
   // Einstellungen → Regeln: Bedingungen (alle/eine) und Aktionen je Regel,
   // Reihenfolge, Ausführen auf den Posteingang, Protokoll. Regeln laufen
-  // nach jedem Abgleich für neue Nachrichten im Posteingang.
+  // nach jedem Abgleich für neue Nachrichten im Posteingang. Konto ist eine
+  // Bedingung (#143): ohne sie gilt die Regel für alle Konten.
   import { onMount } from "svelte";
   import * as api from "./api";
   import { folderLabel, fullDate } from "./format";
@@ -20,6 +21,7 @@
   let info = $state("");
 
   const FIELDS: { id: api.RuleField; label: string }[] = [
+    { id: "account", label: "Konto ist" },
     { id: "from", label: "Absender enthält" },
     { id: "to", label: "Empfänger enthält" },
     { id: "subject", label: "Betreff enthält" },
@@ -51,14 +53,41 @@
     { id: "move", label: "In Ordner verschieben" },
   ];
 
-  const accFolders = $derived(draft ? (folders[draft.accountId] ?? []).filter((f) => f.selectable) : []);
+  // Konten der Regel (Konto-Bedingungen, bei alten Regeln `accountId`);
+  // leer = alle Konten.
+  function scopeOf(r: api.Rule): string[] {
+    const v = r.conditions.filter((c) => c.field === "account").map((c) => c.value);
+    if (r.accountId && !v.includes(r.accountId)) v.push(r.accountId);
+    return v;
+  }
+  const scope = $derived(draft ? scopeOf(draft) : []);
+  // Wählbare Ordner je Konto, auf die Konten der Regel beschränkt.
+  const folderGroups = $derived(
+    accounts
+      .filter((a) => scope.length === 0 || scope.includes(a.id))
+      .map((a) => ({ account: a, folders: (folders[a.id] ?? []).filter((f) => f.selectable) }))
+      .filter((g) => g.folders.length > 0),
+  );
+  const firstFolder = () => folderGroups[0]?.folders[0];
+  const accountOfFolder = (id: number) =>
+    Object.entries(folders).find(([, l]) => l.some((f) => f.id === id))?.[0] ?? null;
+
+  // Verschieben braucht genau das Konto des Zielordners (#143): Konto-
+  // Bedingungen darauf setzen.
+  function pinAccountFor(folderId: number) {
+    if (!draft) return;
+    const acc = accountOfFolder(folderId);
+    if (!acc) return;
+    const others = draft.conditions.filter((c) => c.field !== "account");
+    draft.conditions = [{ field: "account", value: acc }, ...others];
+    delete draft.accountId;
+  }
 
   function blank(): api.Rule {
     return {
       id: "",
       name: "",
       enabled: true,
-      accountId: accounts[0]?.id ?? "",
       match: "all",
       conditions: [{ field: "from", value: "" }],
       actions: [{ kind: "markRead" }],
@@ -90,9 +119,12 @@
 
   function setField(i: number, field: api.RuleField) {
     if (!draft) return;
+    const used = scopeOf(draft);
     const v =
-      field === "folder"
-        ? String(accFolders[0]?.id ?? "")
+      field === "account"
+        ? (accounts.find((a) => !used.includes(a.id))?.id ?? accounts[0]?.id ?? "")
+        : field === "folder"
+        ? String(firstFolder()?.id ?? "")
         : field === "label"
           ? (labels[0]?.keyword ?? "")
           : field === "spamScore"
@@ -109,8 +141,16 @@
       kind === "label"
         ? { kind, keyword: labels[0]?.keyword ?? "" }
         : kind === "move"
-          ? { kind, folderId: accFolders[0]?.id ?? 0 }
+          ? { kind, folderId: firstFolder()?.id ?? 0 }
           : { kind };
+    const a = draft.actions[i];
+    if (a?.kind === "move" && a.folderId) pinAccountFor(a.folderId);
+  }
+
+  function setMoveFolder(i: number, folderId: number) {
+    if (!draft) return;
+    draft.actions[i] = { kind: "move", folderId };
+    pinAccountFor(folderId);
   }
 
   async function run(f: () => Promise<unknown>, done: string) {
@@ -159,19 +199,29 @@
     }, "Reihenfolge geändert.");
   }
 
+  // Auf die Posteingänge aller Konten der Regel (ohne Konto-Bedingung: alle).
   async function runInbox() {
     if (!draft) return;
-    const inbox = (folders[draft.accountId] ?? []).find((f) => f.specialUse === "inbox");
-    if (!inbox) {
-      error = "Dieses Konto hat keinen Posteingang.";
+    const s = scopeOf(draft);
+    const targets = accounts
+      .filter((a) => s.length === 0 || s.includes(a.id))
+      .map((a) => ({ acc: a.id, inbox: (folders[a.id] ?? []).find((f) => f.specialUse === "inbox") }))
+      .filter((t): t is { acc: string; inbox: api.Folder } => !!t.inbox);
+    if (targets.length === 0) {
+      error = "Kein Posteingang gefunden.";
       return;
     }
-    const acc = draft.accountId;
     busy = true;
     error = "";
     info = "";
     try {
-      const r = await api.rulesRun(acc, inbox.id);
+      const r = { rules: 0, messages: 0, errors: 0 };
+      for (const t of targets) {
+        const x = await api.rulesRun(t.acc, t.inbox.id);
+        r.rules += x.rules;
+        r.messages += x.messages;
+        r.errors += x.errors;
+      }
       info = `Angewendet: ${r.messages} ${r.messages === 1 ? "Nachricht" : "Nachrichten"} durch ${r.rules} ${r.rules === 1 ? "Regel" : "Regeln"}.`;
       if (r.errors > 0) info += ` ${r.errors} Fehler – siehe Protokoll.`;
       log = await api.rulesLog();
@@ -183,6 +233,10 @@
   }
 
   const accountName = (id: string) => accounts.find((a) => a.id === id)?.name ?? "–";
+  const scopeLabel = (r: api.Rule) => {
+    const s = scopeOf(r);
+    return s.length === 0 ? "Alle Konten" : s.map(accountName).join(", ");
+  };
 </script>
 
 <div class="md">
@@ -193,7 +247,7 @@
         <li class:sel={selectedId === r.id}>
           <button type="button" class="rule" aria-current={selectedId === r.id ? "true" : undefined} onclick={() => edit(r)}>
             <b>{r.name}</b>
-            <small>{accountName(r.accountId)}{r.enabled ? "" : " · aus"}</small>
+            <small>{scopeLabel(r)}{r.enabled ? "" : " · aus"}</small>
           </button>
           <span class="order">
             <button type="button" class="iconbtn" aria-label={`${r.name} früher prüfen`} disabled={busy || i === 0} onclick={() => move(r.id, true)}>
@@ -219,11 +273,7 @@
       <form onsubmit={save} aria-label="Regel bearbeiten">
         <label>Name <input bind:value={draft.name} maxlength="100" required data-testid="regel-name" /></label>
         <div class="row2">
-          <label>Konto
-            <select bind:value={draft.accountId}>
-              {#each accounts as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
-            </select>
-          </label>
+          <p class="scope" data-testid="regel-konten">Gilt für: <b>{scopeLabel(draft)}</b></p>
           <label class="check"><input type="checkbox" bind:checked={draft.enabled} /> Aktiv</label>
         </div>
 
@@ -235,14 +285,23 @@
               <option value="any">mindestens eine Bedingung</option>
             </select>
           </label>
+          <p class="hint">Ohne Bedingung „Konto ist“ gilt die Regel für alle Konten. Konto-Bedingungen grenzen immer ein, auch bei „mindestens eine Bedingung“.</p>
           {#each draft.conditions as c, i (i)}
             <div class="line">
               <select value={c.field} aria-label={`Bedingung ${i + 1}`} onchange={(e) => setField(i, e.currentTarget.value as api.RuleField)}>
                 {#each FIELDS as f (f.id)}<option value={f.id}>{f.label}</option>{/each}
               </select>
-              {#if c.field === "folder"}
+              {#if c.field === "account"}
+                <select bind:value={c.value} aria-label={`Konto zu Bedingung ${i + 1}`} data-testid="bedingung-konto">
+                  {#each accounts as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
+                </select>
+              {:else if c.field === "folder"}
                 <select bind:value={c.value} aria-label={`Ordner zu Bedingung ${i + 1}`}>
-                  {#each accFolders as f (f.id)}<option value={String(f.id)}>{folderLabel(f)}</option>{/each}
+                  {#each folderGroups as g (g.account.id)}
+                    <optgroup label={g.account.name}>
+                      {#each g.folders as f (f.id)}<option value={String(f.id)}>{folderLabel(f)}</option>{/each}
+                    </optgroup>
+                  {/each}
                 </select>
               {:else if c.field === "label"}
                 <select bind:value={c.value} aria-label={`Label zu Bedingung ${i + 1}`}>
@@ -314,8 +373,20 @@
                   {#each labels as l (l.keyword)}<option value={l.keyword}>{l.name}</option>{/each}
                 </select>
               {:else if a.kind === "move"}
-                <select bind:value={a.folderId} aria-label={`Zielordner zu Aktion ${i + 1}`}>
-                  {#each accFolders as f (f.id)}<option value={f.id}>{folderLabel(f)}</option>{/each}
+                <select
+                  value={a.folderId}
+                  aria-label={`Zielordner zu Aktion ${i + 1}`}
+                  aria-describedby="verschieben-hinweis"
+                  onchange={(e) => setMoveFolder(i, Number(e.currentTarget.value))}
+                >
+                  {#each accounts as acc (acc.id)}
+                    {@const fl = (folders[acc.id] ?? []).filter((f) => f.selectable)}
+                    {#if fl.length > 0}
+                      <optgroup label={acc.name}>
+                        {#each fl as f (f.id)}<option value={f.id}>{folderLabel(f)}</option>{/each}
+                      </optgroup>
+                    {/if}
+                  {/each}
                 </select>
               {:else}
                 <span class="grow"></span>
@@ -326,13 +397,19 @@
             </div>
           {/each}
           <button type="button" class="small secondary" disabled={draft.actions.length >= 5} onclick={() => draft!.actions.push({ kind: "markRead" })}>+ Aktion</button>
+          {#if draft.actions.some((a) => a.kind === "move")}
+            <p class="hint" id="verschieben-hinweis" data-testid="verschieben-hinweis">
+              Verschieben geht nur innerhalb eines Kontos: Die Regel gilt deshalb nur für das Konto des Zielordners
+              (Bedingung „Konto ist“ wird gesetzt).
+            </p>
+          {/if}
           {#if labels.length === 0}<p class="hint">Labels legst du an einer Nachricht über den Knopf „Labels“ an.</p>{/if}
         </fieldset>
 
         <div class="actions">
           <button type="submit" disabled={busy} data-testid="regel-speichern">Speichern</button>
           {#if draft.id}
-            <button type="button" class="secondary" disabled={busy} onclick={runInbox} data-testid="regel-anwenden">Jetzt auf Posteingang anwenden</button>
+            <button type="button" class="secondary" disabled={busy} onclick={runInbox} data-testid="regel-anwenden">{scope.length === 1 ? "Jetzt auf Posteingang anwenden" : "Jetzt auf die Posteingänge anwenden"}</button>
             <button type="button" class="danger" disabled={busy} onclick={remove}>{confirmDelete ? "Wirklich löschen" : "Löschen …"}</button>
           {/if}
         </div>
@@ -358,6 +435,10 @@
 </div>
 
 <style>
+  .scope {
+    margin: 0;
+    align-self: center;
+  }
   .line input.num {
     flex: 0 0 80px;
     width: 80px;
