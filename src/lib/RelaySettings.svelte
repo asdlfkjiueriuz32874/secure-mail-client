@@ -13,6 +13,8 @@
   let token = $state("");
   let hasToken = $state(false);
   let tokenStored = $state(false);
+  // #142: nach angewendeter Konfiguration vom Relay festgelegt.
+  let locked = $state(false);
   let savedUrl = $state("");
   let status = $state<api.RelayStatus | null>(null);
   let busy = $state(false);
@@ -41,6 +43,8 @@
     pin = s.pin ?? "";
     hasToken = s.hasToken;
     tokenStored = s.tokenStored;
+    locked = s.locked === true;
+    if (locked) enabled = true;
     token = "";
   }
 
@@ -143,14 +147,27 @@
 {#if loaded}
   <form onsubmit={save}>
     <label class="check">
-      <input type="checkbox" bind:checked={enabled} data-testid="relay-enabled" />
+      <input
+        type="checkbox"
+        bind:checked={enabled}
+        disabled={locked}
+        aria-describedby={locked ? "relay-festgelegt" : undefined}
+        data-testid="relay-enabled"
+      />
       Alle Verbindungen über den Relay leiten
     </label>
+    {#if locked}
+      <p class="hint" id="relay-festgelegt" data-testid="relay-festgelegt">
+        Festgelegt durch die Konfiguration vom Relay: Der Relay lässt sich nicht ausschalten und die Adresse nicht
+        ändern. Token und Schlüssel-Pin bleiben änderbar.
+      </p>
+    {/if}
     <label>Adresse
       <input
         type="text"
         inputmode="url"
         bind:value={url}
+        readonly={locked}
         placeholder="wss://relay.example.org"
         autocomplete="off"
         autocapitalize="off"

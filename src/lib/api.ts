@@ -1189,6 +1189,9 @@ export interface RelaySettings {
   pin: string | null;
   hasToken: boolean;
   tokenStored: boolean;
+  /** Durch die angewendete Konfiguration vom Relay festgelegt (#142):
+   *  nicht abschaltbar, Adresse fest. Fehlt bei älteren Kernen. */
+  locked?: boolean;
 }
 
 export interface RelayInput {

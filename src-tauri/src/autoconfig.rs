@@ -239,6 +239,11 @@ pub async fn relay_config_apply(
     m.dav.retain(|k, _| keep_dav.contains(&k));
     let released = before - m.accounts.len() - m.dav.len();
     db.run(|c| autoconfig::save_managed(c, &m)).map_err(kern)?;
+    // #142: Mit angewendeter Konfiguration ist der Relay festgelegt
+    // (eingeschaltet, nicht mehr abschaltbar). Gilt ab dem Neustart.
+    if entries.iter().any(|e| e.ok) {
+        crate::relay::lock(&app)?;
+    }
     Ok(ApplyReport { entries, released })
 }
 

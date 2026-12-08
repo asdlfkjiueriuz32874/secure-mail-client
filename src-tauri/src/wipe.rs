@@ -181,6 +181,8 @@ async fn run(app: &AppHandle, state: &Arc<AppState>, scope: WipeScope) {
         // Token entfernen (weitere Abfragen und Tunnel enden), dann den
         // Tresor löschen wie bei „Master-Passwort vergessen“.
         let _ = crate::relay::forget_token(app, &state.trust);
+        // Festlegung (#142) aufheben: Das Gerät beginnt neu.
+        crate::relay::reset(app);
         let st = Arc::clone(state);
         let _ = tauri::async_runtime::spawn_blocking(move || {
             st.lock_all();

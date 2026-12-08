@@ -8,6 +8,9 @@
 //! - Ist der Relay eingeschaltet, aber nicht nutzbar (Token fehlt, Datei
 //!   ungültig), sind alle Verbindungen gesperrt; es wird nie direkt verbunden.
 //! - Status: `relay-status`-Ereignis bei jeder Änderung; Prüfung alle 60 s.
+//! - Gesperrt (`locked`, #142): Nach dem Anwenden der Konfiguration vom
+//!   Relay lässt sich der Relay nicht mehr ausschalten und die Adresse nicht
+//!   mehr ändern. Eine Datei mit `locked` gilt immer als eingeschaltet.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -36,6 +39,9 @@ pub struct RelayFile {
     pub enabled: bool,
     pub url: String,
     pub pin: Option<String>,
+    /// Durch die angewendete Konfiguration vom Relay festgelegt (#142).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// Liest `relay.json`. `Err` heißt: vorhanden, aber unlesbar oder ungültig.
@@ -66,7 +72,7 @@ pub fn mode_for(
 ) -> Mode {
     let f = match file {
         Ok(None) => return Mode::Direct,
-        Ok(Some(f)) if !f.enabled => return Mode::Direct,
+        Ok(Some(f)) if !f.enabled && !f.locked => return Mode::Direct,
         Ok(Some(f)) => f,
         Err(()) => return Mode::Blocked("Relay-Einstellung ist ungültig"),
     };
@@ -132,6 +138,8 @@ pub struct RelaySettings {
     pub has_token: bool,
     /// Das Token liegt im Schlüsselbund (sonst nur bis zum Beenden).
     pub token_stored: bool,
+    /// Vom Relay-Betreiber festgelegt: nicht abschaltbar, Adresse fest.
+    pub locked: bool,
 }
 
 pub(crate) fn config_dir(app: &AppHandle) -> CmdResult<std::path::PathBuf> {
@@ -165,11 +173,12 @@ pub async fn relay_get(
     let token_stored = url.as_ref().is_some_and(|u| keyring_token(u).is_some());
     let has_token = token_stored || (in_use.is_some() && in_use == url.map(|u| u.to_string()));
     Ok(RelaySettings {
-        enabled: f.enabled,
+        enabled: f.enabled || f.locked,
         url: f.url,
         pin: f.pin,
         has_token,
         token_stored,
+        locked: f.locked,
     })
 }
 
@@ -196,6 +205,7 @@ pub async fn relay_set(
         .filter(|p| !p.trim().is_empty())
         .map(|p| p.trim().to_owned());
     let token = input.token.filter(|t| !t.is_empty()).map(Zeroizing::new);
+    let locked = check_locked(&load(&dir), input.enabled, &input.url)?;
     if !input.enabled && input.url.trim().is_empty() {
         store(&dir, &RelayFile::default())
             .map_err(|_| "Einstellung nicht gespeichert".to_owned())?;
@@ -230,6 +240,7 @@ pub async fn relay_set(
         enabled: input.enabled,
         url: url.to_string(),
         pin,
+        locked,
     };
     store(&dir, &file).map_err(|_| "Einstellung nicht gespeichert".to_owned())?;
     relay::set_mode(mode_for(Ok(Some(file)), |_| token, &state.trust));
@@ -250,6 +261,60 @@ pub async fn relay_forget_token(
 ) -> CmdResult<RelayStatus> {
     require_unlocked(&state)?;
     forget_token(&app, &state.trust)
+}
+
+/// Gesperrt (#142): nicht ausschalten, Adresse nicht ändern. Eine
+/// unlesbare Datei gilt ebenfalls als gesperrt (nie still lockern); dann ist
+/// nur Einschalten mit neuer Adresse möglich, die Sperre bleibt. Gibt zurück,
+/// ob die neue Datei gesperrt bleibt.
+fn check_locked(
+    current: &Result<Option<RelayFile>, ()>,
+    enabled: bool,
+    url: &str,
+) -> CmdResult<bool> {
+    let locked = match current {
+        Ok(Some(f)) => f.locked,
+        Ok(None) => false,
+        Err(()) => true,
+    };
+    if locked {
+        let same_url = match (current, relay::parse_url(url)) {
+            (Ok(Some(f)), Ok(u)) => relay::parse_url(&f.url).is_ok_and(|c| c == u),
+            (Err(()), Ok(_)) => true,
+            _ => false,
+        };
+        if !enabled || !same_url {
+            return Err(LOCKED_MSG.into());
+        }
+    }
+    Ok(locked)
+}
+
+/// Meldung, wenn der Relay festgelegt ist.
+pub const LOCKED_MSG: &str = "Der Relay ist durch die Konfiguration vom Relay festgelegt: Er lässt sich nicht ausschalten und die Adresse nicht ändern.";
+
+/// Nach dem Anwenden der Konfiguration vom Relay: einschalten und
+/// festlegen (#142). Die Adresse bleibt, wie sie ist.
+pub(crate) fn lock(app: &AppHandle) -> CmdResult<()> {
+    let dir = config_dir(app)?;
+    let mut f = load(&dir)
+        .map_err(|_| "Relay-Einstellung ist ungültig.".to_owned())?
+        .ok_or_else(|| "Relay-Einstellung fehlt.".to_owned())?;
+    if f.enabled && f.locked {
+        return Ok(());
+    }
+    f.enabled = true;
+    f.locked = true;
+    store(&dir, &f).map_err(|_| "Einstellung nicht gespeichert".to_owned())
+}
+
+/// Remote-Wipe „all“: Relay-Einstellung zurücksetzen (Gerät wie neu).
+pub(crate) fn reset(app: &AppHandle) {
+    if let Ok(dir) = config_dir(app) {
+        let _ = store(&dir, &RelayFile::default());
+    }
+    relay::set_mode(Mode::Direct);
+    let _ = app.emit(EVENT, &relay::status());
 }
 
 /// Token aus dem Schlüsselbund entfernen und alle Relay-Verbindungen
@@ -303,6 +368,7 @@ mod tests {
             enabled: false,
             url: "wss://relay.example.org".into(),
             pin: None,
+            locked: false,
         };
         assert!(matches!(
             mode_for(Ok(Some(f)), |_| token(), &Trust::Platform),
@@ -316,6 +382,7 @@ mod tests {
             enabled: true,
             url: "wss://relay.example.org".into(),
             pin: None,
+            locked: false,
         };
         assert!(matches!(
             mode_for(Ok(Some(f.clone())), |_| None, &Trust::Platform),
@@ -351,6 +418,7 @@ mod tests {
             enabled: true,
             url: "wss://relay.example.org/v1/tunnel".into(),
             pin: None,
+            locked: false,
         };
         store(d.path(), &f).unwrap();
         assert_eq!(load(d.path()), Ok(Some(f)));
@@ -358,5 +426,84 @@ mod tests {
         assert_eq!(load(d.path()), Err(()));
         std::fs::write(d.path().join(FILE), vec![b' '; MAX_FILE + 1]).unwrap();
         assert_eq!(load(d.path()), Err(()));
+    }
+
+    // #142: Eine festgelegte Einstellung gilt immer als eingeschaltet, auch
+    // wenn „enabled“ von Hand auf false gesetzt wurde.
+    #[test]
+    fn festgelegt_nie_direkt() {
+        let f = RelayFile {
+            enabled: false,
+            url: "wss://relay.example.org".into(),
+            pin: None,
+            locked: true,
+        };
+        assert!(matches!(
+            mode_for(Ok(Some(f.clone())), |_| token(), &Trust::Platform),
+            Mode::Relay(_)
+        ));
+        assert!(matches!(
+            mode_for(Ok(Some(f.clone())), |_| None, &Trust::Platform),
+            Mode::Blocked(_)
+        ));
+        let d = tempfile::tempdir().unwrap();
+        store(d.path(), &f).unwrap();
+        let text = std::fs::read_to_string(d.path().join(FILE)).unwrap();
+        assert!(text.contains("\"locked\": true"), "{text}");
+        assert_eq!(load(d.path()), Ok(Some(f)));
+        // Nicht festgelegt: Feld fehlt in der Datei (ältere Fassungen lesen sie weiter).
+        let g = RelayFile {
+            enabled: true,
+            url: "wss://relay.example.org".into(),
+            pin: None,
+            locked: false,
+        };
+        store(d.path(), &g).unwrap();
+        assert!(
+            !std::fs::read_to_string(d.path().join(FILE))
+                .unwrap()
+                .contains("locked")
+        );
+    }
+
+    #[test]
+    fn festgelegt_nicht_abschaltbar() {
+        let f = RelayFile {
+            enabled: true,
+            url: "wss://relay.example.org/v1/tunnel".into(),
+            pin: None,
+            locked: true,
+        };
+        let cur = Ok(Some(f.clone()));
+        // Gleiche Adresse (auch ohne Pfad), eingeschaltet: erlaubt, bleibt gesperrt.
+        assert_eq!(
+            check_locked(&cur, true, "wss://relay.example.org"),
+            Ok(true)
+        );
+        // Ausschalten, leere oder andere Adresse: abgelehnt.
+        for (on, url) in [
+            (false, "wss://relay.example.org"),
+            (false, ""),
+            (true, ""),
+            (true, "wss://anderer.example.org"),
+            (true, "kaputt"),
+        ] {
+            assert_eq!(
+                check_locked(&cur, on, url),
+                Err(LOCKED_MSG.into()),
+                "{on} {url}"
+            );
+        }
+        // Unlesbare Datei: nur einschalten, Sperre bleibt.
+        assert_eq!(
+            check_locked(&Err(()), true, "wss://relay.example.org"),
+            Ok(true)
+        );
+        assert!(check_locked(&Err(()), false, "").is_err());
+        // Nicht gesperrt: alles frei.
+        let mut g = f;
+        g.locked = false;
+        assert_eq!(check_locked(&Ok(Some(g)), false, ""), Ok(false));
+        assert_eq!(check_locked(&Ok(None), false, ""), Ok(false));
     }
 }
