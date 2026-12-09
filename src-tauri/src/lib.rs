@@ -593,6 +593,7 @@ pub fn run() {
             accounts::list_accounts,
             accounts::add_account,
             accounts::delete_account,
+            accounts::reorder_account,
             accounts::test_account,
             mail::sync_account,
             mail::list_folders,

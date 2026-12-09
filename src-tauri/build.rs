@@ -34,6 +34,7 @@ const COMMANDS: &[&str] = &[
     "list_accounts",
     "add_account",
     "delete_account",
+    "reorder_account",
     "test_account",
     "sync_account",
     "list_folders",

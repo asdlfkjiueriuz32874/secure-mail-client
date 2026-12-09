@@ -211,10 +211,47 @@ pub fn get(conn: &Connection, id: &str) -> Result<Account> {
     .ok_or(Error::AccountNotFound)
 }
 
+/// Reihenfolge der Konten (#150): Liste der Kennungen im Tresor.
+const ORDER_KEY: &str = "mail.account_order";
+
+fn order(conn: &Connection) -> Result<Vec<String>> {
+    Ok(crate::store::get_setting(conn, ORDER_KEY)?
+        .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+        .unwrap_or_default())
+}
+
+/// Konten in der gewählten Reihenfolge; ohne Wahl (oder für neue Konten,
+/// hinten angehängt) nach Name.
 pub fn list(conn: &Connection) -> Result<Vec<Account>> {
     let mut stmt = conn.prepare(&format!("SELECT {COLUMNS} FROM accounts ORDER BY name, id"))?;
     let rows = stmt.query_map([], from_row)?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut v: Vec<Account> = rows.collect::<rusqlite::Result<_>>()?;
+    let o = order(conn)?;
+    if !o.is_empty() {
+        // Stabil: nicht eingeordnete Konten behalten die Namensfolge.
+        v.sort_by_key(|a| o.iter().position(|x| *x == a.id).unwrap_or(usize::MAX));
+    }
+    Ok(v)
+}
+
+/// Konto in der Liste eine Stelle nach oben bzw. unten (wie bei Regeln).
+pub fn reorder(conn: &Connection, id: &str, up: bool) -> Result<()> {
+    let mut ids: Vec<String> = list(conn)?.into_iter().map(|a| a.id).collect();
+    let i = ids
+        .iter()
+        .position(|x| x == id)
+        .ok_or(Error::AccountNotFound)?;
+    let j = if up {
+        i.checked_sub(1)
+    } else {
+        (i + 1 < ids.len()).then_some(i + 1)
+    };
+    if let Some(j) = j {
+        ids.swap(i, j);
+        let json = serde_json::to_string(&ids).map_err(|_| Error::InvalidInput("Reihenfolge"))?;
+        crate::store::set_setting(conn, ORDER_KEY, &json)?;
+    }
+    Ok(())
 }
 
 /// Was sich bei einer Änderung an den Serverzielen ändert.

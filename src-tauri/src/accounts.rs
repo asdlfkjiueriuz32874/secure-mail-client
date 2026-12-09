@@ -212,6 +212,15 @@ pub fn account_deletion_summary(
         .map_err(kern)
 }
 
+/// Konto in der Liste nach oben/unten (#150).
+#[tauri::command]
+pub fn reorder_account(state: State<'_, Arc<AppState>>, id: String, up: bool) -> CmdResult<()> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| mailkern::account::reorder(c, &id, up))
+        .map_err(kern)
+}
+
 #[tauri::command]
 pub fn delete_account(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
     use mailkern::store::Db;
