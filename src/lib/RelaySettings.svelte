@@ -243,7 +243,7 @@
         <p>Wird eingerichtet:</p>
         <ul>
           {#each preview.accounts as a (a.id)}
-            <li>Mailkonto <b>{a.name}</b> ({a.email}) · IMAP {a.imap} · SMTP {a.smtp}{a.exists ? " – wird aktualisiert" : ""}</li>
+            <li>Mailkonto <b>{a.name}</b> ({a.email}) · IMAP {a.imap} · SMTP {a.smtp}{a.aliases?.length ? ` · Aliase: ${a.aliases.join(", ")}` : ""}{a.exists ? " – wird aktualisiert" : ""}</li>
           {/each}
           {#each preview.dav as d (d.id)}
             <li>Kalender und Kontakte <b>{d.name}</b> ({d.url}){d.exists ? " – wird aktualisiert" : ""}</li>

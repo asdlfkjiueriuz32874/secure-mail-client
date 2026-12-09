@@ -578,13 +578,70 @@ pub fn enqueue_draft(
     items: &[Outgoing],
     draft: Option<i64>,
 ) -> Result<Vec<i64>> {
+    enqueue_with_draft(conn, account, items, draft.map(|d| (account, d)), None)
+}
+
+/// Markierung der Originalnachricht nach dem Versand (#152).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// Antwort: `\Answered`.
+    Answered,
+    /// Weiterleitung: `$Forwarded` (RFC 5788).
+    Forwarded,
+}
+
+impl Mark {
+    pub fn flag(self) -> &'static str {
+        match self {
+            Mark::Answered => "\\Answered",
+            Mark::Forwarded => "$Forwarded",
+        }
+    }
+}
+
+/// Nach Annahme durch den Server: Originalnachricht als beantwortet bzw.
+/// weitergeleitet markieren. Gibt das Konto der Originalnachricht zurück
+/// (dort geht die Markierung beim nächsten Abgleich an den Server).
+pub fn apply_mark(conn: &Connection, account: &str, id: i64) -> Result<Option<String>> {
+    let m: Option<(Option<i64>, Option<String>)> = conn
+        .query_row(
+            "SELECT mark_message, mark_flag FROM outbox
+             WHERE id = ?1 AND account_id = ?2 AND status = 'accepted'",
+            params![id, account],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((Some(mid), Some(flag))) = m else {
+        return Ok(None);
+    };
+    crate::store::mark_flag(conn, mid, &flag)
+}
+
+/// Wie `enqueue_draft`, der Entwurf darf aber zu einem anderen Konto
+/// gehören (#152: gesendet über das Konto der gewählten Absenderadresse,
+/// der Entwurf liegt im Konto des Schreibfensters).
+pub fn enqueue_with_draft(
+    conn: &Connection,
+    account: &str,
+    items: &[Outgoing],
+    draft: Option<(&str, i64)>,
+    mark: Option<(i64, Mark)>,
+) -> Result<Vec<i64>> {
     let tx = conn.unchecked_transaction()?;
     let ids = items
         .iter()
         .map(|o| enqueue(&tx, account, o))
         .collect::<Result<Vec<_>>>()?;
-    if let Some(d) = draft {
-        crate::drafts::delete(&tx, account, d)?;
+    if let Some((mid, m)) = mark {
+        for id in &ids {
+            tx.execute(
+                "UPDATE outbox SET mark_message = ?2, mark_flag = ?3 WHERE id = ?1",
+                params![id, mid, m.flag()],
+            )?;
+        }
+    }
+    if let Some((home, d)) = draft {
+        crate::drafts::delete(&tx, home, d)?;
     }
     tx.commit()?;
     Ok(ids)
@@ -785,6 +842,11 @@ pub async fn deliver<D: Db>(
         ),
     };
     db.run(|c| set_status(c, &account.id, id, status, err.as_deref()))?;
+    if status == Status::Accepted {
+        // Bestmöglich: Die Nachricht ist gesendet, auch wenn die Markierung
+        // nicht gesetzt werden kann (z. B. Original inzwischen gelöscht).
+        let _ = db.run(|c| apply_mark(c, &account.id, id));
+    }
     Ok(status)
 }
 

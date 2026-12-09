@@ -1,7 +1,16 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import * as api from "./api";
-  import { fingerprint, keyProblemLabel, size as fmtSize, splitRecipients, textToHtml, type ComposeDraft } from "./format";
+  import {
+    fingerprint,
+    keyProblemLabel,
+    pickSender,
+    senderKey,
+    size as fmtSize,
+    splitRecipients,
+    textToHtml,
+    type ComposeDraft,
+  } from "./format";
   import HtmlEditor from "./HtmlEditor.svelte";
   import RecipientInput from "./RecipientInput.svelte";
   import Icon from "./Icon.svelte";
@@ -90,6 +99,43 @@
   let busy = $state(false);
   let error = $state("");
 
+  // #152: Absender „Von“ aus allen Konten und Aliasen. Entwurf, Anhänge und
+  // Bezug bleiben im Konto des Schreibfensters; gesendet wird über das Konto
+  // der gewählten Adresse (der Kern prüft die Zuordnung).
+  let senders = $state<api.Sender[]>([]);
+  let fromKey = $state("");
+  const from = $derived(senders.find((s) => senderKey(s) === fromKey) ?? null);
+  const sendAccount = $derived(from?.accountId ?? accountId);
+  const senderGroups = $derived.by(() => {
+    const groups: { id: string; name: string; items: api.Sender[] }[] = [];
+    for (const s of senders) {
+      let g = groups.find((x) => x.id === s.accountId);
+      if (!g) groups.push((g = { id: s.accountId, name: s.accountName, items: [] }));
+      g.items.push(s);
+    }
+    return groups;
+  });
+  $effect(() => {
+    const home = accountId;
+    const hints = initial.fromHints ?? "";
+    const isNew = initial.replyTo === null && initial.forwardOf === null && initial.draftId === null;
+    let gone = false;
+    api.sendersList().then(
+      (r) => {
+        if (gone || !r) return;
+        senders = r.senders ?? [];
+        const s = pickSender(senders, { account: home, hints, last: r.last, isNew });
+        fromKey = s ? senderKey(s) : "";
+      },
+      () => {
+        // Ohne Liste: Hauptadresse des Kontos (wie bisher).
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  });
+
   let check = $state<api.KeyCheck | null>(null);
   // Einstellung „Automatisch verschlüsseln, wenn Schlüssel vorhanden“.
   let autoEncrypt = $state(true);
@@ -118,7 +164,7 @@
     const n = ++checking;
     const t = setTimeout(async () => {
       try {
-        const c = await api.checkRecipients(accountId, list);
+        const c = await api.checkRecipients(sendAccount, list);
         if (n !== checking) return; // veraltetes Ergebnis
         check = c;
         checkedFor = list.join("\n");
@@ -332,6 +378,8 @@
         forwardOf: initial.forwardOf,
         forwardAttachments: initial.forwardOf !== null && withAttachments,
         attachmentIds: attachments.map((a) => a.id),
+        fromAccount: from?.accountId ?? null,
+        fromEmail: from?.email ?? null,
       });
       onDone();
     } catch (e) {
@@ -372,6 +420,25 @@
   {/if}
 
   <div class="fields">
+    {#if senders.length > 0}
+      <div class="fromrow">
+        <label for="von" class="inline">Von</label>
+        <select id="von" bind:value={fromKey} data-testid="feld-von" aria-describedby={from && from.accountId !== accountId ? "von-hinweis" : undefined}>
+          {#each senderGroups as g (g.id)}
+            <optgroup label={g.name}>
+              {#each g.items as s (senderKey(s))}
+                <option value={senderKey(s)}>{s.name} &lt;{s.email}&gt;{s.alias ? " (Alias)" : ""}</option>
+              {/each}
+            </optgroup>
+          {/each}
+        </select>
+      </div>
+      {#if from && from.accountId !== accountId}
+        <p class="fromhint" id="von-hinweis" data-testid="von-hinweis">
+          Gesendet über das Konto „{from.accountName}“; die Kopie liegt dort in „Gesendet“.
+        </p>
+      {/if}
+    {/if}
     <RecipientInput label="An" bind:value={to} placeholder="name@example.org" testid="feld-an" chips>
       {#snippet trailing()}
         <button
@@ -613,6 +680,30 @@
   /* Kompakte Kopfzeilen: An (Chips), Cc, Bcc, Betreff. */
   .fields {
     display: grid;
+  }
+  .fromrow {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 36px;
+    padding: var(--sp-1) 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .fromrow label.inline {
+    flex: none;
+    min-width: 52px;
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+  .fromrow select {
+    flex: 1;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .fromhint {
+    margin: var(--sp-1) 0 0;
+    font-size: var(--fs-s);
+    color: var(--text-2);
   }
   .subjectrow {
     display: flex;

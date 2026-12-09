@@ -67,6 +67,9 @@ pub(crate) struct AppState {
     pub(crate) notify: notify::Notifier,
     /// Abgeschottete HTML-Ansichten (nur Arbeitsspeicher, bis zur Sperre).
     pub(crate) html_views: html::Views,
+    /// Ordner für im Standardprogramm geöffnete Anhänge (#153); wird beim
+    /// Sperren, Beenden und Start gelöscht.
+    pub(crate) open_dir: PathBuf,
 }
 
 impl AppState {
@@ -87,6 +90,8 @@ impl AppState {
         self.found_keys.clear();
         self.html_views.clear();
         self.autoconfig.clear();
+        // Klartextkopien geöffneter Anhänge entfernen (#153).
+        let _ = mailkern::viewer::clear(&self.open_dir);
     }
 
     /// Verwirft den (gesperrten) Tresor und löscht seine Dateien.
@@ -484,7 +489,11 @@ pub fn run() {
         .setup(|app| {
             // Zuerst: geladenes Update installieren (startet dann neu).
             update::at_start(app.handle());
-            let dir = vault_dir(&app.path().app_data_dir()?);
+            let data_dir = app.path().app_data_dir()?;
+            let dir = vault_dir(&data_dir);
+            // Reste geöffneter Anhänge (z. B. nach einem Absturz) entfernen.
+            let open_dir = attachments::open_dir(&data_dir);
+            let _ = mailkern::viewer::clear(&open_dir);
             let vault = if Vault::exists(&dir) {
                 Some(Arc::new(Vault::open(&dir)?))
             } else {
@@ -517,6 +526,7 @@ pub fn run() {
                 compose_drop: Default::default(),
                 notify: Default::default(),
                 html_views: Default::default(),
+                open_dir,
             });
             // Erscheinungsbild der Titelleiste schon vor dem Entsperren setzen.
             if let Ok(cfg) = app.path().app_config_dir() {
@@ -594,6 +604,10 @@ pub fn run() {
             accounts::add_account,
             accounts::delete_account,
             accounts::reorder_account,
+            accounts::aliases_list,
+            accounts::alias_save,
+            accounts::alias_delete,
+            accounts::senders_list,
             accounts::test_account,
             mail::sync_account,
             mail::list_folders,
@@ -716,6 +730,7 @@ pub fn run() {
             drafts::save_draft,
             drafts::delete_draft,
             attachments::export_attachment,
+            attachments::open_attachment,
             keys::list_keys,
             keys::import_keys_text,
             keys::import_keys_file,
@@ -728,8 +743,16 @@ pub fn run() {
             keys::autocrypt_set,
             keys::autocrypt_import
         ])
-        .run(tauri::generate_context!())
-        .expect("Fehler beim Starten der Anwendung");
+        .build(tauri::generate_context!())
+        .expect("Fehler beim Starten der Anwendung")
+        .run(|app, event| {
+            // Beim Beenden: Klartextkopien geöffneter Anhänge entfernen (#153).
+            if let tauri::RunEvent::Exit = event
+                && let Some(state) = app.try_state::<Arc<AppState>>()
+            {
+                let _ = mailkern::viewer::clear(&state.open_dir);
+            }
+        });
 }
 
 #[cfg(test)]

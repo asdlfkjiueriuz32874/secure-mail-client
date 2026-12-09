@@ -132,6 +132,7 @@ pub async fn relay_config_apply(
             .filter(|id| db.run(|c| mailkern::account::get(c, id)).is_ok())
             .cloned();
         let name = a.account.name.clone();
+        let aliases = a.aliases;
         let r = match local {
             Some(id) => crate::accounts::update_account_impl(
                 &state,
@@ -144,6 +145,14 @@ pub async fn relay_config_apply(
             None => crate::accounts::add_account_impl(&state, a.account, a.password, None)
                 .await
                 .map(|r| r.account.id),
+        };
+        // #152: Aliase des Relays ersetzen die bisher gelieferten.
+        let r = match r {
+            Ok(id) => db
+                .run(|c| mailkern::aliases::replace_managed(c, &id, &aliases))
+                .map(|_| id)
+                .map_err(kern),
+            Err(e) => Err(e),
         };
         if let Ok(id) = &r {
             m.accounts.insert(a.id.clone(), id.clone());
@@ -235,6 +244,11 @@ pub async fn relay_config_apply(
         .map(|e| &e.id)
         .collect();
     let before = m.accounts.len() + m.dav.len();
+    for (k, local) in &m.accounts {
+        if !keep_acc.contains(&k) {
+            let _ = db.run(|c| mailkern::aliases::release_managed(c, local));
+        }
+    }
     m.accounts.retain(|k, _| keep_acc.contains(&k));
     m.dav.retain(|k, _| keep_dav.contains(&k));
     let released = before - m.accounts.len() - m.dav.len();

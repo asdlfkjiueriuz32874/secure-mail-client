@@ -7,6 +7,10 @@
 //! keinen Pfad vorgeben.
 //! Sicherer Fehlerzustand: Wird während des Dialogs gesperrt, wird nichts
 //! geschrieben.
+//!
+//! Öffnen im Standardprogramm (#153, Entscheidung des Inhabers 2026-12-09):
+//! nach Bestätigung in der Oberfläche; Kopie im App-Ordner `open_dir`
+//! (Regeln in `mailkern::viewer`), gelöscht beim Sperren, Beenden und Start.
 
 use std::sync::Arc;
 
@@ -97,4 +101,64 @@ pub async fn export_attachment(
         saved: true,
         path: Some(shown),
     })
+}
+
+/// Ordner für geöffnete Anhänge neben dem Tresor. Unter macOS mit Endung
+/// `.noindex` (Spotlight indiziert ihn nie).
+pub(crate) fn open_dir(data: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        data.join("geoeffnet.noindex")
+    } else {
+        data.join("geoeffnet")
+    }
+}
+
+/// Öffnet einen Anhang im Standardprogramm des Systems (#153). Die
+/// Oberfläche fragt vorher ausdrücklich nach. Nur erlaubte Dateitypen;
+/// Pfad und Name bestimmt der Kern.
+#[tauri::command]
+pub async fn open_attachment(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    message_id: i64,
+    index: usize,
+) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let vault = state
+        .vault()
+        .ok_or_else(|| tresor::Error::Locked.to_string())?;
+    let db = VaultDb::new(vault.clone()).ok_or_else(|| tresor::Error::Locked.to_string())?;
+    let session = vault.current_session();
+    let opened = crate::mail::open_message(&db, &account_id, message_id)
+        .await?
+        .ok_or_else(|| kern(mailkern::Error::MessageTooLarge))??;
+    if opened.crypto.decrypt_error.is_some() {
+        return Err(kern(mailkern::Error::Decryption));
+    }
+    let content = opened.content;
+    let att = tauri::async_runtime::spawn_blocking(move || mime::attachment(&content, index))
+        .await
+        .map_err(|_| "Interner Fehler.".to_owned())?
+        .map_err(kern)?;
+    // Nur in derselben, noch entsperrten Sitzung schreiben.
+    if vault.current_session() != session || session.is_none() {
+        return Err(kern(mailkern::Error::Cancelled));
+    }
+    let dir = state.open_dir.clone();
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        mailkern::viewer::write_copy(&dir, &att.name, &att.mime, &att.data)
+    })
+    .await
+    .map_err(|_| "Interner Fehler.".to_owned())?
+    .map_err(kern)?;
+    // Wurde inzwischen gesperrt, hat die Sperre den Ordner geleert oder
+    // leert ihn gleich: dann nicht mehr öffnen.
+    if vault.current_session() != session {
+        let _ = std::fs::remove_file(&path);
+        return Err(kern(mailkern::Error::Cancelled));
+    }
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|_| "Kein Programm zum Öffnen dieses Anhangs gefunden.".to_owned())
 }

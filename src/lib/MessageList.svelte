@@ -605,6 +605,8 @@
         <span class="from">{senderName(m.from)}{#if many}<span class="count" data-testid="konversation-anzahl">{ci!.group.rest.length + 1}<span class="sr-only"> Nachrichten in der Konversation{ci!.group.unread > 0 ? `, ${ci!.group.unread} ungelesen` : ""}</span></span>{/if}</span>
         <span class="date">{listDate(m.date)}</span>
         <span class="subj">
+          {#if m.answered}<span class="mark" data-testid="beantwortet"><Icon name="reply" size="s" label="beantwortet" /></span>{/if}
+          {#if m.forwarded}<span class="mark" data-testid="weitergeleitet"><Icon name="forward" size="s" label="weitergeleitet" /></span>{/if}
           {#if m.encrypted}<Icon name="lock" size="s" label="verschlüsselt" />{/if}
           {#if m.hasAttachments}<Icon name="clip" size="s" label="Anhang" />{/if}
           <span class="subj-text">{listSubject(m.subject)}</span>
@@ -1057,6 +1059,14 @@
     gap: 4px;
     font-size: var(--fs-s);
     min-width: 0;
+  }
+  /* Beantwortet/Weitergeleitet (#152) */
+  .mark {
+    display: inline-flex;
+    color: var(--accent);
+  }
+  .sel .mark {
+    color: var(--on-accent);
   }
   .labels {
     grid-column: 1 / -1;

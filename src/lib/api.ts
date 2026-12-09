@@ -132,6 +132,35 @@ export const SYNC_MONTH_CHOICES = [1, 3, 6, 12, 24, 36] as const;
 export const deleteAccount = (id: string) => invoke<void>("delete_account", { id });
 /** Konto in der Liste nach oben/unten (#150). */
 export const reorderAccount = (id: string, up: boolean) => invoke<void>("reorder_account", { id, up });
+
+// #152 (Feature 41/42): Aliase und Absenderwahl
+export interface Alias {
+  id: number;
+  accountId: string;
+  email: string;
+  name: string | null;
+  /** Vom Relay geliefert: schreibgeschützt. */
+  managed: boolean;
+}
+export interface Sender {
+  accountId: string;
+  accountName: string;
+  email: string;
+  /** Anzeigename im Kopf „Von“. */
+  name: string;
+  /** `false`: Hauptadresse des Kontos. */
+  alias: boolean;
+}
+export interface Senders {
+  senders: Sender[];
+  /** Zuletzt genutzter Absender. */
+  last: { accountId: string; email: string } | null;
+}
+export const aliasesList = (accountId: string) => invoke<Alias[]>("aliases_list", { accountId });
+export const aliasSave = (accountId: string, id: number | null, email: string, name: string | null) =>
+  invoke<Alias>("alias_save", { accountId, id, email, name });
+export const aliasDelete = (accountId: string, id: number) => invoke<void>("alias_delete", { accountId, id });
+export const sendersList = () => invoke<Senders>("senders_list");
 /** Ereignis im Fenster, wenn sich Konten oder ihre Reihenfolge ändern. */
 export const ACCOUNTS_CHANGED = "smc:accounts";
 /** Ändert ein Konto. `password` nur bei neuem Passwort oder geändertem Server, Port oder Benutzernamen. */
@@ -175,6 +204,8 @@ export interface MessageRow {
   seen: boolean;
   flagged: boolean;
   answered: boolean;
+  /** Weitergeleitet (`$Forwarded`, #152). */
+  forwarded?: boolean;
   hasAttachments: boolean;
   size: number;
   state: "ok" | "too_large" | "unparsable";
@@ -257,6 +288,8 @@ export interface AttachmentInfo {
   name: string;
   mime: string;
   size: number;
+  /** Im Standardprogramm öffnbar (#153; feste Liste im Kern). */
+  openable?: boolean;
 }
 
 export interface MessageView {
@@ -411,6 +444,10 @@ export interface DraftInput {
   forwardAttachments?: boolean;
   /** Im Tresor abgelegte Anhänge (aus `pickAttachments`). */
   attachmentIds?: number[];
+  /** Gewählter Absender (#152): Konto und Adresse (Hauptadresse oder Alias).
+   *  Ohne Angabe: Hauptadresse des Kontos. Der Kern prüft die Zuordnung. */
+  fromAccount?: string | null;
+  fromEmail?: string | null;
 }
 
 /** Entwurfsinhalt (Empfängerfelder als eingegebener Text). */
@@ -660,6 +697,9 @@ export const saveDraft = (
 export const deleteDraft = (accountId: string, id: number) => invoke<void>("delete_draft", { accountId, id });
 export const checkRecipients = (accountId: string, addresses: string[]) =>
   invoke<KeyCheck>("check_recipients", { accountId, addresses });
+/** Der Server hat eine Nachricht abgelehnt (#152). */
+export const onSendRejected = (cb: (e: { accountId: string; accountName: string }) => void): Promise<UnlistenFn> =>
+  listen<{ accountId: string; accountName: string }>("versand-abgelehnt", (e) => cb(e.payload));
 export const onOutbox = (cb: (accountId: string) => void): Promise<UnlistenFn> =>
   listen<{ accountId: string }>("postausgang", (e) => cb(e.payload.accountId));
 
@@ -673,6 +713,11 @@ export interface ExportResult {
 /** Speichert einen Anhang. Den Zielpfad wählt der Nutzer im Systemdialog. */
 export const exportAttachment = (accountId: string, messageId: number, index: number) =>
   invoke<ExportResult>("export_attachment", { accountId, messageId, index });
+/** Anhang im Standardprogramm öffnen (#153). Nur nach ausdrücklicher
+ *  Bestätigung in der Oberfläche; der Kern legt eine Kopie im App-Ordner ab
+ *  (gelöscht beim Sperren und Beenden). */
+export const openAttachment = (accountId: string, messageId: number, index: number) =>
+  invoke<void>("open_attachment", { accountId, messageId, index });
 
 // ---------------------------------------------------------------- OpenPGP-Schlüssel
 
@@ -1217,7 +1262,7 @@ export const relayStatus = () => invoke<RelayStatus>("relay_status");
 export const relayProbe = () => invoke<RelayStatus>("relay_probe");
 /** Konfiguration vom Relay (Schema smc-config.v1), Vorschau ohne Passwörter. */
 export interface RelayConfigPreview {
-  accounts: { id: string; name: string; email: string; imap: string; smtp: string; exists: boolean }[];
+  accounts: { id: string; name: string; email: string; imap: string; smtp: string; aliases: string[]; exists: boolean }[];
   dav: { id: string; name: string; url: string; exists: boolean }[];
   released: number;
 }

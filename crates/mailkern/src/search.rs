@@ -470,6 +470,7 @@ fn hit_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
             seen: flags.contains("\\Seen"),
             flagged: flags.contains("\\Flagged"),
             answered: flags.contains("\\Answered"),
+            forwarded: flags.contains("$Forwarded"),
             has_attachments: r.get(5)?,
             size: r.get(6)?,
             state: r.get(7)?,

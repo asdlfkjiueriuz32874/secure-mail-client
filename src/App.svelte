@@ -191,8 +191,19 @@
         }
       })
       .catch(() => null);
+    // #152: Ablehnung durch den Server (z. B. Absenderadresse nicht
+    // erlaubt, SPF/DKIM) als Meldung; die Nachricht bleibt im Postausgang.
+    const stopRejected = api
+      .onSendRejected((e) =>
+        showToast(
+          `Versand über „${e.accountName}“ abgelehnt. Der Server nimmt die Nachricht oder die Absenderadresse nicht an (z. B. SPF/DKIM). Details im Postausgang.`,
+          8000,
+        ),
+      )
+      .catch(() => null);
     refresh().catch((e) => (error = api.errorText(e)));
     return () => {
+      void stopRejected.then((f) => f?.());
       void stopWipe.then((f) => f?.());
       void stopMailto.then((f) => f?.());
       stopTheme();

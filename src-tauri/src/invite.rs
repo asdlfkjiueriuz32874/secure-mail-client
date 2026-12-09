@@ -344,7 +344,7 @@ pub async fn invite_respond(
     };
 
     // 3. Antwort in den Postausgang.
-    crate::outbox::queue_and_send(&app, &state, &db, acc, &items, None)?;
+    crate::outbox::queue_and_send(&app, &state, &db, acc, &items, None, None)?;
     crate::notify::refresh(&app);
     Ok(RespondResult {
         stored,
@@ -514,7 +514,7 @@ pub(crate) fn queue_invites(
 ) -> CmdResult<usize> {
     let n = m.mails.len();
     for items in &m.mails {
-        crate::outbox::queue_and_send(app, state, db, m.acc.clone(), items, None)?;
+        crate::outbox::queue_and_send(app, state, db, m.acc.clone(), items, None, None)?;
     }
     Ok(n)
 }

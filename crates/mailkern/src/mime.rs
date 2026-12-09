@@ -52,6 +52,8 @@ pub struct AttachmentInfo {
     pub name: String,
     pub mime: String,
     pub size: usize,
+    /// Darf im Standardprogramm geöffnet werden (#153, `viewer`).
+    pub openable: bool,
 }
 
 /// Lesefassung: nur reiner Text.
@@ -175,11 +177,16 @@ pub fn view(raw: &[u8]) -> Result<View> {
     let mut attachments: Vec<AttachmentInfo> = m
         .attachments()
         .enumerate()
-        .map(|(index, p)| AttachmentInfo {
-            index,
-            name: clean_filename(p.attachment_name().unwrap_or("")),
-            mime: mime_of(p),
-            size: p.contents().len(),
+        .map(|(index, p)| {
+            let name = clean_filename(p.attachment_name().unwrap_or(""));
+            let mime = mime_of(p);
+            AttachmentInfo {
+                index,
+                openable: crate::viewer::openable(&name, &mime),
+                name,
+                mime,
+                size: p.contents().len(),
+            }
         })
         .collect();
     // HTML wird nicht angezeigt (Konzept: reiner Text). Die HTML-Fassung
@@ -191,6 +198,7 @@ pub fn view(raw: &[u8]) -> Result<View> {
             name: HTML_ATTACHMENT_NAME.into(),
             mime: "text/html".into(),
             size: p.contents().len(),
+            openable: false,
         });
     }
     Ok(View {

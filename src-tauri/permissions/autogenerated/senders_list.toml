@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-senders-list"
+description = "Enables the senders_list command without any pre-configured scope."
+commands.allow = ["senders_list"]
+
+[[permission]]
+identifier = "deny-senders-list"
+description = "Denies the senders_list command without any pre-configured scope."
+commands.deny = ["senders_list"]

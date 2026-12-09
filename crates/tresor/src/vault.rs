@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 23;
+const SCHEMA_VERSION: i64 = 24;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -706,6 +706,27 @@ const MIGRATIONS: &[&str] = &[
          to_trash    INTEGER NOT NULL CHECK (to_trash IN (0, 1)),
          PRIMARY KEY (folder_id, uid)
      );",
+    // 24: Absender-Aliase je Konto (#152). `managed`: vom Relay geliefert
+    // (smc-config.v3), schreibgeschützt.
+    "CREATE TABLE account_aliases (
+         id         INTEGER PRIMARY KEY,
+         account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+         email      TEXT NOT NULL COLLATE NOCASE CHECK (length(email) <= 254),
+         name       TEXT CHECK (name IS NULL OR length(name) <= 100),
+         managed    INTEGER NOT NULL DEFAULT 0 CHECK (managed IN (0, 1)),
+         UNIQUE (account_id, email)
+     );
+     -- Beantwortet/Weitergeleitet (#152): lokal gesetzte Markierungen, die
+     -- noch an den Server gehen (wie seen_pending), und der Bezug eines
+     -- Sendeauftrags auf die Originalnachricht (gesetzt erst nach Annahme
+     -- durch den SMTP-Server).
+     ALTER TABLE messages ADD COLUMN flags_pending TEXT
+         CHECK (flags_pending IS NULL OR length(flags_pending) <= 100);
+     CREATE INDEX messages_flags_pending ON messages(folder_id)
+         WHERE flags_pending IS NOT NULL;
+     ALTER TABLE outbox ADD COLUMN mark_message INTEGER;
+     ALTER TABLE outbox ADD COLUMN mark_flag TEXT
+         CHECK (mark_flag IS NULL OR mark_flag IN ('\\Answered', '$Forwarded'));",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

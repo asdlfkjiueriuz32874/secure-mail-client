@@ -5,6 +5,7 @@
 
 pub mod account;
 pub mod actions;
+pub mod aliases;
 pub mod autoconfig;
 pub mod backup;
 pub mod credentials;
@@ -32,6 +33,7 @@ pub mod store;
 pub mod sync;
 pub mod tls;
 pub mod update;
+pub mod viewer;
 pub mod watch;
 
 pub use error::{Error, Result};

@@ -23,6 +23,10 @@ use crate::error::{Error, Result};
 
 /// Schema-Version.
 pub const VERSION: u32 = 1;
+/// Schema-Version mit Aliasen je Konto (`smc-config.v3`, #152): wie
+/// Version 1 plus optionales Feld `aliases`. In Version 1 sind Aliase ein
+/// Fehler.
+pub const ALIAS_VERSION: u32 = 3;
 const MAX_ENTRIES: usize = 20;
 const MAX_PASSWORD: usize = 1024;
 const MANAGED_KEY: &str = "relay_managed";
@@ -54,6 +58,16 @@ struct RawAccount {
     password: Secret,
     imap: RawServer,
     smtp: RawServer,
+    #[serde(default)]
+    aliases: Option<Vec<RawAlias>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAlias {
+    email: String,
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -91,6 +105,8 @@ pub struct ManagedAccount {
     pub id: String,
     pub account: NewAccount,
     pub password: Zeroizing<String>,
+    /// Geprüfte Aliase (Adresse, Anzeigename); leer in Version 1.
+    pub aliases: Vec<(String, Option<String>)>,
 }
 
 /// Geprüfter DAV-Server aus der Konfiguration.
@@ -142,6 +158,34 @@ fn check_password(p: &str) -> Result<()> {
     Ok(())
 }
 
+/// Aliase eines Kontos (nur Version 3): gleiche Regeln wie beim Relay.
+fn check_aliases(
+    version: u32,
+    account_email: &str,
+    raw: Option<Vec<RawAlias>>,
+) -> Result<Vec<(String, Option<String>)>> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let bad = || Error::InvalidInput("Relay-Konfiguration: ungültige Aliase");
+    if version != ALIAS_VERSION || raw.len() > crate::aliases::MAX_ALIASES {
+        return Err(bad());
+    }
+    let mut v: Vec<(String, Option<String>)> = Vec::with_capacity(raw.len());
+    for al in raw {
+        // Leerer Name gilt beim Relay als „nicht angegeben“.
+        let name = al.name.filter(|n| !n.is_empty());
+        let (e, n) = crate::aliases::validate(&al.email, name.as_deref()).map_err(|_| bad())?;
+        if e.eq_ignore_ascii_case(account_email)
+            || v.iter().any(|(x, _)| x.eq_ignore_ascii_case(&e))
+        {
+            return Err(bad());
+        }
+        v.push((e, n));
+    }
+    Ok(v)
+}
+
 fn server(s: RawServer) -> Result<Server> {
     Ok(Server {
         host: s.host,
@@ -157,7 +201,7 @@ pub fn parse(data: &[u8]) -> Result<ClientConfig> {
     }
     let raw: Raw = serde_json::from_slice(data)
         .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
-    if raw.version != VERSION {
+    if raw.version != VERSION && raw.version != ALIAS_VERSION {
         return Err(Error::InvalidInput(
             "Relay-Konfiguration hat eine unbekannte Version",
         ));
@@ -183,10 +227,12 @@ pub fn parse(data: &[u8]) -> Result<ClientConfig> {
             smtp: server(a.smtp)?,
         }
         .validate()?;
+        let aliases = check_aliases(raw.version, &account.email, a.aliases)?;
         accounts.push(ManagedAccount {
             id: a.id,
             account,
             password: a.password.0,
+            aliases,
         });
     }
     let mut dav = Vec::new();
@@ -255,7 +301,7 @@ pub fn parse_any(data: &[u8]) -> Result<Fetched> {
     let v: RawVersion = serde_json::from_slice(data)
         .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
     match v.version {
-        VERSION => parse(data).map(Fetched::Config),
+        VERSION | ALIAS_VERSION => parse(data).map(Fetched::Config),
         WIPE_VERSION => {
             let w: RawWipe = serde_json::from_slice(data).map_err(|_| {
                 Error::InvalidInput("Wipe-Anweisung des Relays ist ungültig (smc-config.v2)")
@@ -460,6 +506,8 @@ pub struct PreviewAccount {
     pub email: String,
     pub imap: String,
     pub smtp: String,
+    /// Aliase (Adressen), schreibgeschützt übernommen (#152).
+    pub aliases: Vec<String>,
     /// Schon vom Relay eingerichtet (wird aktualisiert).
     pub exists: bool,
 }
@@ -505,6 +553,7 @@ pub fn preview(cfg: &ClientConfig, m: &Managed) -> Preview {
                 email: a.account.email.clone(),
                 imap: srv(&a.account.imap),
                 smtp: srv(&a.account.smtp),
+                aliases: a.aliases.iter().map(|(e, _)| e.clone()).collect(),
                 exists: m.accounts.contains_key(&a.id),
             })
             .collect(),
