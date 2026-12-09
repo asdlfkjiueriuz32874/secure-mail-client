@@ -99,12 +99,13 @@ export function senderName(from: string): string {
   return name || from || "(unbekannt)";
 }
 
-/** Empfängerfeld in einzelne Adressen zerlegen (Komma, Semikolon, Zeilenumbruch). */
+/** Empfängerfeld in einzelne Adressen zerlegen (Komma, Semikolon,
+ *  Zeilenumbruch) – nur außerhalb von Anführungszeichen und spitzen
+ *  Klammern, damit „"Nachname, Vorname" <adresse>“ ein Eintrag bleibt (#150). */
 export function splitRecipients(s: string): string[] {
-  return s
-    .split(/[,;\n]/)
-    .map((x) => x.trim())
-    .filter((x) => x.length > 0);
+  const { done, rest } = recipientParts(s);
+  const last = rest.trim();
+  return last ? [...done, last] : done;
 }
 
 /** Vorbelegung des Schreibfensters. */
