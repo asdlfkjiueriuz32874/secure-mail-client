@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-aliases-list"
+description = "Enables the aliases_list command without any pre-configured scope."
+commands.allow = ["aliases_list"]
+
+[[permission]]
+identifier = "deny-aliases-list"
+description = "Denies the aliases_list command without any pre-configured scope."
+commands.deny = ["aliases_list"]

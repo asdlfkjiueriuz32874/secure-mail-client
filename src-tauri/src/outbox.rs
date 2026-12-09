@@ -26,6 +26,9 @@ use crate::{AppState, CmdResult};
 
 /// Ereignis an die Oberfläche: Postausgang hat sich geändert.
 pub const EVENT_OUTBOX: &str = "postausgang";
+/// Der Server hat eine Nachricht abgelehnt (#152: Meldung in der
+/// Oberfläche, z. B. wenn er die Absenderadresse nicht annimmt).
+pub const EVENT_REJECTED: &str = "versand-abgelehnt";
 
 fn kern(e: mailkern::Error) -> String {
     e.to_string()
@@ -52,6 +55,13 @@ struct OutboxEvent {
     account_id: String,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RejectedEvent {
+    account_id: String,
+    account_name: String,
+}
+
 /// Sendet alle wartenden Einträge eines Kontos und legt fehlende Kopien in
 /// „Gesendet“ ab.
 pub(crate) async fn process(app: &AppHandle, state: &AppState, account_id: &str) -> CmdResult<()> {
@@ -72,6 +82,15 @@ pub(crate) async fn process(app: &AppHandle, state: &AppState, account_id: &str)
             let r = crate::cancellable(state, send::deliver(&db, &acc, &smtp_pw, &state.trust, id))
                 .await;
             emit();
+            if matches!(r, Ok(send::Status::Rejected)) {
+                let _ = app.emit(
+                    EVENT_REJECTED,
+                    RejectedEvent {
+                        account_id: acc.id.clone(),
+                        account_name: acc.name.clone(),
+                    },
+                );
+            }
             r?;
         }
     }
@@ -117,6 +136,13 @@ pub struct DraftInput {
     /// Im Tresor abgelegte Anhänge des Schreibfensters (`pick_attachments`).
     #[serde(default)]
     attachment_ids: Vec<i64>,
+    /// Gewählter Absender (#152): Konto und Adresse (Hauptadresse oder
+    /// Alias). Ohne Angabe: Hauptadresse des Kontos des Schreibfensters.
+    /// Der Kern prüft, dass die Adresse zu diesem Konto gehört.
+    #[serde(default)]
+    from_account: Option<String>,
+    #[serde(default)]
+    from_email: Option<String>,
 }
 
 /// Schlüsselstatus für das Schreibfenster.
@@ -140,7 +166,18 @@ pub async fn send_message(
     draft: DraftInput,
 ) -> CmdResult<i64> {
     let db = db(&state)?;
+    // Konto des Schreibfensters: Entwurf, Anhänge und Bezug (Antwort,
+    // Weiterleitung) gehören zu ihm.
     let acc = db.run(|c| account::get(c, &account_id)).map_err(kern)?;
+    // Sendendes Konto mit gewählter Absenderadresse (#152).
+    let from_account = draft.from_account.clone().unwrap_or_else(|| acc.id.clone());
+    let from_email = draft
+        .from_email
+        .clone()
+        .unwrap_or_else(|| acc.email.clone());
+    let (sender, is_alias) = db
+        .run(|c| mailkern::aliases::resolve(c, &from_account, &from_email))
+        .map_err(kern)?;
 
     // Bezug und Schutzpflicht ermittelt der Kern: aus dem gespeicherten
     // Entwurf (beim Anlegen festgelegt) oder aus der Originalnachricht.
@@ -186,9 +223,15 @@ pub async fn send_message(
         .cloned()
         .collect();
     let emails = send::recipient_emails(&all);
-    let keys = db
-        .run(|c| send::keyset(c, &acc.id, &emails, keystore::now()))
+    // Eigener Schlüssel (Signatur, Kopie für sich selbst) vom sendenden
+    // Konto. Autocrypt nur für die Hauptadresse: Die Kennung des eigenen
+    // Schlüssels ist die Kontoadresse, nicht der Alias.
+    let mut keys = db
+        .run(|c| send::keyset(c, &sender.id, &emails, keystore::now()))
         .map_err(kern)?;
+    if is_alias {
+        keys.autocrypt = false;
+    }
     let protection = Protection {
         encrypt: draft.encrypt,
         sign: draft.sign,
@@ -205,14 +248,33 @@ pub async fn send_message(
         html: draft.html,
         attachments,
     };
-    let acc2 = acc.clone();
+    let from = sender.clone();
     let items = tauri::async_runtime::spawn_blocking(move || {
-        send::compose(&acc2, d, protection, protected_reply, &keys)
+        send::compose(&from, d, protection, protected_reply, &keys)
     })
     .await
     .map_err(|_| "Interner Fehler.".to_owned())?
     .map_err(kern)?;
-    let id = queue_and_send(&app, &state, &db, acc.clone(), &items, draft.draft_id)?;
+    // Das sendende Konto bekommt den Konto-Datensatz mit Hauptadresse
+    // zurück (Anmeldung, Postausgang, „Gesendet“).
+    let send_acc = db.run(|c| account::get(c, &sender.id)).map_err(kern)?;
+    let id = queue_and_send(
+        &app,
+        &state,
+        &db,
+        send_acc,
+        &items,
+        draft.draft_id.map(|d| (acc.id.as_str(), d)),
+    )?;
+    let _ = db.run(|c| {
+        mailkern::aliases::set_last_sender(
+            c,
+            &mailkern::aliases::LastSender {
+                account_id: sender.id.clone(),
+                email: sender.email.clone(),
+            },
+        )
+    });
     // Abgelegte Anhänge werden nicht mehr gebraucht (Nachricht liegt im Postausgang).
     let _ = db.run(|c| mailkern::drafts::remove_attachments(c, &acc.id, &own_ids));
     Ok(id)
@@ -227,10 +289,10 @@ pub(crate) fn queue_and_send(
     db: &VaultDb,
     acc: Account,
     items: &[send::Outgoing],
-    draft_id: Option<i64>,
+    draft: Option<(&str, i64)>,
 ) -> CmdResult<i64> {
     let ids = db
-        .run(|c| send::enqueue_draft(c, &acc.id, items, draft_id))
+        .run(|c| send::enqueue_with_draft(c, &acc.id, items, draft))
         .map_err(kern)?;
     let st = Arc::clone(state);
     let app2 = app.clone();

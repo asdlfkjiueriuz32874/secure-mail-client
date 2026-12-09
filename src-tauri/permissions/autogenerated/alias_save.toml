@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-alias-save"
+description = "Enables the alias_save command without any pre-configured scope."
+commands.allow = ["alias_save"]
+
+[[permission]]
+identifier = "deny-alias-save"
+description = "Denies the alias_save command without any pre-configured scope."
+commands.deny = ["alias_save"]

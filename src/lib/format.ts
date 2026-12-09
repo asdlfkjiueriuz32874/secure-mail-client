@@ -132,6 +132,9 @@ export interface ComposeDraft {
   forwardAttachments: { name: string; size: number }[];
   /** Eigene Anhänge (im Tresor abgelegt). */
   attachments: { id: number; name: string; mime: string; size: number }[];
+  /** An und Cc der Originalnachricht (Antworten, Weiterleiten): Vorauswahl
+   *  des Absenders (#152). */
+  fromHints?: string;
 }
 
 export const emptyDraft = (): ComposeDraft => ({
@@ -241,14 +244,15 @@ export function textToHtml(text: string): string {
 export function replyDraft(
   info: { replyTo: string[]; others: string[]; subject: string; quote: string; encrypted: boolean },
   messageId: number,
-  own: string,
+  own: string | string[],
   all: boolean,
   intro: string,
 ): ComposeDraft {
-  const self = own.toLowerCase();
-  const to = info.replyTo.filter((a) => a.toLowerCase() !== self);
+  const selfs = (Array.isArray(own) ? own : [own]).map((o) => o.toLowerCase()).filter(Boolean);
+  const isSelf = (a: string) => selfs.includes(a.toLowerCase());
+  const to = info.replyTo.filter((a) => !isSelf(a));
   const cc = all
-    ? info.others.filter((a) => a.toLowerCase() !== self && !to.some((t) => t.toLowerCase() === a.toLowerCase()))
+    ? info.others.filter((a) => !isSelf(a) && !to.some((t) => t.toLowerCase() === a.toLowerCase()))
     : [];
   return {
     ...emptyDraft(),
@@ -259,6 +263,44 @@ export function replyDraft(
     replyTo: messageId,
     encrypted: info.encrypted,
   };
+}
+
+/** Kommt die Adresse in einer Liste von Adressen (Kopfzeile als Text) vor?
+ *  Ohne Rücksicht auf Groß-/Kleinschreibung, nur als ganze Adresse. */
+export function hasAddress(list: string, email: string): boolean {
+  const e = email.trim().toLowerCase();
+  if (!e) return false;
+  const l = list.toLowerCase();
+  let i = l.indexOf(e);
+  const sep = (c: string | undefined) => c === undefined || /[\s<>,;"'()]/.test(c);
+  while (i >= 0) {
+    if (sep(l[i - 1]) && sep(l[i + e.length])) return true;
+    i = l.indexOf(e, i + 1);
+  }
+  return false;
+}
+
+export const senderKey = (s: { accountId: string; email: string }) => `${s.accountId}\n${s.email.toLowerCase()}`;
+
+/** Vorauswahl „Von“ (#152): Antworten/Weiterleiten → eigene Adresse aus An/Cc
+ *  des Originals (Konto der Nachricht zuerst); neue Nachricht → zuletzt
+ *  genutzter Absender; sonst Hauptadresse des Kontos des Schreibfensters. */
+export function pickSender<S extends { accountId: string; email: string; alias: boolean }>(
+  senders: S[],
+  opts: { account: string; hints?: string; last?: { accountId: string; email: string } | null; isNew: boolean },
+): S | null {
+  const hints = opts.hints ?? "";
+  if (hints.trim()) {
+    const ordered = [...senders.filter((s) => s.accountId === opts.account), ...senders.filter((s) => s.accountId !== opts.account)];
+    const hit = ordered.find((s) => hasAddress(hints, s.email));
+    if (hit) return hit;
+  }
+  if (opts.isNew && opts.last) {
+    const k = senderKey(opts.last);
+    const hit = senders.find((s) => senderKey(s) === k);
+    if (hit) return hit;
+  }
+  return senders.find((s) => s.accountId === opts.account && !s.alias) ?? senders[0] ?? null;
 }
 
 /** Text zum Status eines Eintrags im Postausgang. */

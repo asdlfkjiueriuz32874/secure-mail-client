@@ -322,48 +322,8 @@
     <h1 class="subject">{v.subject || "(kein Betreff)"}</h1>
 
     {#if htmlError}<p class="notice warn" role="alert">{htmlError}</p>{/if}
-    {#if !c?.decryptError && mode === "html" && html?.url}
-      <iframe
-        class="htmlframe"
-        src={html.url}
-        sandbox=""
-        referrerpolicy="no-referrer"
-        title="HTML-Fassung der Nachricht (abgeschottet)"
-        data-testid="html-rahmen"
-      ></iframe>
-      {#if html.links.length > 0}
-        <section class="links" aria-labelledby="links-titel" data-testid="html-links">
-          <h2 id="links-titel">Links in dieser Nachricht</h2>
-          <ol>
-            {#each html.links as l (l.number)}
-              <li>
-                <span class="num">[{l.number}]</span>
-                <span class="ltext">{l.text || "(ohne Text)"}</span>
-                <span class="target" data-testid="link-ziel">{l.href}</span>
-                {#if l.mail}
-                  {#if onWriteTo}
-                    <button type="button" class="small secondary" onclick={() => onWriteTo(l.mail!)}>E-Mail an {l.mail} …</button>
-                  {/if}
-                {:else if confirmLink === l.number}
-                  <span class="confirm" role="group" aria-label="Link öffnen bestätigen">
-                    <span class="hint">Im Browser öffnen: <strong>{l.href}</strong></span>
-                    <button type="button" class="small" onclick={() => openLink(l.number)} data-testid="link-oeffnen-ja">Öffnen</button>
-                    <button type="button" class="small secondary" onclick={() => (confirmLink = null)}>Abbrechen</button>
-                  </span>
-                {:else if onOpenLink}
-                  <button type="button" class="small secondary" onclick={() => (confirmLink = l.number)} data-testid="link-oeffnen">Öffnen …</button>
-                {/if}
-              </li>
-            {/each}
-          </ol>
-        </section>
-      {/if}
-    {:else if !c?.decryptError}
-      <pre class="body" data-testid="body">{v.text}</pre>
-    {/if}
-
     {#if v.attachments.length > 0}
-      <section class="attachments" aria-label="Anhänge">
+      <section class="attachments" aria-label="Anhänge" data-testid="anhangsleiste">
         <h2 class="sr-only">Anhänge ({v.attachments.length})</h2>
         <ul>
           {#each v.attachments as a (a.index)}
@@ -402,6 +362,50 @@
         {#if exportMsg}<p class="info" role="status">{exportMsg}</p>{/if}
         {#if exportErr}<p class="error" role="alert">{exportErr}</p>{/if}
       </section>
+    {/if}
+    {#if !c?.decryptError && mode === "html" && html?.url && html.links.length > 0}
+      <details class="links" data-testid="html-links" open={html.links.length <= 3}>
+        <summary>Links in dieser Nachricht ({html.links.length})</summary>
+        <ol>
+          {#each html.links as l (l.number)}
+            <li>
+              <span class="num">[{l.number}]</span>
+              <span class="ltext">{l.text || "(ohne Text)"}</span>
+              <span class="target" data-testid="link-ziel">{l.href}</span>
+              {#if l.mail}
+                {#if onWriteTo}
+                  <button type="button" class="small secondary" onclick={() => onWriteTo(l.mail!)}>E-Mail an {l.mail} …</button>
+                {/if}
+              {:else if confirmLink === l.number}
+                <span class="confirm" role="group" aria-label="Link öffnen bestätigen">
+                  <span class="hint">Im Browser öffnen: <strong>{l.href}</strong></span>
+                  <button type="button" class="small" onclick={() => openLink(l.number)} data-testid="link-oeffnen-ja">Öffnen</button>
+                  <button type="button" class="small secondary" onclick={() => (confirmLink = null)}>Abbrechen</button>
+                </span>
+              {:else if onOpenLink}
+                <button type="button" class="small secondary" onclick={() => (confirmLink = l.number)} data-testid="link-oeffnen">Öffnen …</button>
+              {/if}
+            </li>
+          {/each}
+        </ol>
+      </details>
+    {/if}
+    <!-- Feature 43: Nur der Inhalt scrollt; Kopf, Anhänge und Links stehen fest darüber. -->
+    {#if !c?.decryptError && mode === "html" && html?.url}
+      <div class="bodyarea html" data-testid="inhalt">
+        <iframe
+          class="htmlframe"
+          src={html.url}
+          sandbox=""
+          referrerpolicy="no-referrer"
+          title="HTML-Fassung der Nachricht (abgeschottet)"
+          data-testid="html-rahmen"
+        ></iframe>
+      </div>
+    {:else if !c?.decryptError}
+      <div class="bodyarea" data-testid="inhalt">
+        <pre class="body" data-testid="body">{v.text}</pre>
+      </div>
     {/if}
   </article>
 {/if}
@@ -447,10 +451,52 @@
     outline: 2px solid var(--focus);
     outline-offset: 1px;
   }
+  /* Feature 43: Kopf, Betreff, Anhänge und Links stehen fest; nur der
+     Inhalt (.bodyarea) scrollt. Der Lesebereich gibt die Höhe vor. */
   .message {
-    display: grid;
-    gap: var(--sp-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
     max-width: 820px;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .message > :global(*) {
+    flex: none;
+  }
+  .message > .bodyarea {
+    flex: 1 1 auto;
+    min-height: 200px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .message > .bodyarea.html {
+    display: flex;
+    overflow: hidden;
+  }
+  .attachments,
+  .links {
+    max-height: 30vh;
+    overflow-y: auto;
+  }
+  .attachments {
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--line);
+  }
+  .links summary {
+    cursor: pointer;
+    font-size: var(--fs-s);
+    font-weight: 600;
+    color: var(--text);
+    padding: var(--sp-1) 0;
+    border-radius: var(--radius-s);
+  }
+  .links summary:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .links[open] summary {
+    margin-bottom: var(--sp-2);
   }
   .notice {
     color: var(--text-2);
@@ -565,16 +611,13 @@
   .htmlframe {
     display: block;
     width: 100%;
-    min-height: 480px;
-    height: 65vh;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-m);
     /* Mails sind für hellen Hintergrund gestaltet (siehe html_view.rs). */
     background: var(--bg-content);
-  }
-  .links h2 {
-    font-size: var(--fs-base);
-    margin: var(--sp-3) 0 var(--sp-2);
   }
   .links ol {
     list-style: none;

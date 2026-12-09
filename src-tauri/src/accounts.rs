@@ -522,3 +522,71 @@ pub fn account_protect_subject_set(
         .run(|c| mailkern::account::set_protect_subject(c, &account_id, on))
         .map_err(|e| e.to_string())
 }
+
+// ------------------------------------------------------------------ Aliase
+// #152 (Feature 41/42). Aliase sind weitere Absenderadressen eines Kontos.
+// Bei vom Relay eingerichteten Konten sind sie schreibgeschützt (sie kommen
+// aus der Relay-Config).
+
+/// Aliase eines Kontos.
+#[tauri::command]
+pub fn aliases_list(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+) -> CmdResult<Vec<mailkern::aliases::Alias>> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| mailkern::aliases::list(c, &account_id))
+        .map_err(kern)
+}
+
+/// Alias anlegen (`id` leer) oder ändern.
+#[tauri::command]
+pub fn alias_save(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    id: Option<i64>,
+    email: String,
+    name: Option<String>,
+) -> CmdResult<mailkern::aliases::Alias> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| {
+            mailkern::autoconfig::ensure_not_managed_account(c, &account_id)?;
+            mailkern::aliases::save(c, &account_id, id, &email, name.as_deref())
+        })
+        .map_err(kern)
+}
+
+#[tauri::command]
+pub fn alias_delete(state: State<'_, Arc<AppState>>, account_id: String, id: i64) -> CmdResult<()> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| {
+            mailkern::autoconfig::ensure_not_managed_account(c, &account_id)?;
+            mailkern::aliases::delete(c, &account_id, id)
+        })
+        .map_err(kern)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Senders {
+    senders: Vec<mailkern::aliases::Sender>,
+    /// Zuletzt genutzter Absender (Vorauswahl für neue Nachrichten).
+    last: Option<mailkern::aliases::LastSender>,
+}
+
+/// Wählbare Absender aller Konten für das Feld „Von“.
+#[tauri::command]
+pub fn senders_list(state: State<'_, Arc<AppState>>) -> CmdResult<Senders> {
+    use mailkern::store::Db;
+    db(&state)?
+        .run(|c| {
+            Ok(Senders {
+                senders: mailkern::aliases::senders(c)?,
+                last: mailkern::aliases::last_sender(c)?,
+            })
+        })
+        .map_err(kern)
+}

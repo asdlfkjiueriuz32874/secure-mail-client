@@ -5,6 +5,7 @@
 
 pub mod account;
 pub mod actions;
+pub mod aliases;
 pub mod autoconfig;
 pub mod backup;
 pub mod credentials;

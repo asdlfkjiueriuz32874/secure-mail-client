@@ -3,6 +3,7 @@
   import * as api from "./api";
   import Icon from "./Icon.svelte";
   import PalettePicker from "./PalettePicker.svelte";
+  import AccountAliases from "./AccountAliases.svelte";
   import { COLOR_LABELS, accountColorKey } from "./davcolors";
 
   let accounts = $state<api.Account[]>([]);
@@ -422,6 +423,12 @@
             <button type="button" class="small secondary" onclick={() => saveSig(a)} disabled={sigDraft?.id !== a.id} data-testid="signatur-speichern">Signatur speichern</button>
             <small class="hint">Wird neuen Nachrichten, Antworten und Weiterleitungen angefügt (mit „-- “ davor).</small>
           </div>
+        </div>
+        <span id={`aliase-${a.id}`}>Aliase</span>
+        <div role="group" aria-labelledby={`aliase-${a.id}`}>
+          {#key a.id}
+            <AccountAliases accountId={a.id} accountName={a.name} readonly={managed.includes(a.id)} />
+          {/key}
         </div>
       </div>
       <div class="actions">

@@ -381,12 +381,22 @@
     const at = openAt ?? selected;
     if (!at || openId === null) return;
     const accountId = at.accountId;
-    const own = accounts.find((a) => a.id === accountId)?.email ?? "";
+    const own = [accounts.find((a) => a.id === accountId)?.email ?? ""];
     const messageId = openId;
     await guard(async () => {
+      // #152: Alle eigenen Adressen (auch Aliase) fallen bei „Allen
+      // antworten“ aus den Empfängern.
+      try {
+        const s = await api.sendersList();
+        own.push(...(s?.senders ?? []).map((x) => x.email));
+      } catch {
+        // Ohne Liste: nur die Kontoadresse.
+      }
       const info = await api.replyInfo(accountId, messageId);
       const intro = `${info.from || "Absender"} schrieb:`;
-      showPane({ kind: "compose", accountId, draft: await signed(accountId, replyDraft(info, messageId, own, all, intro)) });
+      const draft = replyDraft(info, messageId, own, all, intro);
+      draft.fromHints = info.others.join(", ");
+      showPane({ kind: "compose", accountId, draft: await signed(accountId, draft) });
     });
   }
 
@@ -399,7 +409,10 @@
     const messageId = openId;
     await guard(async () => {
       const info = await api.forwardInfo(accountId, messageId);
-      showPane({ kind: "compose", accountId, draft: await signed(accountId, forwardDraft(info, messageId)) });
+      const draft = forwardDraft(info, messageId);
+      const v = reading?.view;
+      draft.fromHints = v ? `${v.to}, ${v.cc}` : "";
+      showPane({ kind: "compose", accountId, draft: await signed(accountId, draft) });
     });
   }
 
@@ -1267,7 +1280,7 @@
         </button>
       </div>
 
-      <div class="content">
+      <div class="content" class:reading={pane.kind !== "compose" && !!reading && marked.length <= 1}>
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         {#if confirmMany}
           <div class="confirm" role="alertdialog" aria-label="Endgültig löschen">
@@ -1318,7 +1331,7 @@
             {#if acc}
               <p class="via" data-testid="empfangen-ueber">
                 <span class="cdot" style:--acc={accountColors[acc.id]} aria-hidden="true"></span>
-                Empfangen über <b>{acc.name}</b> · Antworten gehen von {acc.email}
+                Empfangen über <b>{acc.name}</b> · {acc.email}
               </p>
             {/if}
           {/if}
@@ -1441,6 +1454,12 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: var(--sp-5) var(--sp-6);
+  }
+  /* Feature 43: Beim Lesen scrollt nur der Nachrichteninhalt. */
+  .content.reading {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
   }
   .empty {
     text-align: center;

@@ -578,13 +578,25 @@ pub fn enqueue_draft(
     items: &[Outgoing],
     draft: Option<i64>,
 ) -> Result<Vec<i64>> {
+    enqueue_with_draft(conn, account, items, draft.map(|d| (account, d)))
+}
+
+/// Wie `enqueue_draft`, der Entwurf darf aber zu einem anderen Konto
+/// gehören (#152: gesendet über das Konto der gewählten Absenderadresse,
+/// der Entwurf liegt im Konto des Schreibfensters).
+pub fn enqueue_with_draft(
+    conn: &Connection,
+    account: &str,
+    items: &[Outgoing],
+    draft: Option<(&str, i64)>,
+) -> Result<Vec<i64>> {
     let tx = conn.unchecked_transaction()?;
     let ids = items
         .iter()
         .map(|o| enqueue(&tx, account, o))
         .collect::<Result<Vec<_>>>()?;
-    if let Some(d) = draft {
-        crate::drafts::delete(&tx, account, d)?;
+    if let Some((home, d)) = draft {
+        crate::drafts::delete(&tx, home, d)?;
     }
     tx.commit()?;
     Ok(ids)
