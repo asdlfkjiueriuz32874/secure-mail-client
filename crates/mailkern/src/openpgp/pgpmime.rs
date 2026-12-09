@@ -465,6 +465,7 @@ pub fn forward_info(raw: &[u8], secrets: &[Cert], publics: &[Cert]) -> Result<Fo
             name: a.name.clone(),
             mime: a.mime.clone(),
             size: a.data.len(),
+            openable: crate::viewer::openable(&a.name, &a.mime),
         })
         .collect();
     Ok(ForwardInfo {

@@ -715,7 +715,18 @@ const MIGRATIONS: &[&str] = &[
          name       TEXT CHECK (name IS NULL OR length(name) <= 100),
          managed    INTEGER NOT NULL DEFAULT 0 CHECK (managed IN (0, 1)),
          UNIQUE (account_id, email)
-     );",
+     );
+     -- Beantwortet/Weitergeleitet (#152): lokal gesetzte Markierungen, die
+     -- noch an den Server gehen (wie seen_pending), und der Bezug eines
+     -- Sendeauftrags auf die Originalnachricht (gesetzt erst nach Annahme
+     -- durch den SMTP-Server).
+     ALTER TABLE messages ADD COLUMN flags_pending TEXT
+         CHECK (flags_pending IS NULL OR length(flags_pending) <= 100);
+     CREATE INDEX messages_flags_pending ON messages(folder_id)
+         WHERE flags_pending IS NOT NULL;
+     ALTER TABLE outbox ADD COLUMN mark_message INTEGER;
+     ALTER TABLE outbox ADD COLUMN mark_flag TEXT
+         CHECK (mark_flag IS NULL OR mark_flag IN ('\\Answered', '$Forwarded'));",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

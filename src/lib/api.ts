@@ -204,6 +204,8 @@ export interface MessageRow {
   seen: boolean;
   flagged: boolean;
   answered: boolean;
+  /** Weitergeleitet (`$Forwarded`, #152). */
+  forwarded?: boolean;
   hasAttachments: boolean;
   size: number;
   state: "ok" | "too_large" | "unparsable";
@@ -286,6 +288,8 @@ export interface AttachmentInfo {
   name: string;
   mime: string;
   size: number;
+  /** Im Standardprogramm öffnbar (#153; feste Liste im Kern). */
+  openable?: boolean;
 }
 
 export interface MessageView {
@@ -709,6 +713,11 @@ export interface ExportResult {
 /** Speichert einen Anhang. Den Zielpfad wählt der Nutzer im Systemdialog. */
 export const exportAttachment = (accountId: string, messageId: number, index: number) =>
   invoke<ExportResult>("export_attachment", { accountId, messageId, index });
+/** Anhang im Standardprogramm öffnen (#153). Nur nach ausdrücklicher
+ *  Bestätigung in der Oberfläche; der Kern legt eine Kopie im App-Ordner ab
+ *  (gelöscht beim Sperren und Beenden). */
+export const openAttachment = (accountId: string, messageId: number, index: number) =>
+  invoke<void>("open_attachment", { accountId, messageId, index });
 
 // ---------------------------------------------------------------- OpenPGP-Schlüssel
 

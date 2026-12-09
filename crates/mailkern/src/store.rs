@@ -319,9 +319,9 @@ pub fn update_flags(
     check_uidvalidity(&tx, account, folder, uidvalidity)?;
     for (uid, f) in flags {
         tx.execute(
-            // Lokal vorgemerkte Gelesen-Markierung nicht überschreiben.
+            // Lokal vorgemerkte Markierungen nicht überschreiben.
             "UPDATE messages SET flags = ?4 WHERE folder_id = ?1 AND account_id = ?2 AND uid = ?3 AND flags <> ?4
-               AND seen_pending = 0",
+               AND seen_pending = 0 AND flags_pending IS NULL",
             params![folder, account, uid, f],
         )?;
     }
@@ -442,6 +442,8 @@ pub struct MessageRow {
     pub seen: bool,
     pub flagged: bool,
     pub answered: bool,
+    /// Weitergeleitet (`$Forwarded`, #152).
+    pub forwarded: bool,
     pub has_attachments: bool,
     pub size: i64,
     pub state: String,
@@ -640,6 +642,7 @@ pub fn list_messages(
             seen: flags.contains("\\Seen"),
             flagged: flags.contains("\\Flagged"),
             answered: flags.contains("\\Answered"),
+            forwarded: flags.contains("$Forwarded"),
             has_attachments: r.get(5)?,
             size: r.get(6)?,
             state: r.get(7)?,
@@ -691,6 +694,7 @@ pub fn list_unified_inbox(conn: &Connection, offset: u32, limit: u32) -> Result<
                 seen: flags.contains("\\Seen"),
                 flagged: flags.contains("\\Flagged"),
                 answered: flags.contains("\\Answered"),
+                forwarded: flags.contains("$Forwarded"),
                 has_attachments: r.get(5)?,
                 size: r.get(6)?,
                 state: r.get(7)?,
@@ -974,6 +978,108 @@ pub fn clear_seen_pending(
 pub fn drop_seen_pending(conn: &Connection, account: &str, folder: i64) -> Result<()> {
     conn.execute(
         "UPDATE messages SET seen_pending = 0 WHERE folder_id = ?1 AND account_id = ?2",
+        params![folder, account],
+    )?;
+    Ok(())
+}
+
+// ------------------------------------------- Beantwortet / Weitergeleitet
+
+/// Setzt `\Answered` oder `$Forwarded` lokal und merkt die Markierung für
+/// den Server vor (#152). Gibt das Konto der Nachricht zurück; `None`, wenn
+/// die Nachricht nicht (mehr) existiert.
+pub fn mark_flag(conn: &Connection, message_id: i64, flag: &str) -> Result<Option<String>> {
+    if flag != "\\Answered" && flag != "$Forwarded" {
+        return Err(Error::InvalidInput("Unbekannte Markierung"));
+    }
+    let row: Option<(String, String, Option<String>)> = conn
+        .query_row(
+            "SELECT account_id, flags, flags_pending FROM messages WHERE id = ?1",
+            [message_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((account, flags, pending)) = row else {
+        return Ok(None);
+    };
+    if flags.split_whitespace().any(|f| f == flag) {
+        return Ok(Some(account));
+    }
+    let add = |s: &str| {
+        let mut v: Vec<&str> = s.split_whitespace().collect();
+        v.push(flag);
+        v.sort_unstable();
+        v.dedup();
+        v.join(" ")
+    };
+    conn.execute(
+        "UPDATE messages SET flags = ?2, flags_pending = ?3 WHERE id = ?1",
+        params![
+            message_id,
+            add(&flags),
+            add(pending.as_deref().unwrap_or(""))
+        ],
+    )?;
+    Ok(Some(account))
+}
+
+/// Ordner mit vorgemerkten Markierungen (Beantwortet/Weitergeleitet).
+pub fn folders_with_pending_flags(conn: &Connection, account: &str) -> Result<Vec<(i64, String)>> {
+    let mut st = conn.prepare(
+        "SELECT DISTINCT f.id, f.name FROM messages m JOIN folders f ON f.id = m.folder_id
+         WHERE m.account_id = ?1 AND m.flags_pending IS NOT NULL AND f.selectable = 1",
+    )?;
+    Ok(st
+        .query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// UIDVALIDITY des Ordners und vorgemerkte Markierungen (UID, Markierungen).
+pub type PendingFlags = (Option<u32>, Vec<(u32, String)>);
+
+/// Vorgemerkte Markierungen eines Ordners (UID, Markierungen) mit UIDVALIDITY.
+pub fn pending_flags(conn: &Connection, account: &str, folder: i64) -> Result<PendingFlags> {
+    let uidvalidity: Option<u32> = conn
+        .query_row(
+            "SELECT uidvalidity FROM folders WHERE id = ?1 AND account_id = ?2",
+            params![folder, account],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let mut st = conn.prepare(
+        "SELECT uid, flags_pending FROM messages
+         WHERE folder_id = ?1 AND account_id = ?2 AND flags_pending IS NOT NULL
+         ORDER BY uid LIMIT 1000",
+    )?;
+    let v = st
+        .query_map(params![folder, account], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok((uidvalidity, v))
+}
+
+/// Markierungen sind auf dem Server (oder dort nicht möglich): Vormerkung
+/// löschen.
+pub fn clear_flags_pending(
+    conn: &Connection,
+    account: &str,
+    folder: i64,
+    uids: &[u32],
+) -> Result<()> {
+    for uid in uids {
+        conn.execute(
+            "UPDATE messages SET flags_pending = NULL
+             WHERE folder_id = ?1 AND account_id = ?2 AND uid = ?3",
+            params![folder, account, uid],
+        )?;
+    }
+    Ok(())
+}
+
+/// Vormerkungen eines Ordners verwerfen (UIDVALIDITY geändert).
+pub fn drop_flags_pending(conn: &Connection, account: &str, folder: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET flags_pending = NULL WHERE folder_id = ?1 AND account_id = ?2",
         params![folder, account],
     )?;
     Ok(())

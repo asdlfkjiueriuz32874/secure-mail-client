@@ -82,6 +82,13 @@ pub(crate) async fn process(app: &AppHandle, state: &AppState, account_id: &str)
             let r = crate::cancellable(state, send::deliver(&db, &acc, &smtp_pw, &state.trust, id))
                 .await;
             emit();
+            if matches!(r, Ok(send::Status::Accepted)) {
+                // Original ist markiert (beim Senden); Markierung an den
+                // Server des Kontos der Originalnachricht (#152).
+                if let Ok(Some(home)) = db.run(|c| send::apply_mark(c, &acc.id, id)) {
+                    crate::mail::sync_soon(app, &home);
+                }
+            }
             if matches!(r, Ok(send::Status::Rejected)) {
                 let _ = app.emit(
                     EVENT_REJECTED,
@@ -212,6 +219,12 @@ pub async fn send_message(
         db.run(|c| mailkern::drafts::load_attachments(c, &acc.id, &own_ids))
             .map_err(kern)?,
     );
+    // #152: Original nach dem Versand als beantwortet/weitergeleitet markieren.
+    let mark = match (meta.reply_to, meta.forward_of) {
+        (Some(mid), _) => Some((mid, send::Mark::Answered)),
+        (None, Some(mid)) => Some((mid, send::Mark::Forwarded)),
+        _ => None,
+    };
     let (in_reply_to, references, protected_reply) =
         (meta.in_reply_to, meta.references, meta.protected);
 
@@ -265,6 +278,7 @@ pub async fn send_message(
         send_acc,
         &items,
         draft.draft_id.map(|d| (acc.id.as_str(), d)),
+        mark,
     )?;
     let _ = db.run(|c| {
         mailkern::aliases::set_last_sender(
@@ -290,9 +304,10 @@ pub(crate) fn queue_and_send(
     acc: Account,
     items: &[send::Outgoing],
     draft: Option<(&str, i64)>,
+    mark: Option<(i64, send::Mark)>,
 ) -> CmdResult<i64> {
     let ids = db
-        .run(|c| send::enqueue_with_draft(c, &acc.id, items, draft))
+        .run(|c| send::enqueue_with_draft(c, &acc.id, items, draft, mark))
         .map_err(kern)?;
     let st = Arc::clone(state);
     let app2 = app.clone();

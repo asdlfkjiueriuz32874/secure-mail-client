@@ -161,6 +161,7 @@ const COMMANDS: &[&str] = &[
     "save_draft",
     "delete_draft",
     "export_attachment",
+    "open_attachment",
     "list_keys",
     "import_keys_text",
     "import_keys_file",

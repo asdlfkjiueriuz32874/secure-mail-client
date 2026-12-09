@@ -167,6 +167,7 @@
     "allow-save-draft",
     "allow-delete-draft",
     "allow-export-attachment",
+    "allow-open-attachment",
     "allow-list-keys",
     "allow-import-keys-text",
     "allow-import-keys-file",

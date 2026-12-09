@@ -24,6 +24,9 @@
     htmlDefault = false,
     labels = [],
     onRemoveLabel,
+    onOpen,
+    answered = false,
+    forwarded = false,
   }: {
     result: ReadResult;
     onExport?: (index: number) => Promise<ExportResult>;
@@ -46,6 +49,11 @@
     labels?: { keyword: string; name: string; color: string | null }[];
     /** Label von der Nachricht entfernen. */
     onRemoveLabel?: (keyword: string) => void;
+    /** Anhang im Standardprogramm öffnen (#153; nach Bestätigung). */
+    onOpen?: (index: number) => Promise<void>;
+    /** Beantwortet bzw. weitergeleitet (#152). */
+    answered?: boolean;
+    forwarded?: boolean;
   } = $props();
 
   // Autocrypt: nur Anzeige; übernommen wird erst nach „Prüfen …“ und
@@ -135,7 +143,8 @@
   const recipients = $derived(v ? [...splitRecipients(v.to), ...splitRecipients(v.cc)] : []);
 
   // Speichern in zwei Schritten: erst Hinweis, dann ausdrückliche Bestätigung.
-  let confirmIndex = $state<number | null>(null);
+  // Bestätigung je Anhang: Speichern oder Öffnen (AGENTS.md §8).
+  let confirm = $state<{ index: number; kind: "save" | "open" } | null>(null);
   let exportMsg = $state("");
   let exportErr = $state("");
 
@@ -149,7 +158,21 @@
     } catch (e) {
       exportErr = typeof e === "string" ? e : "Speichern fehlgeschlagen.";
     } finally {
-      confirmIndex = null;
+      confirm = null;
+    }
+  }
+
+  async function doOpen(index: number) {
+    if (!onOpen) return;
+    exportMsg = "";
+    exportErr = "";
+    try {
+      await onOpen(index);
+      exportMsg = "Im Standardprogramm geöffnet.";
+    } catch (e) {
+      exportErr = typeof e === "string" ? e : "Öffnen fehlgeschlagen.";
+    } finally {
+      confirm = null;
     }
   }
 </script>
@@ -262,6 +285,12 @@
     <header class="head">
       <div class="avatar" aria-hidden="true">{initials(v.from)}</div>
       <div class="who">
+        {#if answered || forwarded}
+          <p class="marks" data-testid="nachricht-markierung">
+            {#if answered}<span><Icon name="reply" size="s" />Beantwortet</span>{/if}
+            {#if forwarded}<span><Icon name="forward" size="s" />Weitergeleitet</span>{/if}
+          </p>
+        {/if}
         <div>
           <strong>{senderName(v.from)}</strong> <span class="addr">{emailOf(v.from)}</span>
           {#if onSaveContact && addressOf(v.from)}
@@ -327,34 +356,74 @@
         <h2 class="sr-only">Anhänge ({v.attachments.length})</h2>
         <ul>
           {#each v.attachments as a (a.index)}
-            <li class="card">
+            <li class="card" data-testid="anhang">
               <span class="type t-{fileBadge(a.name, a.mime).toLowerCase()}" aria-hidden="true">{fileBadge(a.name, a.mime)}</span>
-              <span class="meta">
+              <span class="meta" id={`anhang-${a.index}`} title={a.name}>
                 <span class="name">{a.name}</span>
                 <span class="sub">
                   {a.mime === "text/html" && a.name === "Nachricht.html" ? "HTML-Fassung als Datei" : size(a.size)}
                 </span>
               </span>
-              {#if onImportCalendar && isCalendarAttachment(a.name, a.mime)}
-                <button type="button" class="small" onclick={() => onImportCalendar(a.index)} data-testid="als-termin">
-                  <Icon name="calendarPlus" size="s" />Als Termin importieren
-                </button>
-              {/if}
-              {#if onExport}
-                {#if confirmIndex === a.index}
-                  <div class="confirm" role="alertdialog" aria-label="Anhang speichern">
-                    <p>
-                      Dieser Anhang wurde nicht auf Schadsoftware geprüft. Beim Speichern entsteht eine
-                      unverschlüsselte Kopie außerhalb des Tresors. Öffne ihn nur, wenn du dem Absender vertraust.
-                    </p>
-                    <div class="actions">
-                      <button type="button" class="small" onclick={() => doExport(a.index)}>Ungeprüft speichern …</button>
-                      <button type="button" class="small secondary" onclick={() => (confirmIndex = null)}>Abbrechen</button>
-                    </div>
-                  </div>
-                {:else}
-                  <button type="button" class="small secondary" onclick={() => (confirmIndex = a.index)}>Speichern …</button>
+              <span class="abtns">
+                {#if onImportCalendar && isCalendarAttachment(a.name, a.mime)}
+                  <button
+                    type="button"
+                    class="iconbtn"
+                    title="Als Termin importieren"
+                    aria-describedby={`anhang-${a.index}`}
+                    onclick={() => onImportCalendar(a.index)}
+                    data-testid="als-termin"
+                  ><Icon name="calendarPlus" size="s" /><span class="sr-only">Als Termin importieren</span></button>
                 {/if}
+                {#if onOpen}
+                  <button
+                    type="button"
+                    class="iconbtn"
+                    title={a.openable ? "Im Standardprogramm öffnen …" : "Dieser Dateityp lässt sich nur speichern"}
+                    aria-describedby={`anhang-${a.index}`}
+                    disabled={!a.openable}
+                    aria-expanded={confirm?.index === a.index && confirm.kind === "open"}
+                    onclick={() => {
+                      if (a.openable) confirm = { index: a.index, kind: "open" };
+                    }}
+                    data-testid="anhang-oeffnen"
+                  ><Icon name="open" size="s" /><span class="sr-only">Öffnen …</span></button>
+                {/if}
+                {#if onExport}
+                  <button
+                    type="button"
+                    class="iconbtn"
+                    title="Speichern …"
+                    aria-describedby={`anhang-${a.index}`}
+                    aria-expanded={confirm?.index === a.index && confirm.kind === "save"}
+                    onclick={() => (confirm = { index: a.index, kind: "save" })}
+                    data-testid="anhang-speichern"
+                  ><Icon name="download" size="s" /><span class="sr-only">Speichern …</span></button>
+                {/if}
+              </span>
+              {#if confirm?.index === a.index && confirm.kind === "save" && onExport}
+                <div class="confirm" role="alertdialog" aria-label="Anhang speichern">
+                  <p>
+                    Dieser Anhang wurde nicht auf Schadsoftware geprüft. Beim Speichern entsteht eine
+                    unverschlüsselte Kopie außerhalb des Tresors. Öffne ihn nur, wenn du dem Absender vertraust.
+                  </p>
+                  <div class="actions">
+                    <button type="button" class="small" onclick={() => doExport(a.index)}>Ungeprüft speichern …</button>
+                    <button type="button" class="small secondary" onclick={() => (confirm = null)}>Abbrechen</button>
+                  </div>
+                </div>
+              {:else if confirm?.index === a.index && confirm.kind === "open" && onOpen}
+                <div class="confirm" role="alertdialog" aria-label="Anhang öffnen">
+                  <p>
+                    Dieser Anhang wurde nicht auf Schadsoftware geprüft. Zum Öffnen im Standardprogramm entsteht
+                    eine unverschlüsselte Kopie in einem Ordner der App; sie wird beim Sperren und Beenden gelöscht.
+                    Öffne ihn nur, wenn du dem Absender vertraust.
+                  </p>
+                  <div class="actions">
+                    <button type="button" class="small" onclick={() => doOpen(a.index)} data-testid="anhang-oeffnen-ja">Ungeprüft öffnen</button>
+                    <button type="button" class="small secondary" onclick={() => (confirm = null)}>Abbrechen</button>
+                  </div>
+                </div>
               {/if}
             </li>
           {/each}
@@ -463,6 +532,19 @@
   }
   .message > :global(*) {
     flex: none;
+  }
+  /* Beantwortet/Weitergeleitet (#152), oberhalb von „Von“. */
+  .marks {
+    display: flex;
+    gap: var(--sp-3);
+    margin: 0 0 2px;
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+  }
+  .marks span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
   }
   .message > .bodyarea {
     flex: 1 1 auto;
@@ -656,26 +738,60 @@
     flex-wrap: wrap;
     gap: var(--sp-2);
   }
+  /* Kompakte Anhänge (#153): Kennung, Name/Größe, Symbolknöpfe. */
   .card {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--sp-2) var(--sp-3);
-    padding: var(--sp-2) var(--sp-3);
+    gap: var(--sp-1) var(--sp-2);
+    padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-2);
     border: 1px solid var(--line);
-    border-radius: var(--radius-l);
-    min-width: 240px;
+    border-radius: var(--radius-m);
+    min-width: 0;
     max-width: 100%;
   }
+  .abtns {
+    display: inline-flex;
+    gap: 2px;
+    flex: none;
+  }
+  .iconbtn {
+    all: unset;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: var(--radius-s);
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .iconbtn:hover:not(:disabled) {
+    color: var(--accent);
+    background: var(--bg-hover);
+  }
+  .iconbtn:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+  .iconbtn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .iconbtn[aria-expanded="true"] {
+    color: var(--accent);
+    background: var(--bg-hover);
+  }
   .type {
-    width: 30px;
-    height: 36px;
-    border-radius: 4px;
+    width: 26px;
+    height: 26px;
+    flex: none;
+    border-radius: 3px;
     display: flex;
     align-items: flex-end;
     justify-content: center;
-    padding-bottom: 4px;
-    font-size: 8px;
+    padding-bottom: 3px;
+    font-size: 7px;
     font-weight: 700;
     color: #fff; /* Dateityp-Kennungen: feste Farben, Weiß darauf ≥ 4,5:1 */
     background: #6e6e73;
@@ -697,11 +813,15 @@
     display: grid;
     flex: 1;
     min-width: 0;
+    max-width: 220px;
+    line-height: 1.25;
   }
   .name {
     font-size: var(--fs-s);
     font-weight: 500;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .sub {
     font-size: var(--fs-xs);

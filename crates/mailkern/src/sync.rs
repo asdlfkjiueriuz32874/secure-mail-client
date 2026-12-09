@@ -217,6 +217,57 @@ pub async fn push_seen<D: Db>(session: &mut ImapSession, account: &str, db: &D) 
             sent += chunk.len();
         }
     }
+    sent += push_marks(session, account, db).await?;
+    Ok(sent)
+}
+
+/// Sendet vorgemerkte Markierungen „Beantwortet“/„Weitergeleitet“ (#152,
+/// `UID STORE +FLAGS.SILENT`). Lehnt der Server eine Markierung ab (z. B.
+/// keine eigenen Schlüsselwörter erlaubt), bleibt sie nur lokal und die
+/// Vormerkung verfällt; der Abgleich läuft weiter.
+async fn push_marks<D: Db>(session: &mut ImapSession, account: &str, db: &D) -> Result<usize> {
+    use async_imap::error::Error as E;
+    let mut sent = 0;
+    for (folder, name) in db.run(|c| store::folders_with_pending_flags(c, account))? {
+        let (known, items) = db.run(|c| store::pending_flags(c, account, folder))?;
+        if items.is_empty() {
+            continue;
+        }
+        let mbox = session.select(&name).await.map_err(imap_err)?;
+        if mbox.uid_validity.is_none() || mbox.uid_validity != known {
+            db.run(|c| store::drop_flags_pending(c, account, folder))?;
+            continue;
+        }
+        // Je Kombination von Markierungen ein Befehl.
+        let mut groups: std::collections::BTreeMap<String, Vec<u32>> = Default::default();
+        for (uid, f) in items {
+            // Nur bekannte Markierungen (Spalte wird nur vom Kern gesetzt).
+            let f: Vec<&str> = f
+                .split_whitespace()
+                .filter(|x| *x == "\\Answered" || *x == "$Forwarded")
+                .collect();
+            groups.entry(f.join(" ")).or_default().push(uid);
+        }
+        for (flags, uids) in groups {
+            for chunk in uids.chunks(500) {
+                if !flags.is_empty() {
+                    let r: std::result::Result<Vec<Fetch>, E> = match session
+                        .uid_store(uid_set(chunk), format!("+FLAGS.SILENT ({flags})"))
+                        .await
+                    {
+                        Ok(st) => st.try_collect().await,
+                        Err(e) => Err(e),
+                    };
+                    match r {
+                        Ok(_) => sent += chunk.len(),
+                        Err(E::No(_) | E::Bad(_)) => {}
+                        Err(e) => return Err(imap_err(e)),
+                    }
+                }
+                db.run(|c| store::clear_flags_pending(c, account, folder, chunk))?;
+            }
+        }
+    }
     Ok(sent)
 }
 

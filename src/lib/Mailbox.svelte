@@ -1340,6 +1340,11 @@
             onExport={at && openId !== null
               ? (index) => api.exportAttachment(at!.accountId, openId!, index)
               : undefined}
+            onOpen={at && openId !== null
+              ? (index) => api.openAttachment(at!.accountId, openId!, index)
+              : undefined}
+            answered={openRow?.answered ?? false}
+            forwarded={openRow?.forwarded ?? false}
             onSaveContact={(name, email) => (saveContact = { name, email })}
             onImportCalendar={at && openId !== null
               ? (index) => (importIcs = { accountId: at!.accountId, messageId: openId!, index })

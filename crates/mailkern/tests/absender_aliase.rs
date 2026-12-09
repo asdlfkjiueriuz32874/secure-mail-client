@@ -300,7 +300,8 @@ async fn senden_ueber_anderes_konto_mit_alias() {
             c,
             &alice.id,
             std::slice::from_ref(&out),
-            Some((&alice.id, draft))
+            Some((&alice.id, draft)),
+            None
         ))
         .is_err()
     );
@@ -312,6 +313,7 @@ async fn senden_ueber_anderes_konto_mit_alias() {
                 &alice.id,
                 std::slice::from_ref(&out),
                 Some((&bert.id, draft)),
+                None,
             )
         })
         .unwrap();
