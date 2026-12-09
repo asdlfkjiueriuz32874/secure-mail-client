@@ -995,7 +995,16 @@
       }
     });
     void loadSyncInfo();
+    // Konten in den Einstellungen geändert oder umsortiert (#150).
+    const accountsChanged = () =>
+      void guard(async () => {
+        const next = await api.listAccounts();
+        for (const a of next) if (!folders[a.id]) await loadFolders(a.id);
+        accounts = next;
+      });
+    window.addEventListener(api.ACCOUNTS_CHANGED, accountsChanged);
     return () => {
+      window.removeEventListener(api.ACCOUNTS_CHANGED, accountsChanged);
       dwell.cancel();
       void unlisten.then((f) => f());
     };

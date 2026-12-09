@@ -178,6 +178,22 @@
     }
   }
 
+  // Reihenfolge wie bei den Regeln (#150); Seitenleiste und gemeinsamer
+  // Posteingang folgen über das Fensterereignis.
+  async function move(id: string, up: boolean) {
+    await run(async () => {
+      // Die automatische Kontofarbe hängt an der Stelle in der Liste: vor
+      // dem Umsortieren als feste Farbe übernehmen, damit sie bleibt.
+      for (const [i, a] of accounts.entries()) {
+        if (!colorKeys[a.id]) colorKeys = await api.accountColorSet(a.id, accountColorKey(i, null));
+      }
+      await api.reorderAccount(id, up);
+      await load();
+      window.dispatchEvent(new Event(api.ACCOUNTS_CHANGED));
+      info = "Reihenfolge geändert.";
+    });
+  }
+
   async function run(action: () => Promise<void>) {
     busy = true;
     error = "";
@@ -295,7 +311,7 @@
   <div class="md-list">
     <h2 class="sr-only">Konten</h2>
     <ul class="accounts" aria-label="Konten">
-      {#each accounts as a (a.id)}
+      {#each accounts as a, i (a.id)}
         <li>
           <button
             type="button"
@@ -307,6 +323,16 @@
             <span class="av" aria-hidden="true">{a.name.slice(0, 1).toUpperCase()}</span>
             <span class="txt"><b>{a.name}</b><small>{a.email}</small></span>
           </button>
+          {#if accounts.length > 1}
+            <span class="order">
+              <button type="button" class="iconbtn" aria-label={`${a.name} nach oben`} disabled={busy || i === 0} onclick={() => move(a.id, true)} data-testid="konto-hoch">
+                <Icon name="chevronUp" size="s" />
+              </button>
+              <button type="button" class="iconbtn" aria-label={`${a.name} nach unten`} disabled={busy || i === accounts.length - 1} onclick={() => move(a.id, false)} data-testid="konto-runter">
+                <Icon name="chevronDown" size="s" />
+              </button>
+            </span>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -534,6 +560,18 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+  }
+  ul.accounts li {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  ul.accounts .acc {
+    flex: 1;
+    min-width: 0;
+  }
+  .order {
+    display: flex;
   }
   ul.accounts {
     list-style: none;

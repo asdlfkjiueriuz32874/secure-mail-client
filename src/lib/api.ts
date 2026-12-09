@@ -130,6 +130,10 @@ export const accountSyncSinceSet = (accountId: string, months: number | null) =>
   invoke<number | null>("account_sync_since_set", { accountId, months });
 export const SYNC_MONTH_CHOICES = [1, 3, 6, 12, 24, 36] as const;
 export const deleteAccount = (id: string) => invoke<void>("delete_account", { id });
+/** Konto in der Liste nach oben/unten (#150). */
+export const reorderAccount = (id: string, up: boolean) => invoke<void>("reorder_account", { id, up });
+/** Ereignis im Fenster, wenn sich Konten oder ihre Reihenfolge ändern. */
+export const ACCOUNTS_CHANGED = "smc:accounts";
 /** Ändert ein Konto. `password` nur bei neuem Passwort oder geändertem Server, Port oder Benutzernamen. */
 export const updateAccount = (id: string, input: AccountInput, password: string | null) =>
   invoke<Account>("update_account", { id, input, password });
