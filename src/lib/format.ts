@@ -303,6 +303,22 @@ export function pickSender<S extends { accountId: string; email: string; alias: 
   return senders.find((s) => s.accountId === opts.account && !s.alias) ?? senders[0] ?? null;
 }
 
+/** Feature 46: Welches Element nach dem Entfernen gewählt wird. `order` ist
+ *  die angezeigte Reihenfolge. Das erste verbleibende Element nach der
+ *  letzten entfernten Position; gibt es keines, das neue letzte Element;
+ *  `null`, wenn nichts übrig bleibt oder nichts davon angezeigt war. */
+export function nextAfterRemoval(order: readonly number[], removed: readonly number[]): number | null {
+  const gone = new Set(removed);
+  let last = -1;
+  order.forEach((id, i) => {
+    if (gone.has(id)) last = i;
+  });
+  if (last < 0) return null;
+  for (let i = last + 1; i < order.length; i++) if (!gone.has(order[i]!)) return order[i]!;
+  for (let i = order.length - 1; i >= 0; i--) if (!gone.has(order[i]!)) return order[i]!;
+  return null;
+}
+
 /** Text zum Status eines Eintrags im Postausgang. */
 export function outboxLabel(status: string, sentCopy: boolean): string {
   switch (status) {

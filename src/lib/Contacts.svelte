@@ -1,9 +1,9 @@
 <script lang="ts">
   // Kontakte: Seitenleiste (Adressbücher je DAV-Konto) | Liste (A–Z, Filter)
   // | Zieh-Griff | Kontaktbereich. Raster und Breite wie bei Mail.
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import * as api from "./api";
-  import { initials } from "./format";
+  import { initials, nextAfterRemoval } from "./format";
   import { prefs, LIST_DEFAULT, LIST_MAX, LIST_MIN } from "./prefs.svelte";
   import ContactPanel from "./ContactPanel.svelte";
   import DavSidebar from "./DavSidebar.svelte";
@@ -133,6 +133,11 @@
     deleting = true;
     error = "";
     const ids = marked;
+    // Feature 46: danach das Element nach der letzten gelöschten Position.
+    const next = nextAfterRemoval(
+      shown.map((c) => c.id),
+      ids,
+    );
     let queued = 0;
     const failed: string[] = [];
     for (const id of ids) {
@@ -149,7 +154,22 @@
     if (failed.length) error = `${failed.length} Kontakte nicht gelöscht: ${failed[0]}`;
     else if (queued) notice = `Server nicht erreichbar: ${queued} Löschungen sind vorgemerkt und werden automatisch gesendet.`;
     await load();
-    listEl?.querySelector<HTMLElement>('[role="option"]')?.focus();
+    await selectAfter(next);
+  }
+
+  /** Feature 46: nächsten Kontakt wählen, fokussieren und sichtbar machen. */
+  async function selectAfter(next: number | null) {
+    if (next !== null && shown.some((c) => c.id === next)) {
+      anchor = next;
+      selected = { kind: "item", id: next };
+      await tick();
+      const el = listEl?.querySelector<HTMLElement>(`[data-id="${next}"]`);
+      el?.focus();
+      el?.scrollIntoView?.({ block: "nearest" });
+    } else {
+      await tick();
+      listEl?.querySelector<HTMLElement>('[role="option"]')?.focus();
+    }
   }
 
   function key(e: KeyboardEvent) {
@@ -328,6 +348,15 @@
       void load();
     }}
     oncancel={() => (selected = null)}
+    ondeleted={(id) => {
+      notice = "";
+      const next = nextAfterRemoval(
+        shown.map((c) => c.id),
+        [id],
+      );
+      selected = null;
+      void load().then(() => selectAfter(next));
+    }}
   />
   {/if}
 </div>
