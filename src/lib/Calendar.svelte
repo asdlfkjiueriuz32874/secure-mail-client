@@ -2,7 +2,7 @@
   // Kalender: Seitenleiste (Kalender je DAV-Konto) | Monats- oder
   // Wochenansicht | Terminbereich (Ansehen, Bearbeiten, Konflikt).
   // Termine kommen aus dem Tresor; Zeiten in Ortszeit des Systems.
-  import { onMount } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import * as api from "./api";
   import {
     WEEKDAYS,
@@ -24,6 +24,7 @@
   import Icon from "./Icon.svelte";
   import type { Mode } from "./ModeSwitch.svelte";
   import { collectionColor } from "./davcolors";
+  import { nextAfterRemoval } from "./format";
 
   let {
     onmode,
@@ -138,9 +139,21 @@
     return placed;
   }
 
+  // Feature 47: aktuelle Zeit, minütlich (auf die volle Minute) und nach
+  // Ruhezustand/Fensterwechsel aktualisiert. Ortszeit des Systems; die
+  // Linie steht an der Wanduhrzeit (wie die Stundenbeschriftung).
+  const readNow = () => now();
+  let clock = $state(readNow());
+  const nowMinutes = $derived(clock.getHours() * 60 + clock.getMinutes());
+  const nowTop = $derived((nowMinutes / 60) * HOUR);
+
   let weekScroll = $state<HTMLDivElement | null>(null);
   $effect(() => {
-    if (view !== "month" && weekScroll) weekScroll.scrollTop = 7 * HOUR - 12;
+    if (view === "month" || !weekScroll) return;
+    void days;
+    // Heute sichtbar: zur aktuellen Zeit scrollen, sonst 7 Uhr.
+    const top = untrack(() => (days.some((d) => sameDay(d, today)) ? Math.max(0, nowTop - 2 * HOUR) : 7 * HOUR - 12));
+    weekScroll.scrollTop = top;
   });
 
   // Neuer Termin ohne Uhrzeit (Knopf, Monatsansicht): nächste volle Stunde
@@ -226,6 +239,21 @@
   let eventPanel = $state<{ requestDelete: () => void } | null>(null);
 
   onMount(() => {
+    clock = now();
+    const tickClock = () => (clock = now());
+    let every: ReturnType<typeof setInterval> | undefined;
+    const first = setTimeout(
+      () => {
+        tickClock();
+        every = setInterval(tickClock, 60_000);
+      },
+      60_000 - (now().getTime() % 60_000),
+    );
+    const wake = () => {
+      if (document.visibilityState !== "hidden") tickClock();
+    };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
     cursor = startOfDay(now());
     void loadAll();
     const un = api.onDavSync((e) => {
@@ -236,10 +264,41 @@
       if (e.state === "error" && e.message) error = e.message;
       if (e.state === "done") void loadAll();
     });
-    return () => void un.then((f) => f());
+    return () => {
+      clearTimeout(first);
+      clearInterval(every);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+      void un.then((f) => f());
+    };
   });
 
-  const today = $derived(startOfDay(now()));
+  // Beim Wechsel von Ansicht oder Zeitraum: Zeit neu lesen.
+  $effect(() => {
+    void view;
+    void cursor;
+    untrack(() => (clock = now()));
+  });
+
+  /** Feature 46: Nach dem Löschen den nächsten Termin der Ansicht (zeitlich
+   *  danach, sonst den letzten) öffnen und fokussieren. */
+  async function afterDelete(id: number) {
+    notice = "";
+    const order = [...new Set([...events].sort((a, b) => a.start - b.start || a.itemId - b.itemId).map((e) => e.itemId))];
+    const next = nextAfterRemoval(order, [id]);
+    panel = null;
+    await loadAll();
+    const ev = next === null ? undefined : events.find((e) => e.itemId === next);
+    if (!ev) return;
+    panel = { kind: "item", id: ev.itemId, occ: ev.recurring ? ev : undefined };
+    await tick();
+    const el = document.querySelector<HTMLElement>(`.main [data-item="${ev.itemId}"]`);
+    el?.focus();
+    el?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  const today = $derived(startOfDay(clock));
+  const todayShown = $derived(view !== "month" && days.some((d) => sameDay(d, today)));
 </script>
 
 <svelte:window onkeydown={shortcut} />
@@ -313,6 +372,7 @@
                   <button
                     type="button"
                     class="chip"
+                    data-item={ev.itemId}
                     class:allday={ev.allDay}
                     class:sel={panel?.kind === "item" && panel.id === ev.itemId}
                     style:--cal-color={colorOf(ev.collectionId)}
@@ -349,7 +409,7 @@
               >
               <div class="alld">
                 {#each eventsOn(d).filter((e) => e.allDay) as ev (`${ev.itemId}-${ev.start}`)}
-                  <button type="button" class="chip allday" style:--cal-color={colorOf(ev.collectionId)} onclick={() => (panel = { kind: "item", id: ev.itemId, occ: ev.recurring ? ev : undefined })}>
+                  <button type="button" class="chip allday" data-item={ev.itemId} style:--cal-color={colorOf(ev.collectionId)} onclick={() => (panel = { kind: "item", id: ev.itemId, occ: ev.recurring ? ev : undefined })}>
                     <span class="n">{ev.title || "(ohne Titel)"}</span>
                   </button>
                 {/each}
@@ -359,7 +419,10 @@
         </div>
         <div class="wbody" bind:this={weekScroll}>
           <div class="hours" style:--hour={`${HOUR}px`}>
-            {#each hours as h (h)}<span class="hl">{String(h).padStart(2, "0")}:00</span>{/each}
+            {#each hours as h (h)}<span class="hl" class:near={todayShown && Math.abs(h * 60 - nowMinutes) < 12}>{String(h).padStart(2, "0")}:00</span>{/each}
+            {#if todayShown}
+              <span class="nowlabel" style:top={`${nowTop}px`} data-testid="jetzt-zeit"><span class="sr-only">Aktuelle Zeit</span>{" "}{hm(nowMinutes)}</span>
+            {/if}
           </div>
           {#each days as d (d.getTime())}
             <!-- Maus: Klick/Ziehen legt an; Tastatur: Datumsknopf im Kopf oder „Neuer Termin“ -->
@@ -384,10 +447,15 @@
                   {hm(sweepRange.start)} – {hm(sweepRange.end)}
                 </div>
               {/if}
+              {#if sameDay(d, today)}
+                <!-- Feature 47: aktuelle Zeit (Text steht in der Stundenspalte) -->
+                <div class="nowline" style:top={`${nowTop}px`} aria-hidden="true" data-testid="jetzt-linie"></div>
+              {/if}
               {#each lanes(eventsOn(d), d) as p (`${p.e.itemId}-${p.e.start}`)}
                 <button
                   type="button"
                   class="block"
+                  data-item={p.e.itemId}
                   class:short={p.height < 34}
                   class:sel={panel?.kind === "item" && panel.id === p.e.itemId}
                   style:--cal-color={colorOf(p.e.collectionId)}
@@ -423,6 +491,7 @@
         panel = id === null ? null : { kind: "item", id };
         void loadAll();
       }}
+      ondeleted={(id) => void afterDelete(id)}
     />
   {/if}
 </div>
@@ -662,8 +731,47 @@
     grid-template-columns: 52px repeat(var(--cols, 7), minmax(0, 1fr));
   }
   .hours {
+    position: relative;
     display: grid;
     grid-auto-rows: var(--hour);
+  }
+  /* Feature 47: aktuelle Zeit. Über den Terminen, nicht anklickbar. */
+  .nowlabel {
+    position: absolute;
+    right: var(--sp-2);
+    z-index: 3;
+    transform: translateY(-50%);
+    padding: 0 2px;
+    background: var(--bg-content);
+    color: var(--now);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+    pointer-events: none;
+  }
+  .hl.near {
+    visibility: hidden;
+  }
+  .nowline {
+    position: absolute;
+    left: 0;
+    right: 0;
+    z-index: 3;
+    height: 2px;
+    margin-top: -1px;
+    background: var(--now);
+    pointer-events: none;
+  }
+  .nowline::before {
+    content: "";
+    position: absolute;
+    left: -5px;
+    top: -4px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--now);
   }
   .hl {
     font-size: var(--fs-xs);

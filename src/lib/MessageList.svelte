@@ -5,7 +5,7 @@
   // Mit Suchbegriff zeigt die Liste Treffer der lokalen Suche (Mailbox
   // führt die Suche aus) mit Fundort und Ausschnitt.
   import type * as api from "./api";
-  import { labelName, listDate, listSubject, senderName, snippetParts } from "./format";
+  import { labelName, listDate, listSubject, nextAfterRemoval, senderName, snippetParts } from "./format";
   import { tick, untrack, type Snippet } from "svelte";
   import Icon from "./Icon.svelte";
   import { labelColor } from "./davcolors";
@@ -355,6 +355,15 @@
   let listEl = $state<HTMLUListElement | null>(null);
   let searchEl = $state<HTMLInputElement | null>(null);
 
+  /** Feature 46: Nachricht, die nach dem Entfernen von `ids` gewählt wird
+   *  (in Anzeigereihenfolge, auch bei Konversationen). */
+  export function nextAfter(ids: number[]): number | null {
+    return nextAfterRemoval(
+      visible.map((m) => m.id),
+      ids,
+    );
+  }
+
   /** Fokus zurück in die Liste (gewählte oder erste Nachricht). Auch von
    *  außen nutzbar, z. B. nach dem Senden. */
   export function focusList() {
@@ -605,8 +614,8 @@
         <span class="from">{senderName(m.from)}{#if many}<span class="count" data-testid="konversation-anzahl">{ci!.group.rest.length + 1}<span class="sr-only"> Nachrichten in der Konversation{ci!.group.unread > 0 ? `, ${ci!.group.unread} ungelesen` : ""}</span></span>{/if}</span>
         <span class="date">{listDate(m.date)}</span>
         <span class="subj">
-          {#if m.answered}<span class="mark" data-testid="beantwortet"><Icon name="reply" size="s" label="beantwortet" /></span>{/if}
-          {#if m.forwarded}<span class="mark" data-testid="weitergeleitet"><Icon name="forward" size="s" label="weitergeleitet" /></span>{/if}
+          {#if m.answered}<span class="mark" title="Beantwortet" data-testid="beantwortet"><Icon name="reply" size="s" label="beantwortet" /></span>{/if}
+          {#if m.forwarded}<span class="mark" title="Weitergeleitet" data-testid="weitergeleitet"><Icon name="forward" size="s" label="weitergeleitet" /></span>{/if}
           {#if m.encrypted}<Icon name="lock" size="s" label="verschlüsselt" />{/if}
           {#if m.hasAttachments}<Icon name="clip" size="s" label="Anhang" />{/if}
           <span class="subj-text">{listSubject(m.subject)}</span>

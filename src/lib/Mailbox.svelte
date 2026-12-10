@@ -766,6 +766,8 @@
     }
     const { accountId, folderId } = at;
     const id = openId;
+    // Feature 46: danach die nächste Nachricht wählen.
+    const next = listRef?.nextAfter([id]) ?? null;
     deleting = true;
     error = "";
     try {
@@ -775,6 +777,7 @@
       openId = null;
       reading = null;
       remember();
+      await selectAfter(next);
       await loadFolders(accountId);
     } catch (e) {
       error = api.errorText(e);
@@ -788,11 +791,10 @@
   let marked = $state<number[]>([]);
   let confirmMany = $state(false);
 
-  /** Nach dem Entfernen: Fokus auf die nächste verbleibende Zeile. */
-  async function focusAfter(ids: number[]) {
-    const idx = messages.findIndex((m) => ids.includes(m.id));
-    const rest = messages.filter((m) => !ids.includes(m.id));
-    messages = rest;
+  /** Feature 46: Nach dem Entfernen die nächste Nachricht (in
+   *  Anzeigereihenfolge) wählen, öffnen, fokussieren und sichtbar machen. */
+  async function focusAfter(ids: number[], next = listRef?.nextAfter(ids) ?? null) {
+    messages = messages.filter((m) => !ids.includes(m.id));
     hits = hits.filter((m) => !ids.includes(m.id));
     marked = [];
     if (openId !== null && ids.includes(openId)) {
@@ -800,10 +802,22 @@
       reading = null;
       remember();
     }
+    await selectAfter(next);
+  }
+
+  async function selectAfter(next: number | null) {
     await tick();
-    const next = rest[Math.min(Math.max(idx, 0), rest.length - 1)];
-    if (next) document.querySelector<HTMLElement>(`[role="option"][data-id="${next.id}"]`)?.focus();
-    else listRef?.focusList();
+    const row = next === null ? undefined : rows.find((m) => m.id === next);
+    if (!row) {
+      listRef?.focusList();
+      return;
+    }
+    const opening = open(row);
+    await tick();
+    const el = document.querySelector<HTMLElement>(`[role="option"][data-id="${row.id}"], [role="treeitem"][data-id="${row.id}"]`);
+    el?.focus();
+    el?.scrollIntoView?.({ block: "nearest" });
+    await opening;
   }
 
   /** Löschen wäre endgültig (Papierkorb selbst oder Konto ohne Papierkorb). */
@@ -824,11 +838,12 @@
         confirmMany = true;
         return;
       }
+      const next = listRef?.nextAfter(ids) ?? null;
       deleting = true;
       error = "";
       try {
         for (const g of groups) await api.deleteMessages(g.accountId, g.folderId, g.ids, permanentAt(g));
-        await focusAfter(ids);
+        await focusAfter(ids, next);
         for (const g of groups) await loadFolders(g.accountId);
       } catch (e) {
         error = api.errorText(e);
@@ -846,11 +861,12 @@
       confirmMany = true;
       return;
     }
+    const next = listRef?.nextAfter(ids) ?? null;
     deleting = true;
     error = "";
     try {
       await api.deleteMessages(sel.accountId, sel.folderId, ids, permanentHere);
-      await focusAfter(ids);
+      await focusAfter(ids, next);
       await loadFolders(sel.accountId);
     } catch (e) {
       error = api.errorText(e);

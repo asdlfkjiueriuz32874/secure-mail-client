@@ -13,6 +13,7 @@
     books,
     oncompose,
     onchanged,
+    ondeleted,
     oncancel,
     onnotice = () => {},
   }: {
@@ -21,6 +22,9 @@
     books: api.DavCollection[];
     oncompose: (address: string) => void;
     onchanged: (id: number | null) => void;
+    /** Feature 46: Kontakt gelöscht (die Ansicht wählt das nächste Element);
+     *  ohne Angabe wie `onchanged(null)`. */
+    ondeleted?: (id: number) => void;
     oncancel: () => void;
     onnotice?: (msg: string) => void;
   } = $props();
@@ -220,8 +224,10 @@
     busy = true;
     error = "";
     try {
-      const o = await api.davDeleteItem(item.id);
-      onchanged(null);
+      const id = item.id;
+      const o = await api.davDeleteItem(id);
+      if (ondeleted) ondeleted(id);
+      else onchanged(null);
       if (o === "queued") onnotice("Server nicht erreichbar: Das Löschen ist vorgemerkt und wird automatisch gesendet.");
     } catch (e) {
       error = api.errorText(e);
