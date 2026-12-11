@@ -574,6 +574,10 @@ export const trayAvailable = () => invoke<boolean>("tray_available");
 /** HTML-Fassung standardmäßig anzeigen (Feature 31, Standard aus). */
 export const htmlDefaultGet = () => invoke<boolean>("html_default_get");
 export const htmlDefaultSet = (on: boolean) => invoke<boolean>("html_default_set", { on });
+/** Standardansicht des Kalenders (#157), im Tresor. */
+export type CalendarView = "month" | "week" | "day";
+export const calendarViewGet = () => invoke<CalendarView>("calendar_view_get");
+export const calendarViewSet = (view: CalendarView) => invoke<CalendarView>("calendar_view_set", { view });
 /** Vorbelegung aus einem mailto-Link (im Kern geprüft). */
 export interface MailtoDraft {
   to: string;

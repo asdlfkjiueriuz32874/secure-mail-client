@@ -36,6 +36,6 @@ describe("Version im Einstellungsfuß", () => {
     render(Settings, { autoLockMinutes: 15 });
     await Promise.resolve();
     expect(screen.queryByTestId("version")).toBeNull();
-    expect(screen.getAllByRole("tab").length).toBe(8);
+    expect(screen.getAllByRole("tab").length).toBe(9);
   });
 });

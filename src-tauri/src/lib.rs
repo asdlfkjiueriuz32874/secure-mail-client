@@ -640,6 +640,8 @@ pub fn run() {
             ui::ui_selection_set,
             ui::html_default_get,
             ui::html_default_set,
+            ui::calendar_view_get,
+            ui::calendar_view_set,
             ui::read_after_get,
             ui::read_after_set,
             ui::conversation_view_get,

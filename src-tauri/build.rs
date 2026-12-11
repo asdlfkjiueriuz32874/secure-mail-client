@@ -63,6 +63,8 @@ const COMMANDS: &[&str] = &[
     "ui_selection_set",
     "html_default_get",
     "html_default_set",
+    "calendar_view_get",
+    "calendar_view_set",
     "read_after_get",
     "read_after_set",
     "conversation_view_get",

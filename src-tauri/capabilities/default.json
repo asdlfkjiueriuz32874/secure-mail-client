@@ -69,6 +69,8 @@
     "allow-ui-selection-set",
     "allow-html-default-get",
     "allow-html-default-set",
+    "allow-calendar-view-get",
+    "allow-calendar-view-set",
     "allow-read-after-get",
     "allow-read-after-set",
     "allow-conversation-view-get",
