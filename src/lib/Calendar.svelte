@@ -41,6 +41,13 @@
 
   type View = "month" | "week" | "day";
   let view = $state<View>("month");
+  // #157: Standardansicht aus den Einstellungen; ein Wechsel vor dem Laden
+  // hat Vorrang.
+  let viewChosen = false;
+  function setView(v: View) {
+    viewChosen = true;
+    view = v;
+  }
   let cursor = $state<Date>(startOfDay(new Date()));
   let accounts = $state<api.DavAccount[]>([]);
   let collections = $state<api.DavCollection[]>([]);
@@ -239,6 +246,14 @@
   let eventPanel = $state<{ requestDelete: () => void } | null>(null);
 
   onMount(() => {
+    api.calendarViewGet().then(
+      (v) => {
+        if (!viewChosen && (v === "month" || v === "week" || v === "day")) view = v;
+      },
+      () => {
+        // Ohne Einstellung: Monat.
+      },
+    );
     clock = now();
     const tickClock = () => (clock = now());
     let every: ReturnType<typeof setInterval> | undefined;
@@ -331,9 +346,9 @@
         </button>
       </div>
       <div class="seg" role="radiogroup" aria-label="Ansicht">
-        <button type="button" role="radio" aria-checked={view === "month"} onclick={() => (view = "month")}>Monat</button>
-        <button type="button" role="radio" aria-checked={view === "week"} onclick={() => (view = "week")}>Woche</button>
-        <button type="button" role="radio" aria-checked={view === "day"} onclick={() => (view = "day")}>Tag</button>
+        <button type="button" role="radio" aria-checked={view === "month"} onclick={() => setView("month")}>Monat</button>
+        <button type="button" role="radio" aria-checked={view === "week"} onclick={() => setView("week")}>Woche</button>
+        <button type="button" role="radio" aria-checked={view === "day"} onclick={() => setView("day")}>Tag</button>
       </div>
     </div>
 
@@ -385,7 +400,7 @@
                   </button>
                 {/each}
                 {#if list.length > 3}
-                  <button type="button" class="more" onclick={() => { cursor = d; view = "week"; }}>+{list.length - 3} weitere</button>
+                  <button type="button" class="more" onclick={() => { cursor = d; setView("week"); }}>+{list.length - 3} weitere</button>
                 {/if}
               </div>
             {/each}

@@ -247,9 +247,80 @@ pub fn html_default_set(state: State<'_, Arc<AppState>>, on: bool) -> CmdResult<
     Ok(on)
 }
 
+/// Standardansicht des Kalenders (#157): Monat, Woche oder Tag (Tresor).
+const CALENDAR_VIEW_KEY: &str = "calendar.default_view";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CalendarView {
+    #[default]
+    Month,
+    Week,
+    Day,
+}
+
+impl CalendarView {
+    fn as_str(self) -> &'static str {
+        match self {
+            CalendarView::Month => "month",
+            CalendarView::Week => "week",
+            CalendarView::Day => "day",
+        }
+    }
+}
+
+/// Gespeicherter Wert, nur wenn zulässig; sonst Monat.
+fn calendar_view_from(v: Option<&str>) -> CalendarView {
+    match v.map(str::trim) {
+        Some("week") => CalendarView::Week,
+        Some("day") => CalendarView::Day,
+        _ => CalendarView::Month,
+    }
+}
+
+#[tauri::command]
+pub fn calendar_view_get(state: State<'_, Arc<AppState>>) -> CmdResult<CalendarView> {
+    let v = db(&state)?
+        .run(|c| store::get_setting(c, CALENDAR_VIEW_KEY))
+        .map_err(|e| e.to_string())?;
+    Ok(calendar_view_from(v.as_deref()))
+}
+
+/// Unbekannte Werte lehnt schon die Deserialisierung ab.
+#[tauri::command]
+pub fn calendar_view_set(
+    state: State<'_, Arc<AppState>>,
+    view: CalendarView,
+) -> CmdResult<CalendarView> {
+    db(&state)?
+        .run(|c| store::set_setting(c, CALENDAR_VIEW_KEY, view.as_str()))
+        .map_err(|e| e.to_string())?;
+    Ok(view)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kalenderansicht_nur_zulaessige_werte() {
+        assert_eq!(calendar_view_from(None), CalendarView::Month);
+        assert_eq!(calendar_view_from(Some("month")), CalendarView::Month);
+        assert_eq!(calendar_view_from(Some("week")), CalendarView::Week);
+        assert_eq!(calendar_view_from(Some(" day ")), CalendarView::Day);
+        for bad in ["", "Week", "year", "agenda", "1", "monthly"] {
+            assert_eq!(calendar_view_from(Some(bad)), CalendarView::Month, "{bad}");
+        }
+        for v in [CalendarView::Month, CalendarView::Week, CalendarView::Day] {
+            assert_eq!(calendar_view_from(Some(v.as_str())), v);
+            let json = serde_json::to_string(&v).unwrap();
+            assert_eq!(json, format!("\"{}\"", v.as_str()));
+            assert_eq!(serde_json::from_str::<CalendarView>(&json).unwrap(), v);
+        }
+        for bad in ["\"year\"", "\"Month\"", "1", "null", "\"\""] {
+            assert!(serde_json::from_str::<CalendarView>(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn verweildauer_nur_zulaessige_werte() {

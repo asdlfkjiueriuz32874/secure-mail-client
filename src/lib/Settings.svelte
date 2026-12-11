@@ -11,7 +11,10 @@
   import ReadSettings from "./ReadSettings.svelte";
   import ConversationSettings from "./ConversationSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
-  // Einstellungen als Dialog mit Reitern: Konten, Schlüssel, Sicherheit, Relay, Darstellung.
+  import CalendarSettings from "./CalendarSettings.svelte";
+  import ContactSettings from "./ContactSettings.svelte";
+  // Einstellungen als Dialog mit Reitern: Konten, Kalender, Kontakte,
+  // Schlüssel, Mitteilungen, Sicherheit, Relay, Regeln, Darstellung.
   import { onMount } from "svelte";
   import * as api from "./api";
   import Accounts from "./Accounts.svelte";
@@ -24,10 +27,13 @@
 
   let props: { autoLockMinutes: number; onclose?: () => void; initialTab?: Tab } = $props();
 
-  type Tab = "konten" | "kalender" | "schluessel" | "mitteilungen" | "sicherheit" | "relay" | "regeln" | "darstellung";
+  type Tab = "konten" | "kalender" | "kontakte" | "schluessel" | "mitteilungen" | "sicherheit" | "relay" | "regeln" | "darstellung";
   const TABS: { id: Tab; label: string; icon: string }[] = [
     { id: "konten", label: "Konten", icon: "user" },
-    { id: "kalender", label: "Kalender & Kontakte", icon: "calendar" },
+    // #157: eigene Reiter für Kalender und Kontakte. Die Kalender- und
+    // Kontaktkonten (CalDAV/CardDAV) stehen im Reiter Kalender.
+    { id: "kalender", label: "Kalender", icon: "calendar" },
+    { id: "kontakte", label: "Kontakte", icon: "contacts" },
     { id: "schluessel", label: "Schlüssel", icon: "key" },
     { id: "mitteilungen", label: "Mitteilungen", icon: "bell" },
     { id: "sicherheit", label: "Sicherheit", icon: "lock" },
@@ -133,7 +139,19 @@
       {#if tab === "konten"}
         <Accounts />
       {:else if tab === "kalender"}
+        <section class="calview" aria-labelledby="kalender-ansicht-titel"><CalendarSettings /></section>
         <DavAccounts />
+      {:else if tab === "kontakte"}
+        <div class="cards">
+          <section class="card" aria-labelledby="kontakte-titel">
+            <ContactSettings
+              ongoto={() => {
+                tab = "kalender";
+                dialog?.querySelector<HTMLElement>("#tab-kalender")?.focus();
+              }}
+            />
+          </section>
+        </div>
       {:else if tab === "mitteilungen"}
         <Notifications />
       {:else if tab === "schluessel"}
@@ -283,7 +301,7 @@
     flex-direction: column;
     align-items: center;
     gap: 3px;
-    min-width: 88px;
+    min-width: 80px;
     padding: 6px 10px;
     box-sizing: border-box;
     border-radius: var(--radius-s);
@@ -323,6 +341,11 @@
     overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
+  }
+  .calview {
+    flex: none;
+    padding: var(--sp-3) var(--sp-5);
+    border-bottom: 1px solid var(--line);
   }
   .cards {
     padding: var(--sp-5) var(--sp-6) var(--sp-6);

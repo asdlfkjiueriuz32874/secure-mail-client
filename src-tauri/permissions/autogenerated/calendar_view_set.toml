@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-calendar-view-set"
+description = "Enables the calendar_view_set command without any pre-configured scope."
+commands.allow = ["calendar_view_set"]
+
+[[permission]]
+identifier = "deny-calendar-view-set"
+description = "Denies the calendar_view_set command without any pre-configured scope."
+commands.deny = ["calendar_view_set"]
