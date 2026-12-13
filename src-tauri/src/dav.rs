@@ -820,6 +820,63 @@ pub async fn dav_delete_item(
     Ok(outcome)
 }
 
+/// Nur ein Vorkommen einer Serie löschen (#159): `EXDATE` im Termin, dann
+/// wie jede Änderung lokal sofort bzw. mit `If-Match` an den Server
+/// (vorgemerkt). Als Organisator mit Teilnehmern geht die geänderte Serie
+/// an alle (wie beim Bearbeiten eines Vorkommens).
+#[tauri::command]
+pub async fn dav_delete_occurrence(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    start: i64,
+    tz: Option<String>,
+) -> CmdResult<Outcome> {
+    let db = db(&state)?;
+    let item = db.run(|c| dstore::item(c, id)).map_err(kern)?;
+    if item.collection.kind != client::CollectionKind::Calendar {
+        return Err(kern(mailkern::Error::InvalidInput("Kein Termin")));
+    }
+    item.collection.require_writable().map_err(kern)?;
+    let local = ical::local_zone(tz.as_deref().unwrap_or_default());
+    let mut data = ical::delete_occurrence(&item.raw, start, &local, now()).map_err(kern)?;
+    let people = invite::people(&item.raw);
+    let own: Vec<String> = db
+        .run(|c| account::list(c))
+        .map_err(kern)?
+        .into_iter()
+        .map(|a| a.email)
+        .collect();
+    let org = people.organizer.as_ref().map(|o| o.email.clone());
+    let is_own = org
+        .as_ref()
+        .is_some_and(|o| own.iter().any(|x| dstore::normalize_email(x) == *o));
+    let mut mails = None;
+    if is_own && !people.attendees.is_empty() {
+        let list: Vec<String> = people.attendees.iter().map(|a| a.email.clone()).collect();
+        let acc = crate::invite::organizer_account(&db, org.as_deref(), None, item.collection.id)?;
+        let plan =
+            invite::plan_invites(Some(&item.raw), &data, &organizer(&acc), &list).map_err(kern)?;
+        mails = Some(
+            crate::invite::build_invites(
+                &db,
+                &acc,
+                &plan.data,
+                &plan.request_to,
+                &item.raw,
+                &plan.cancel_to,
+            )
+            .await?,
+        );
+        data = plan.data;
+    }
+    let outcome = update_in(&state, &db, &item, &data).await?;
+    if let Some(m) = mails {
+        crate::invite::queue_invites(&app, &state, &db, m)?;
+    }
+    Ok(outcome)
+}
+
 /// Konflikt lösen: eigene Fassung übernehmen (`keep_mine`) oder verwerfen.
 #[tauri::command]
 pub async fn dav_resolve_conflict(

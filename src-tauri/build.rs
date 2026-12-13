@@ -97,6 +97,7 @@ const COMMANDS: &[&str] = &[
     "dav_save_contact",
     "dav_contact_key_import",
     "dav_delete_item",
+    "dav_delete_occurrence",
     "dav_resolve_conflict",
     "dav_set_sync_interval",
     "dav_discard_pending",

@@ -296,18 +296,24 @@
   });
 
   /** Feature 46: Nach dem Löschen den nächsten Termin der Ansicht (zeitlich
-   *  danach, sonst den letzten) öffnen und fokussieren. */
-  async function afterDelete(id: number) {
+   *  danach, sonst den letzten) öffnen und fokussieren. Mit `start` wurde nur
+   *  dieses Vorkommen einer Serie gelöscht (#159). */
+  async function afterDelete(id: number, start?: number) {
     notice = "";
-    const order = [...new Set([...events].sort((a, b) => a.start - b.start || a.itemId - b.itemId).map((e) => e.itemId))];
-    const next = nextAfterRemoval(order, [id]);
+    const sorted = [...events].sort((a, b) => a.start - b.start || a.itemId - b.itemId);
+    const gone = sorted.flatMap((e, i) => (e.itemId === id && (start === undefined || e.start === start) ? [i] : []));
+    const k = nextAfterRemoval(
+      sorted.map((_, i) => i),
+      gone,
+    );
+    const target = k === null ? undefined : sorted[k];
     panel = null;
     await loadAll();
-    const ev = next === null ? undefined : events.find((e) => e.itemId === next);
+    const ev = target && events.find((e) => e.itemId === target.itemId && e.start === target.start);
     if (!ev) return;
     panel = { kind: "item", id: ev.itemId, occ: ev.recurring ? ev : undefined };
     await tick();
-    const el = document.querySelector<HTMLElement>(`.main [data-item="${ev.itemId}"]`);
+    const el = document.querySelector<HTMLElement>(`.main [data-item="${ev.itemId}"][data-start="${ev.start}"]`);
     el?.focus();
     el?.scrollIntoView?.({ block: "nearest" });
   }
@@ -388,6 +394,7 @@
                     type="button"
                     class="chip"
                     data-item={ev.itemId}
+                    data-start={ev.start}
                     class:allday={ev.allDay}
                     class:sel={panel?.kind === "item" && panel.id === ev.itemId}
                     style:--cal-color={colorOf(ev.collectionId)}
@@ -424,7 +431,7 @@
               >
               <div class="alld">
                 {#each eventsOn(d).filter((e) => e.allDay) as ev (`${ev.itemId}-${ev.start}`)}
-                  <button type="button" class="chip allday" data-item={ev.itemId} style:--cal-color={colorOf(ev.collectionId)} onclick={() => (panel = { kind: "item", id: ev.itemId, occ: ev.recurring ? ev : undefined })}>
+                  <button type="button" class="chip allday" data-item={ev.itemId} data-start={ev.start} style:--cal-color={colorOf(ev.collectionId)} onclick={() => (panel = { kind: "item", id: ev.itemId, occ: ev.recurring ? ev : undefined })}>
                     <span class="n">{ev.title || "(ohne Titel)"}</span>
                   </button>
                 {/each}
@@ -471,6 +478,7 @@
                   type="button"
                   class="block"
                   data-item={p.e.itemId}
+                  data-start={p.e.start}
                   class:short={p.height < 34}
                   class:sel={panel?.kind === "item" && panel.id === p.e.itemId}
                   style:--cal-color={colorOf(p.e.collectionId)}
@@ -506,7 +514,7 @@
         panel = id === null ? null : { kind: "item", id };
         void loadAll();
       }}
-      ondeleted={(id) => void afterDelete(id)}
+      ondeleted={(id, start) => void afterDelete(id, start)}
     />
   {/if}
 </div>

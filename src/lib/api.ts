@@ -1170,6 +1170,10 @@ export const davSaveContact = (collectionId: number, id: number | null, contact:
 export const davContactKeyImport = (id: number, index: number) =>
   invoke<ImportOutcome>("dav_contact_key_import", { id, index });
 export const davDeleteItem = (id: number) => invoke<Outcome>("dav_delete_item", { id });
+/** Nur ein Vorkommen einer Serie löschen (#159). `start`: Beginn wie im
+ *  Kalender angezeigt; `tz`: Zeitzone des Systems (`localZone()`). */
+export const davDeleteOccurrence = (id: number, start: number, tz: string) =>
+  invoke<Outcome>("dav_delete_occurrence", { id, start, tz });
 export const davResolveConflict = (id: number, keepMine: boolean) =>
   invoke<Outcome>("dav_resolve_conflict", { id, keepMine });
 export const davSetSyncInterval = (id: string, minutes: number) =>
