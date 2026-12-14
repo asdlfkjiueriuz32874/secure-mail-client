@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dav-delete-occurrence"
+description = "Enables the dav_delete_occurrence command without any pre-configured scope."
+commands.allow = ["dav_delete_occurrence"]
+
+[[permission]]
+identifier = "deny-dav-delete-occurrence"
+description = "Denies the dav_delete_occurrence command without any pre-configured scope."
+commands.deny = ["dav_delete_occurrence"]

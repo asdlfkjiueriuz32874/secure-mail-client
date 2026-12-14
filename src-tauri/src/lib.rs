@@ -673,6 +673,7 @@ pub fn run() {
             dav::dav_save_contact,
             dav::dav_contact_key_import,
             dav::dav_delete_item,
+            dav::dav_delete_occurrence,
             dav::dav_resolve_conflict,
             dav::dav_set_sync_interval,
             dav::dav_discard_pending,

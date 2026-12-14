@@ -1846,6 +1846,65 @@ pub fn edit_series(
     Ok(write(&lines))
 }
 
+/// Ursprünglicher Beginn (RECURRENCE-ID) des Vorkommens, das der Kalender
+/// mit `start` zeigt (auch einer schon verschobenen Ausnahme). Fehlt das
+/// Vorkommen in der Serie: `NotFound`.
+fn occurrence_rid(current: &Event, start: i64, local: &TimeZone) -> Result<When> {
+    match current
+        .moved
+        .iter()
+        .find(|m| m.start.epoch(local) == start || m.recurrence_id.epoch(local) == start)
+    {
+        Some(m) => Ok(m.recurrence_id.clone()),
+        None => {
+            let (occ, _) = series(current, start, start + 1, local);
+            if !occ.iter().any(|o| o.start == start) {
+                return Err(Error::NotFound);
+            }
+            when_like(&current.start, start, local).ok_or(Error::Unparsable)
+        }
+    }
+}
+
+/// Löscht nur ein Vorkommen einer Serie (#159): `EXDATE` mit dem
+/// ursprünglichen Beginn (gleiche Form und Zeitzone wie `DTSTART`); eine
+/// Ausnahme (RECURRENCE-ID) dieses Vorkommens entfällt. Der Haupttermin
+/// bekommt neue `DTSTAMP`/`LAST-MODIFIED` und eine höhere `SEQUENCE`, damit
+/// Teilnehmer die Änderung übernehmen. `start`: Beginn des Vorkommens, wie
+/// der Kalender es zeigt.
+pub fn delete_occurrence(raw: &str, start: i64, local: &TimeZone, now: i64) -> Result<String> {
+    let current = event(raw)?;
+    if !current.recurring() {
+        return Err(invalid("Kein wiederkehrender Termin"));
+    }
+    let rid = occurrence_rid(&current, start, local)?;
+    let mut lines = parse(raw)?;
+    // Ausnahme dieses Vorkommens entfernen.
+    if let Some(r) = override_ranges(&lines).into_iter().find(|r| {
+        get(&own_lines(&lines, *r), "RECURRENCE-ID")
+            .and_then(When::parse)
+            .is_some_and(|w| w.epoch(local) == rid.epoch(local))
+    }) {
+        lines.drain(r.0..=r.1);
+    }
+    let m = master(&lines, true).ok_or(Error::Unparsable)?;
+    let mut ex = Line::new("EXDATE", &when_value(&rid));
+    if !matches!(rid, When::Utc(_)) {
+        ex.params = get(&own_lines(&lines, m), "DTSTART")
+            .map(|l| l.params.clone())
+            .unwrap_or_default();
+    }
+    // Direkt nach DTSTART des Haupttermins einfügen.
+    let at = own_lines(&lines, m)
+        .iter()
+        .find(|(_, l)| l.name == "DTSTART")
+        .map(|(i, _)| *i + 1)
+        .ok_or(Error::Unparsable)?;
+    lines.insert(at, ex);
+    touch(&mut lines, true, now).ok_or(Error::Unparsable)?;
+    Ok(write(&lines))
+}
+
 /// Ändert nur ein Vorkommen einer Serie (Ausnahme mit RECURRENCE-ID; eine
 /// vorhandene Ausnahme wird überschrieben). `start`: Beginn des Vorkommens,
 /// wie der Kalender es zeigt (auch einer schon verschobenen Ausnahme).
@@ -1864,21 +1923,7 @@ pub fn edit_occurrence(
     if current.all_day() != matches!(input.timing, Timing::AllDay { .. }) {
         return Err(invalid("Bei Serien lässt sich „ganztägig“ nicht umstellen"));
     }
-    // Ursprünglicher Beginn (RECURRENCE-ID) des Vorkommens.
-    let rid = match current
-        .moved
-        .iter()
-        .find(|m| m.start.epoch(local) == start || m.recurrence_id.epoch(local) == start)
-    {
-        Some(m) => m.recurrence_id.clone(),
-        None => {
-            let (occ, _) = series(&current, start, start + 1, local);
-            if !occ.iter().any(|o| o.start == start) {
-                return Err(Error::NotFound);
-            }
-            when_like(&current.start, start, local).ok_or(Error::Unparsable)?
-        }
-    };
+    let rid = occurrence_rid(&current, start, local)?;
     let mut lines = parse(raw)?;
     let m = master(&lines, true).ok_or(Error::Unparsable)?;
     let start_params = get(&own_lines(&lines, m), "DTSTART")

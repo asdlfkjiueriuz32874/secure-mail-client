@@ -600,8 +600,15 @@ pub fn plan_invites(
         Some(Ok(before)) => {
             let after = ical::event(data)?;
             let time = before.start != after.start || before.end != after.end;
+            // #159: Auch Änderungen an der Serie (Regel, ausgelassene oder
+            // geänderte Vorkommen) gehen an die Teilnehmer, sonst bliebe
+            // z. B. ein gelöschter Termin bei ihnen stehen.
+            let series = before.rrule != after.rrule
+                || before.exdates != after.exdates
+                || before.moved != after.moved;
             (
-                time || before.summary != after.summary
+                time || series
+                    || before.summary != after.summary
                     || before.location != after.location
                     || before.description != after.description,
                 time,

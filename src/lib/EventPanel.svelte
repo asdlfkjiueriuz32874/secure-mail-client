@@ -32,8 +32,9 @@
     /** Nach Speichern/Löschen: neue ID oder null (gelöscht). */
     onchanged: (id: number | null) => void;
     /** Feature 46: Termin gelöscht (die Ansicht wählt das nächste Element);
-     *  ohne Angabe wie `onchanged(null)`. */
-    ondeleted?: (id: number) => void;
+     *  mit `start` nur dieses Vorkommen einer Serie (#159). Ohne Angabe wie
+     *  `onchanged(null)` bzw. bei einem Vorkommen `onchanged(id)`. */
+    ondeleted?: (id: number, start?: number) => void;
     /** Hinweis an die Ansicht (z. B. Löschen vorgemerkt). */
     onnotice?: (msg: string) => void;
   } = $props();
@@ -44,6 +45,10 @@
   let error = $state("");
   let info = $state("");
   let confirmDelete = $state(false);
+  // #159: Löschen eines Serientermins: erst wählen, nur dieser Termin oder
+  // die ganze Serie; die Wahl ist die Bestätigung.
+  let askDelete = $state(false);
+  let deleteBox = $state<HTMLDivElement | null>(null);
 
   // Formular
   let summary = $state("");
@@ -220,6 +225,7 @@
   $effect(() => {
     confirmDelete = false;
     askScope = false;
+    askDelete = false;
     scope = "series";
     if (itemId !== null) {
       editing = false;
@@ -260,6 +266,7 @@
 
   function startEdit() {
     if (!item?.server || item.mine) return;
+    askDelete = false;
     if (item.server.recurring) {
       askScope = true;
       void tick().then(() => scopeBox?.querySelector<HTMLButtonElement>("button")?.focus());
@@ -392,10 +399,62 @@
 
   async function remove() {
     if (!item) return;
+    if (item.server?.recurring) {
+      if (askDelete) return;
+      askScope = false;
+      confirmDelete = false;
+      askDelete = true;
+      void tick().then(() => deleteBox?.querySelector<HTMLButtonElement>("button")?.focus());
+      return;
+    }
     if (!confirmDelete) {
       confirmDelete = true;
       return;
     }
+    await removeAll();
+  }
+
+  /** Nur dieses Vorkommen löschen (EXDATE im Kern). */
+  async function removeOccurrence() {
+    if (!item || !occurrence || !occEditable) return;
+    askDelete = false;
+    busy = true;
+    error = "";
+    try {
+      const id = item.id;
+      const start = occurrence.start;
+      const o = await api.davDeleteOccurrence(id, start, api.localZone());
+      if (ondeleted) ondeleted(id, start);
+      else {
+        onchanged(id);
+        await load(id);
+      }
+      if (o === "queued") onnotice("Server nicht erreichbar: Das Löschen ist vorgemerkt und wird automatisch gesendet.");
+    } catch (e) {
+      // load() leert die Meldung; daher danach setzen.
+      const msg = api.errorText(e);
+      await load(item.id);
+      error = msg;
+    } finally {
+      busy = false;
+    }
+  }
+
+  function cancelDelete() {
+    askDelete = false;
+    void tick().then(() => document.querySelector<HTMLElement>('[data-testid="termin-loeschen"]')?.focus());
+  }
+
+  function escDelete(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      cancelDelete();
+    }
+  }
+
+  async function removeAll() {
+    if (!item) return;
+    askDelete = false;
     busy = true;
     error = "";
     try {
@@ -405,8 +464,10 @@
       else onchanged(null);
       if (o === "queued") onnotice("Server nicht erreichbar: Das Löschen ist vorgemerkt und wird automatisch gesendet.");
     } catch (e) {
-      error = api.errorText(e);
+      // load() leert die Meldung; daher danach setzen.
+      const msg = api.errorText(e);
       await load(item.id);
+      error = msg;
     } finally {
       busy = false;
       confirmDelete = false;
@@ -451,8 +512,10 @@
       await load(id);
       info = api.outcomeText(o);
     } catch (e) {
-      error = api.errorText(e);
+      // load() leert die Meldung; daher danach setzen.
+      const msg = api.errorText(e);
       await load(item.id);
+      error = msg;
     } finally {
       busy = false;
     }
@@ -477,8 +540,9 @@
       <button
         type="button"
         class="iconbtn"
-        class:danger={confirmDelete}
+        class:danger={confirmDelete || askDelete}
         disabled={busy}
+        aria-expanded={item.server?.recurring ? askDelete : undefined}
         onclick={remove}
         title="Löschen"
         data-testid="termin-loeschen"
@@ -508,6 +572,23 @@
       <p class="warning" role="status">
         Termin wirklich löschen? Er wird auch auf dem Server gelöscht.{ownInvite ? " Alle Teilnehmer erhalten eine Absage per E-Mail." : ""} Erneut auf den Papierkorb klicken.
       </p>
+    {/if}
+
+    {#if askDelete && !editing}
+      <div class="scope" role="group" aria-labelledby="serie-loeschen-frage" bind:this={deleteBox} data-testid="serie-loeschen-frage">
+        <p id="serie-loeschen-frage" class="v-title">Wiederkehrenden Termin löschen</p>
+        <div class="actions">
+          {#if occEditable}
+            <button type="button" class="danger" onclick={removeOccurrence} onkeydown={escDelete} data-testid="nur-diesen-loeschen">Nur diesen Termin löschen ({occLabel})</button>
+          {/if}
+          <button type="button" class="danger" class:secondary={occEditable} onclick={removeAll} onkeydown={escDelete} data-testid="serie-loeschen">Ganze Serie löschen</button>
+          <button type="button" class="secondary" onclick={cancelDelete} onkeydown={escDelete}>Abbrechen</button>
+        </div>
+        <p class="hint">
+          {#if occurrence?.partial}Diese Wiederholung lässt sich nur mit der ganzen Serie löschen.{:else if !occEditable}Einen einzelnen Termin wählst du im Kalender aus.{:else}Nur dieser Termin entfällt; die übrigen Termine der Serie bleiben.{/if}
+          {ownInvite ? " Alle Teilnehmer erhalten die Änderung per E-Mail (bei der ganzen Serie eine Absage)." : ""}
+        </p>
+      </div>
     {/if}
 
     {#if askScope && !editing}
