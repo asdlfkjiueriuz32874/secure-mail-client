@@ -33,6 +33,11 @@
 
   const parts = $derived(recipientParts(value));
   let inputEl = $state<HTMLInputElement | null>(null);
+
+  /** Fokus ins Eingabefeld (#163: neue Nachricht beginnt im Feld „An“). */
+  export function focus() {
+    inputEl?.focus();
+  }
   let focused = $state(false);
   // Ohne Fokus erscheint auch der letzte Eintrag als Chip (z. B. Entwurf).
   const shown = $derived(!focused && parts.rest.trim() ? [...parts.done, parts.rest.trim()] : parts.done);

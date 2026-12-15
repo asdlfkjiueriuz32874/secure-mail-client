@@ -18,12 +18,15 @@
     content,
     onchange,
     label = "Nachrichtentext",
+    autofocus = false,
   }: {
     /** Anfangsinhalt (HTML). Spätere Änderungen von außen werden nicht übernommen. */
     content: string;
     /** Nach jeder Änderung: HTML und Textfassung. */
     onchange: (html: string, text: string) => void;
     label?: string;
+    /** #163: Nach dem Anlegen den Cursor an den Anfang setzen (Antworten). */
+    autofocus?: boolean;
   } = $props();
 
   let host: HTMLDivElement;
@@ -68,6 +71,7 @@
       },
     });
     onchange(editor.getHTML(), editor.getText({ blockSeparator: "\n\n" }));
+    if (autofocus) editor.commands.focus("start");
   });
 
   onDestroy(() => {
@@ -208,22 +212,32 @@
   .wrap:focus-within {
     border-color: var(--focus);
   }
-  /* Schwebende, pillenförmige Leiste über dem Text (Variante B). */
+  /* #163: Pillenförmige Leiste genau auf der oberen Linie des Felds
+     (halb darüber, halb darin), leicht grau. Das Feld rückt um die halbe
+     Leistenhöhe nach unten, der Text beginnt unter der Leiste. */
+  .wrap {
+    --tb-h: 34px;
+    position: relative;
+    margin-top: calc(var(--tb-h) / 2);
+  }
   .toolbar {
-    position: sticky;
-    top: var(--sp-1);
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translate(-50%, -50%);
     z-index: 2;
-    justify-self: center;
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     justify-content: center;
     gap: 2px;
-    margin: var(--sp-2) var(--sp-2) 0;
+    max-width: calc(100% - 2 * var(--sp-2));
+    box-sizing: border-box;
+    height: var(--tb-h);
     padding: 2px var(--sp-2);
-    border: 1px solid var(--line);
+    border: 1px solid var(--line-strong);
     border-radius: var(--radius-pill);
-    background: var(--bg-window);
-    box-shadow: var(--shadow-s);
+    background: var(--bg-sidebar);
+    overflow-x: auto;
   }
   .tb {
     all: unset;
@@ -257,6 +271,7 @@
     background: var(--line);
   }
   .linkbar {
+    margin-top: calc(var(--tb-h) / 2);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -271,7 +286,11 @@
     flex-basis: 100%;
     margin: 0;
   }
+  .linkbar + .host {
+    padding-top: 0;
+  }
   .host {
+    padding-top: calc(var(--tb-h) / 2);
     min-height: 220px;
     max-height: 55vh;
     overflow: auto;

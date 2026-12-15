@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import * as api from "./api";
   import {
     fingerprint,
@@ -47,6 +47,8 @@
   let html = $state("");
   let editorInit = $state("<p></p>");
   let editorKey = $state(0);
+  // #163: Wo der Cursor beim Öffnen steht (einmalig, nicht nach „Nur Text“).
+  let startIn = $state<"body" | "to" | null>(null);
   $effect.pre(() => {
     to = initial.to;
     cc = initial.cc;
@@ -66,11 +68,18 @@
         format = "html";
         // Antwort: leerer Absatz oben, darunter Einleitung und Zitat als
         // Blockzitat (aus dem Textteil der Originalnachricht, maskiert).
+        // #163: Auch eine neue Nachricht mit Signatur beginnt mit einer
+        // freien Zeile („\n\n-- \nSignatur“; textToHtml verwirft führende
+        // Leerzeilen).
         editorInit =
-          initial.replyTo !== null || initial.forwardOf !== null
+          initial.replyTo !== null || initial.forwardOf !== null || /^\s*\n/.test(initial.body)
             ? `<p></p>${textToHtml(initial.body.trimStart())}`
             : textToHtml(initial.body);
       }
+      // #163: Cursor-Start. Steht schon ein Empfänger fest (Antwort,
+      // mailto-Link, Entwurf), oben im Text; sonst (neue Nachricht,
+      // Weiterleitung) im Feld „An“.
+      startIn = initial.to.trim() !== "" ? "body" : "to";
       html = format === "html" ? editorInit : "";
       editorKey++;
     });
@@ -98,6 +107,22 @@
   });
   let busy = $state(false);
   let error = $state("");
+  let toInput = $state<{ focus: () => void } | null>(null);
+  let textArea = $state<HTMLTextAreaElement | null>(null);
+  $effect(() => {
+    const where = startIn;
+    if (where === null) return;
+    void tick().then(() => {
+      if (where === "to") toInput?.focus();
+      else if (format === "text" && textArea) {
+        textArea.focus();
+        textArea.setSelectionRange(0, 0);
+        textArea.scrollTop = 0;
+      }
+      // HTML: der Editor setzt den Cursor selbst (autofocus).
+      startIn = null;
+    });
+  });
 
   // #152: Absender „Von“ aus allen Konten und Aliasen. Entwurf, Anhänge und
   // Bezug bleiben im Konto des Schreibfensters; gesendet wird über das Konto
@@ -439,7 +464,7 @@
         </p>
       {/if}
     {/if}
-    <RecipientInput label="An" bind:value={to} placeholder="name@example.org" testid="feld-an" chips>
+    <RecipientInput bind:this={toInput} label="An" bind:value={to} placeholder="name@example.org" testid="feld-an" chips>
       {#snippet trailing()}
         <button
           type="button"
@@ -482,6 +507,7 @@
     {#key editorKey}
       <HtmlEditor
         content={editorInit}
+        autofocus={startIn === "body"}
         onchange={(h, t) => {
           html = h;
           body = t;
@@ -489,7 +515,7 @@
       />
     {/key}
   {:else}
-    <textarea bind:value={body} rows="14" aria-label="Text" data-testid="text-eingabe"></textarea>
+    <textarea bind:this={textArea} bind:value={body} rows="14" aria-label="Text" data-testid="text-eingabe"></textarea>
   {/if}
   <!-- Unter dem Textbereich (Rückmeldung Andreas, Issue #89). -->
   <label class="check plainswitch" data-testid="nur-text-zeile">
