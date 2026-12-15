@@ -11,6 +11,8 @@ mod html;
 mod hwtoken_cmd;
 mod invite;
 mod keys;
+/// Linux-Umgebung für WebKitGTK (#161); öffentlich für `main`.
+pub mod linux_env;
 mod mail;
 mod mailto;
 mod notify;
