@@ -17,6 +17,7 @@ mod mail;
 mod mailto;
 mod notify;
 mod outbox;
+mod reactions;
 mod relay;
 mod tray;
 mod ui;
@@ -628,6 +629,8 @@ pub fn run() {
             outbox::resend_outbox,
             outbox::discard_outbox,
             outbox::reply_info,
+            reactions::message_reactions,
+            reactions::react_to_message,
             outbox::check_recipients,
             ui::ui_preferences_get,
             mailto::mailto_take,

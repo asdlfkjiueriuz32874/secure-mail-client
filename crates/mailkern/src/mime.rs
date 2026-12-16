@@ -35,6 +35,8 @@ pub struct Summary {
     /// Text für den Suchindex (höchstens [`MAX_SEARCH_TEXT`]); leer bei
     /// verschlüsselten Nachrichten.
     pub search_text: String,
+    /// Reaktion nach RFC 9078 (#165); nur bei unverschlüsselten Nachrichten.
+    pub reaction: Option<crate::reactions::Incoming>,
 }
 
 /// Höchstlänge des indizierten Texts je Nachricht in Bytes.
@@ -75,7 +77,7 @@ pub struct View {
     pub attachments: Vec<AttachmentInfo>,
 }
 
-fn parse(raw: &[u8]) -> Result<Message<'_>> {
+pub(crate) fn parse(raw: &[u8]) -> Result<Message<'_>> {
     if raw.len() > MAX_MESSAGE {
         return Err(Error::MessageTooLarge);
     }
@@ -149,7 +151,13 @@ pub fn summarize(raw: &[u8]) -> Result<Summary> {
         }
         (preview_of(&body[..cut]), clean_body(&body[..end]).0)
     };
+    let reaction = if encrypted {
+        None
+    } else {
+        crate::reactions::incoming(&m)
+    };
     Ok(Summary {
+        reaction,
         search_text,
         preview,
         encrypted,
@@ -383,7 +391,7 @@ fn emails(a: Option<&Address<'_>>) -> Vec<String> {
     .unwrap_or_default()
 }
 
-fn msg_id(s: &str) -> Option<String> {
+pub(crate) fn msg_id(s: &str) -> Option<String> {
     let s = clean_header(s);
     if s.is_empty() || s.len() > 900 || !s.is_ascii() || s.contains(' ') {
         return None;
