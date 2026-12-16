@@ -1036,6 +1036,8 @@
         if (api.needsPassword(e.message) && askPassword === null) askPassword = e.accountId;
       }
       if (e.state === "done") void loadSyncInfo();
+      // Reaktionen (#165): neue eingegangen oder eigene angenommen (der
+      // Versand stößt einen Abgleich an, nachdem die Annahme vermerkt ist).
       if (e.state === "done" && (openAt ?? selected)?.accountId === e.accountId) void loadReactions();
       if (e.state === "done") {
         void guard(async () => {
@@ -1048,10 +1050,6 @@
       }
     });
     void loadSyncInfo();
-    // Eigene Reaktion angenommen oder abgelehnt (#165).
-    const unlistenOutbox = api.onOutbox((accountId) => {
-      if ((openAt ?? selected)?.accountId === accountId) void loadReactions();
-    });
     // Konten in den Einstellungen geändert oder umsortiert (#150).
     const accountsChanged = () =>
       void guard(async () => {
@@ -1064,7 +1062,6 @@
       window.removeEventListener(api.ACCOUNTS_CHANGED, accountsChanged);
       dwell.cancel();
       void unlisten.then((f) => f());
-      void unlistenOutbox.then((f) => f());
     };
   });
 </script>
