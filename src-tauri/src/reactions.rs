@@ -7,7 +7,8 @@
 //! (Reaktion auf eine verschlüsselte Nachricht nur verschlüsselt).
 //! `x-ms-reactions: disallow` verbietet die Reaktion. Gesendet wird über
 //! den Postausgang; die eigene Reaktion gilt erst nach Annahme durch den
-//! SMTP-Server.
+//! SMTP-Server. Dann wird die Originalnachricht wie bei einer Antwort als
+//! beantwortet markiert (Pfeil in der Liste, #167).
 
 use std::sync::Arc;
 
@@ -116,7 +117,7 @@ pub async fn react_to_message(
     .map_err(|_| "Interner Fehler.".to_owned())?
     .map_err(kern)?;
     let ids = db
-        .run(|c| reactions::enqueue(c, &acc.id, &items, &target, &emoji))
+        .run(|c| reactions::enqueue(c, &acc.id, &items, &target, &emoji, message_id))
         .map_err(kern)?;
     crate::outbox::start_sending(&app, state.inner(), acc);
     ids.first()
