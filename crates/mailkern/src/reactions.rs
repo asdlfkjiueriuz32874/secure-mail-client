@@ -350,12 +350,17 @@ pub fn list(conn: &Connection, account: &str, message: i64) -> Result<Vec<Reacti
 /// Legt eine Reaktion im Postausgang ab und kennzeichnet die Aufträge in
 /// derselben Transaktion (vor dem Versand; sonst könnte die Annahme vor der
 /// Kennzeichnung eintreffen und die eigene Reaktion fehlen).
+///
+/// `original` ist die lokale Nummer der Nachricht, auf die reagiert wird:
+/// Wie bei einer Antwort wird sie nach der Annahme als beantwortet
+/// markiert (`\Answered`, Pfeil in der Liste; #167).
 pub fn enqueue(
     conn: &Connection,
     account: &str,
     items: &[crate::send::Outgoing],
     target: &str,
     emoji: &str,
+    original: i64,
 ) -> Result<Vec<i64>> {
     let tx = conn.unchecked_transaction()?;
     let ids = items
@@ -363,6 +368,12 @@ pub fn enqueue(
         .map(|o| crate::send::enqueue(&tx, account, o))
         .collect::<Result<Vec<_>>>()?;
     tag_outbox(&tx, &ids, target, emoji)?;
+    for id in &ids {
+        tx.execute(
+            "UPDATE outbox SET mark_message = ?2, mark_flag = ?3 WHERE id = ?1",
+            params![id, original, crate::send::Mark::Answered.flag()],
+        )?;
+    }
     tx.commit()?;
     Ok(ids)
 }
