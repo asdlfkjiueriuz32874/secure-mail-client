@@ -81,6 +81,10 @@ pub(crate) async fn process(app: &AppHandle, state: &AppState, account_id: &str)
         for id in ids {
             let r = crate::cancellable(state, send::deliver(&db, &acc, &smtp_pw, &state.trust, id))
                 .await;
+            if matches!(r, Ok(send::Status::Accepted)) {
+                // Eigene Reaktion (#165) erst nach Annahme vermerken.
+                let _ = db.run(|c| mailkern::reactions::apply_accepted(c, &acc.id, id));
+            }
             emit();
             if matches!(r, Ok(send::Status::Accepted)) {
                 // Original ist markiert (beim Senden); Markierung an den
@@ -309,6 +313,15 @@ pub(crate) fn queue_and_send(
     let ids = db
         .run(|c| send::enqueue_with_draft(c, &acc.id, items, draft, mark))
         .map_err(kern)?;
+    start_sending(app, state, acc);
+    ids.first()
+        .copied()
+        .ok_or_else(|| "Interner Fehler.".to_owned())
+}
+
+/// Stößt den Versand des Kontos im Hintergrund an und meldet den
+/// geänderten Postausgang.
+pub(crate) fn start_sending(app: &AppHandle, state: &Arc<AppState>, acc: Account) {
     let st = Arc::clone(state);
     let app2 = app.clone();
     let account_id = acc.id.clone();
@@ -318,9 +331,6 @@ pub(crate) fn queue_and_send(
         crate::mail::sync_soon(&app2, &acc.id);
     });
     let _ = app.emit(EVENT_OUTBOX, OutboxEvent { account_id });
-    ids.first()
-        .copied()
-        .ok_or_else(|| "Interner Fehler.".to_owned())
 }
 
 #[tauri::command]

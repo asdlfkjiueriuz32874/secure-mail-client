@@ -291,10 +291,21 @@ pub fn insert_messages(
             ],
         )?;
         if added == 1 {
+            let rowid = tx.last_insert_rowid();
+            // Reaktion (#165) an der Originalnachricht vermerken.
+            if let Some(r) = &summary.reaction {
+                crate::reactions::record_incoming(
+                    &tx,
+                    account,
+                    rowid,
+                    r,
+                    summary.date.or(m.internal_date),
+                )?;
+            }
             // Suchindex in derselben Transaktion (nie für verschlüsselte Inhalte).
             crate::search::index_message(
                 &tx,
-                tx.last_insert_rowid(),
+                rowid,
                 &summary.subject,
                 &summary.from,
                 &summary.to,

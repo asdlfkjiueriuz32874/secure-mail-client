@@ -23,6 +23,7 @@ pub mod labels;
 pub mod mailto;
 pub mod mime;
 pub mod openpgp;
+pub mod reactions;
 pub mod relay;
 pub mod remove;
 pub mod rules;

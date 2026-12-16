@@ -419,6 +419,37 @@ export const listMessages = (accountId: string, folderId: number, offset = 0, li
   invoke<MessageRow[]>("list_messages", { accountId, folderId, offset, limit });
 export const readMessage = (accountId: string, messageId: number) =>
   invoke<ReadResult>("read_message", { accountId, messageId });
+// ---------------------------------------------------------------- Reaktionen (#165)
+
+/** Wählbare Reaktionen (wie Outlook). Der Kern nimmt nur diese an. */
+export const REACTIONS: readonly { emoji: string; label: string }[] = [
+  { emoji: "👍", label: "Gefällt mir" },
+  { emoji: "❤️", label: "Herz" },
+  { emoji: "🎉", label: "Feiern" },
+  { emoji: "😆", label: "Lachen" },
+  { emoji: "😮", label: "Überrascht" },
+  { emoji: "😢", label: "Traurig" },
+];
+export interface Reaction {
+  emoji: string;
+  /** „Name <adresse>“ bzw. nur die Adresse. */
+  from: string;
+  own: boolean;
+  /** Eigene Reaktion, vom Server noch nicht angenommen. */
+  pending: boolean;
+  date: number | null;
+}
+export interface Reactions {
+  /** Reagieren möglich (Message-ID, Antwortadresse, kein `x-ms-reactions: disallow`). */
+  allowed: boolean;
+  items: Reaction[];
+}
+export const messageReactions = (accountId: string, messageId: number) =>
+  invoke<Reactions>("message_reactions", { accountId, messageId });
+/** Reaktion an den Absender (über den Postausgang). */
+export const reactToMessage = (accountId: string, messageId: number, emoji: string) =>
+  invoke<number>("react_to_message", { accountId, messageId, emoji });
+
 export const onSync = (cb: (e: SyncEvent) => void): Promise<UnlistenFn> =>
   listen<SyncEvent>("abgleich", (e) => cb(e.payload));
 

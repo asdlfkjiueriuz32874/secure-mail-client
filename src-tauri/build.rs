@@ -56,6 +56,8 @@ const COMMANDS: &[&str] = &[
     "resend_outbox",
     "discard_outbox",
     "reply_info",
+    "message_reactions",
+    "react_to_message",
     "check_recipients",
     "ui_preferences_get",
     "ui_preferences_set",

@@ -11,6 +11,8 @@
   import { isCalendarAttachment, type ExportResult, type HtmlView, type ReadResult } from "./api";
   import { addressOf, emailOf, fileBadge, fingerprint, fullDate, initials, senderName, size, splitRecipients } from "./format";
   import Icon from "./Icon.svelte";
+  import Reaktionen from "./Reaktionen.svelte";
+  import type { Reactions } from "./api";
 
   let {
     result,
@@ -27,6 +29,8 @@
     onOpen,
     answered = false,
     forwarded = false,
+    reactions = null,
+    onReact,
   }: {
     result: ReadResult;
     onExport?: (index: number) => Promise<ExportResult>;
@@ -54,6 +58,10 @@
     /** Beantwortet bzw. weitergeleitet (#152). */
     answered?: boolean;
     forwarded?: boolean;
+    /** Reaktionen (#165) und ob reagiert werden darf. */
+    reactions?: Reactions | null;
+    /** Mit einem Emoji reagieren (geht an den Absender). */
+    onReact?: (emoji: string) => Promise<void>;
   } = $props();
 
   // Autocrypt: nur Anzeige; übernommen wird erst nach „Prüfen …“ und
@@ -349,6 +357,9 @@
     </header>
 
     <h1 class="subject">{v.subject || "(kein Betreff)"}</h1>
+    {#if reactions}
+      <Reaktionen items={reactions.items} allowed={reactions.allowed && !c?.decryptError} {onReact} />
+    {/if}
 
     {#if htmlError}<p class="notice warn" role="alert">{htmlError}</p>{/if}
     {#if v.attachments.length > 0}

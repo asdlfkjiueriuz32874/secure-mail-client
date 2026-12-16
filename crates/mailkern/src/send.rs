@@ -123,6 +123,21 @@ struct Parsed {
     /// Bereinigtes HTML-Dokument für den `text/html`-Teil.
     html: Option<String>,
     attachments: Vec<crate::mime::Attachment>,
+    /// Reaktion nach RFC 9078 (#165): einziger Teil mit
+    /// `Content-Disposition: reaction`, Inhalt = `body`.
+    reaction: bool,
+}
+
+/// Reaktion auf eine Nachricht (#165). Empfänger, Betreff und Bezüge
+/// stammen vom Kern aus der Originalnachricht, das Emoji aus der Oberfläche
+/// (nur [`crate::reactions::CHOICES`]).
+#[derive(Clone, Debug, Default)]
+pub struct ReactionDraft {
+    pub to: Vec<String>,
+    pub subject: String,
+    pub in_reply_to: String,
+    pub references: Vec<String>,
+    pub emoji: String,
 }
 
 fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
@@ -192,7 +207,33 @@ fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
         calendar: d.calendar.clone(),
         html,
         attachments: d.attachments.clone(),
+        reaction: false,
     })
+}
+
+/// Prüft eine Reaktion: nur wählbare Emoji, genau eine Antwortadresse,
+/// Bezug auf die Originalnachricht ist Pflicht.
+fn parse_reaction(account: &Account, r: &ReactionDraft) -> Result<Parsed> {
+    if !crate::reactions::is_choice(&r.emoji) {
+        return Err(Error::InvalidInput("Diese Reaktion ist nicht möglich"));
+    }
+    if r.to.is_empty() || r.to.len() > 10 {
+        return Err(Error::InvalidInput("Empfängeradresse ist ungültig"));
+    }
+    if r.in_reply_to.trim().is_empty() {
+        return Err(Error::InvalidInput("Bezug auf Nachricht ist ungültig"));
+    }
+    let d = Draft {
+        to: r.to.clone(),
+        subject: r.subject.clone(),
+        body: r.emoji.clone(),
+        in_reply_to: Some(r.in_reply_to.clone()),
+        references: r.references.clone(),
+        ..Default::default()
+    };
+    let mut p = parse(account, &d)?;
+    p.reaction = true;
+    Ok(p)
 }
 
 /// Message-ID mit Zufallsteil und der Domain des Absenders. Verrät weder
@@ -237,6 +278,21 @@ fn plain(p: &Parsed) -> Result<Vec<u8>> {
             .header(ContentTransferEncoding::QuotedPrintable)
             .body(p.body.clone())
     };
+    if p.reaction {
+        // RFC 9078: ein Teil `text/plain; charset=utf-8` mit
+        // `Content-Disposition: reaction`, Inhalt nur das Emoji.
+        // Quoted-printable hält ihn 7 bit (PGP/MIME läuft unverändert).
+        let msg = b
+            .header(ContentType::TEXT_PLAIN)
+            .header(ContentTransferEncoding::QuotedPrintable)
+            .raw_header(lettre::message::header::HeaderValue::new(
+                lettre::message::header::HeaderName::new_from_ascii_str("Content-Disposition"),
+                "reaction".to_owned(),
+            ))
+            .body(format!("{}\r\n", p.body))
+            .map_err(|_| Error::InvalidInput("Nachricht kann nicht erstellt werden"))?;
+        return Ok(msg.formatted());
+    }
     let built = match (&p.calendar, &p.html, p.attachments.is_empty()) {
         // Einladungsantwort: Text und Kalenderteil als Alternativen
         // (RFC 6047, wie gängige Kalenderprogramme sie erwarten).
@@ -408,6 +464,26 @@ pub fn compose(
         return Err(Error::ProtectedReply);
     }
     let p = parse(account, &d)?;
+    compose_parsed(p, protection, keys)
+}
+
+/// Baut eine Reaktion (#165) mit denselben Schutzregeln wie eine Antwort:
+/// Reaktionen auf verschlüsselte Nachrichten nur verschlüsselt.
+pub fn compose_reaction(
+    account: &Account,
+    r: ReactionDraft,
+    protection: Protection,
+    protected_reply: bool,
+    keys: &KeySet,
+) -> Result<Vec<Outgoing>> {
+    if protected_reply && !protection.encrypt {
+        return Err(Error::ProtectedReply);
+    }
+    let p = parse_reaction(account, &r)?;
+    compose_parsed(p, protection, keys)
+}
+
+fn compose_parsed(p: Parsed, protection: Protection, keys: &KeySet) -> Result<Vec<Outgoing>> {
     let full = plain(&p)?;
     let env_from = addr(&p.from);
     let subject = p.subject.clone();

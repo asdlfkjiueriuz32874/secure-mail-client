@@ -62,6 +62,8 @@
     "allow-resend-outbox",
     "allow-discard-outbox",
     "allow-reply-info",
+    "allow-message-reactions",
+    "allow-react-to-message",
     "allow-check-recipients",
     "allow-ui-preferences-get",
     "allow-ui-preferences-set",

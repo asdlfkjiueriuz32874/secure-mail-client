@@ -26,7 +26,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 24;
+const SCHEMA_VERSION: i64 = 25;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
@@ -727,6 +727,24 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE outbox ADD COLUMN mark_message INTEGER;
      ALTER TABLE outbox ADD COLUMN mark_flag TEXT
          CHECK (mark_flag IS NULL OR mark_flag IN ('\\Answered', '$Forwarded'));",
+    // 25: Reaktionen (#165, RFC 9078). `message`: die empfangene
+    // Reaktionsnachricht (mit ihr gelöscht); NULL bei eigenen, nach der
+    // SMTP-Annahme vermerkten. `target`: Message-ID der Originalnachricht.
+    // Der Postausgang merkt sich Ziel und Emoji eines Reaktionsauftrags.
+    "CREATE TABLE reactions (
+         id         INTEGER PRIMARY KEY,
+         account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+         target     TEXT NOT NULL CHECK (length(target) <= 998),
+         sender     TEXT NOT NULL COLLATE NOCASE CHECK (length(sender) <= 254),
+         emoji      TEXT NOT NULL CHECK (length(emoji) BETWEEN 1 AND 64),
+         date       INTEGER,
+         message    INTEGER UNIQUE REFERENCES messages(id) ON DELETE CASCADE
+     );
+     CREATE INDEX reactions_target ON reactions(account_id, target);
+     ALTER TABLE outbox ADD COLUMN reaction TEXT
+         CHECK (reaction IS NULL OR length(reaction) BETWEEN 1 AND 64);
+     ALTER TABLE outbox ADD COLUMN reaction_target TEXT
+         CHECK (reaction_target IS NULL OR length(reaction_target) <= 998);",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

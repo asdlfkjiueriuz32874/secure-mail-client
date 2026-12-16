@@ -928,12 +928,35 @@
     const at = openAt ?? selected;
     if (!at || openId === null) return;
     const id = openId;
+    reactions = null;
     try {
       const r = await api.readMessage(at.accountId, id);
       if (openId === id) reading = r;
     } catch (e) {
       error = api.errorText(e);
     }
+    await loadReactions();
+  }
+
+  // Reaktionen (#165) der geöffneten Nachricht. Fehler sind hier nicht
+  // wichtig genug für eine Meldung; die Nachricht bleibt lesbar.
+  let reactions = $state<api.Reactions | null>(null);
+  async function loadReactions() {
+    const at = openAt ?? selected;
+    if (!at || openId === null) return;
+    const id = openId;
+    try {
+      const r = await api.messageReactions(at.accountId, id);
+      if (openId === id) reactions = r;
+    } catch {
+      if (openId === id) reactions = null;
+    }
+  }
+  async function react(emoji: string) {
+    const at = openAt ?? selected;
+    if (!at || openId === null) return;
+    await api.reactToMessage(at.accountId, openId, emoji);
+    await loadReactions();
   }
 
   function toggleReader() {
@@ -1013,6 +1036,7 @@
         if (api.needsPassword(e.message) && askPassword === null) askPassword = e.accountId;
       }
       if (e.state === "done") void loadSyncInfo();
+      if (e.state === "done" && (openAt ?? selected)?.accountId === e.accountId) void loadReactions();
       if (e.state === "done") {
         void guard(async () => {
           await loadFolders(e.accountId);
@@ -1024,6 +1048,10 @@
       }
     });
     void loadSyncInfo();
+    // Eigene Reaktion angenommen oder abgelehnt (#165).
+    const unlistenOutbox = api.onOutbox((accountId) => {
+      if ((openAt ?? selected)?.accountId === accountId) void loadReactions();
+    });
     // Konten in den Einstellungen geändert oder umsortiert (#150).
     const accountsChanged = () =>
       void guard(async () => {
@@ -1036,6 +1064,7 @@
       window.removeEventListener(api.ACCOUNTS_CHANGED, accountsChanged);
       dwell.cancel();
       void unlisten.then((f) => f());
+      void unlistenOutbox.then((f) => f());
     };
   });
 </script>
@@ -1361,6 +1390,8 @@
               : undefined}
             answered={openRow?.answered ?? false}
             forwarded={openRow?.forwarded ?? false}
+            {reactions}
+            onReact={at && openId !== null ? react : undefined}
             onSaveContact={(name, email) => (saveContact = { name, email })}
             onImportCalendar={at && openId !== null
               ? (index) => (importIcs = { accountId: at!.accountId, messageId: openId!, index })
