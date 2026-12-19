@@ -36,6 +36,7 @@
     ondelete,
     ondropto,
     onseen,
+    onflag,
     threads = null,
     expandAll = false,
     hasMore = false,
@@ -74,6 +75,8 @@
     ondropto?: (accountId: string, folderId: number, ids: number[]) => void;
     /** Kontextmenü: Nachrichten als gelesen (`true`) bzw. ungelesen markieren. */
     onseen?: (ids: number[], seen: boolean) => void;
+    /** Kontextmenü: Nachrichten markieren (`true`) bzw. Markierung entfernen (#169). */
+    onflag?: (ids: number[], flagged: boolean) => void;
     /** Konversationsansicht: Nachricht → Wurzel (`null` = Einzelnachrichten). */
     threads?: Map<number, number> | null;
     /** Leiste über der Liste (z. B. Filterchips im gemeinsamen Posteingang). */
@@ -299,16 +302,19 @@
   const menuRows = $derived(menu ? messages.filter((m) => menu!.ids.includes(m.id)) : []);
   const anyUnread = $derived(menuRows.some((m) => !m.seen));
   const anyRead = $derived(menuRows.some((m) => m.seen));
+  const anyUnflagged = $derived(menuRows.some((m) => !m.flagged));
+  const anyFlagged = $derived(menuRows.some((m) => m.flagged));
+  const hasMenu = $derived(!!(onseen || onflag || ondelete));
 
   function openMenu(m: ListRow, x: number, y: number, from: HTMLElement | null) {
-    if (!onseen) return;
+    if (!hasMenu) return;
     const ids = marked.length > 0 && marked.includes(m.id) ? [...marked] : [m.id];
     menu = { x, y, ids, from };
     void tick().then(() => menuEl?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
   }
 
   function rowMenu(e: MouseEvent, m: ListRow) {
-    if (!onseen) return;
+    if (!hasMenu) return;
     e.preventDefault();
     openMenu(m, e.clientX, e.clientY, e.currentTarget as HTMLElement);
   }
@@ -323,6 +329,18 @@
     const ids = menu?.ids ?? [];
     closeMenu();
     if (ids.length > 0) onseen?.(ids, seen);
+  }
+
+  function chooseFlag(flagged: boolean) {
+    const ids = menu?.ids ?? [];
+    closeMenu();
+    if (ids.length > 0) onflag?.(ids, flagged);
+  }
+
+  function chooseDelete() {
+    const ids = menu?.ids ?? [];
+    closeMenu();
+    if (ids.length > 0) ondelete?.(ids);
   }
 
   function menuKey(e: KeyboardEvent) {
@@ -611,11 +629,9 @@
           >
         {/if}
         {#if m.flagged}<span class="flag" title="Markiert"><Icon name="flag" size="s" label="markiert" /></span>{/if}
-        <span class="from">{senderName(m.from)}{#if many}<span class="count" data-testid="konversation-anzahl">{ci!.group.rest.length + 1}<span class="sr-only"> Nachrichten in der Konversation{ci!.group.unread > 0 ? `, ${ci!.group.unread} ungelesen` : ""}</span></span>{/if}</span>
+        <span class="from">{#if m.answered}<span class="mark" title="Beantwortet" data-testid="beantwortet"><Icon name="reply" size="s" label="beantwortet" /></span>{/if}{#if m.forwarded}<span class="mark" title="Weitergeleitet" data-testid="weitergeleitet"><Icon name="forward" size="s" label="weitergeleitet" /></span>{/if}<span class="from-text">{senderName(m.from)}</span>{#if many}<span class="count" data-testid="konversation-anzahl">{ci!.group.rest.length + 1}<span class="sr-only"> Nachrichten in der Konversation{ci!.group.unread > 0 ? `, ${ci!.group.unread} ungelesen` : ""}</span></span>{/if}</span>
         <span class="date">{listDate(m.date)}</span>
         <span class="subj">
-          {#if m.answered}<span class="mark" title="Beantwortet" data-testid="beantwortet"><Icon name="reply" size="s" label="beantwortet" /></span>{/if}
-          {#if m.forwarded}<span class="mark" title="Weitergeleitet" data-testid="weitergeleitet"><Icon name="forward" size="s" label="weitergeleitet" /></span>{/if}
           {#if m.encrypted}<Icon name="lock" size="s" label="verschlüsselt" />{/if}
           {#if m.hasAttachments}<Icon name="clip" size="s" label="Anhang" />{/if}
           <span class="subj-text">{listSubject(m.subject)}</span>
@@ -657,6 +673,7 @@
           class:child={!ci.head}
           class:sel
           class:unread={!m.seen}
+          class:flagged={m.flagged}
           class:dragged={msgDrag.active && msgDrag.ids.includes(m.id)}
           onpointerdown={(e) => pressRow(e, m)}
           onclick={(e) => {
@@ -678,6 +695,7 @@
           class:acct={!!accent?.(m)}
           class:sel
           class:unread={!m.seen}
+          class:flagged={m.flagged}
           class:dragged={msgDrag.active && msgDrag.ids.includes(m.id)}
           onpointerdown={(e) => pressRow(e, m)}
           onclick={(e) => {
@@ -709,19 +727,35 @@
       tabindex="-1"
       aria-label={menu.ids.length > 1 ? `${menu.ids.length} Nachrichten` : "Nachricht"}
       style:left="{Math.min(menu.x, (typeof window === "undefined" ? 9999 : window.innerWidth) - 240)}px"
-      style:top="{Math.min(menu.y, (typeof window === "undefined" ? 9999 : window.innerHeight) - 90)}px"
+      style:top="{Math.min(menu.y, (typeof window === "undefined" ? 9999 : window.innerHeight) - 190)}px"
       bind:this={menuEl}
       onkeydown={menuKey}
       data-testid="kontextmenue"
     >
-      {#if anyUnread}
+      {#if anyUnread && onseen}
         <button type="button" role="menuitem" tabindex="-1" onclick={() => choose(true)} data-testid="ctx-gelesen">
           <Icon name="unread" size="s" />Als gelesen markieren{menu.ids.length > 1 ? ` (${menu.ids.length})` : ""}
         </button>
       {/if}
-      {#if anyRead}
+      {#if anyRead && onseen}
         <button type="button" role="menuitem" tabindex="-1" onclick={() => choose(false)} data-testid="ctx-ungelesen">
           <Icon name="unread" size="s" />Als ungelesen markieren{menu.ids.length > 1 ? ` (${menu.ids.length})` : ""}
+        </button>
+      {/if}
+      {#if onflag && anyUnflagged}
+        <button type="button" role="menuitem" tabindex="-1" onclick={() => chooseFlag(true)} data-testid="ctx-markieren">
+          <Icon name="flag" size="s" />Markieren{menu.ids.length > 1 ? ` (${menu.ids.length})` : ""}
+        </button>
+      {/if}
+      {#if onflag && anyFlagged}
+        <button type="button" role="menuitem" tabindex="-1" onclick={() => chooseFlag(false)} data-testid="ctx-markierung-entfernen">
+          <Icon name="flag" size="s" />Markierung entfernen{menu.ids.length > 1 ? ` (${menu.ids.length})` : ""}
+        </button>
+      {/if}
+      {#if ondelete}
+        <div class="ctxsep" role="separator"></div>
+        <button type="button" role="menuitem" tabindex="-1" class="danger" onclick={chooseDelete} data-testid="ctx-loeschen">
+          <Icon name="trash" size="s" />Löschen{menu.ids.length > 1 ? ` (${menu.ids.length})` : ""}
         </button>
       {/if}
     </div>
@@ -763,6 +797,14 @@
     background: var(--sel-bg);
     color: var(--on-accent);
     outline: none;
+  }
+  .ctxmenu button.danger:not(:hover):not(:focus-visible) {
+    color: var(--danger);
+  }
+  .ctxsep {
+    height: 1px;
+    margin: var(--sp-1) var(--sp-2);
+    background: var(--line);
   }
   .special {
     flex: 1;
@@ -1051,6 +1093,20 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+  }
+  .from-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Markierte Nachrichten (#169): Schriftfarbe aus den Einstellungen
+   * (Darstellung); ausgewählt bleibt die Schrift auf dem Akzent lesbar. */
+  .row.flagged:not(.sel) .from-text,
+  .row.flagged:not(.sel) .subj-text {
+    color: var(--flag-text, inherit);
   }
   .unread .from {
     font-weight: 700;
@@ -1069,9 +1125,10 @@
     font-size: var(--fs-s);
     min-width: 0;
   }
-  /* Beantwortet/Weitergeleitet (#152) */
+  /* Beantwortet/Weitergeleitet (#152), links neben dem Namen (#169) */
   .mark {
     display: inline-flex;
+    flex: none;
     color: var(--accent);
   }
   .sel .mark {

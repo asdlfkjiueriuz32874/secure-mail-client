@@ -71,7 +71,7 @@ pub async fn relay_config_fetch(
     let db = db(&state)?;
     let cfg = relay_config(&app, &state)?;
     let data = crate::cancellable(&state, relay::fetch_config(&cfg)).await?;
-    let parsed = match autoconfig::parse_any(&data).map_err(kern)? {
+    let parsed = match autoconfig::parse_fetched(&data, cfg.token()).map_err(kern)? {
         autoconfig::Fetched::Config(c) => c,
         // Remote-Wipe (Feature 40): Anweisung über denselben geprüften Kanal.
         autoconfig::Fetched::Wipe(scope) => {

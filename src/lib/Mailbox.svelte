@@ -11,6 +11,7 @@
   import { onMount, tick } from "svelte";
   import { DwellTimer, READ_AFTER_MS } from "./dwell";
   import { htmlDefault, loadHtmlDefault } from "./htmlDefault.svelte";
+  import { loadFlagColor } from "./flagColor.svelte";
   import { accountColorKey, labelColor } from "./davcolors";
   import { loadReadAfter, readAfter } from "./readAfter.svelte";
   import PasswordPrompt from "./PasswordPrompt.svelte";
@@ -576,6 +577,23 @@
     acting = false;
   }
 
+  // Kontextmenü der Liste (#169): markieren bzw. Markierung entfernen für
+  // eine oder mehrere Nachrichten. Lokal erst nach Erfolg.
+  async function setFlagged(ids: number[], on: boolean) {
+    const groups = new Map(groupIds(ids).map((g) => [`${g.accountId}/${g.folderId}`, g]));
+    if (groups.size === 0) return;
+    acting = true;
+    await guard(async () => {
+      for (const g of groups.values()) {
+        await api.setMessageFlag(g.accountId, g.folderId, g.ids, "flagged", on);
+        const patch = <T extends { id: number }>(m: T): T => (g.ids.includes(m.id) ? { ...m, flagged: on } : m);
+        messages = messages.map(patch);
+        hits = hits.map(patch);
+      }
+    });
+    acting = false;
+  }
+
   async function loadAccounts() {
     accounts = await api.listAccounts();
     for (const a of accounts) await loadFolders(a.id);
@@ -1019,6 +1037,7 @@
 
   onMount(() => {
     void loadHtmlDefault();
+    void loadFlagColor();
     void guard(async () => {
       await loadExtras();
       await loadAccounts();
@@ -1163,6 +1182,7 @@
     ondelete={(ids) => void removeIds(ids)}
     ondropto={(accountId, target, ids) => void dropMove(accountId, target, ids)}
     onseen={(ids, on) => void setSeen(ids, on)}
+    onflag={(ids, on) => void setFlagged(ids, on)}
     readerCollapsed={prefs.readerCollapsed}
     onopen={(m) => void open(m)}
     ontogglereader={toggleReader}

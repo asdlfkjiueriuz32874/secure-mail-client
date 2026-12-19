@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-flag-color-set"
+description = "Enables the flag_color_set command without any pre-configured scope."
+commands.allow = ["flag_color_set"]
+
+[[permission]]
+identifier = "deny-flag-color-set"
+description = "Denies the flag_color_set command without any pre-configured scope."
+commands.deny = ["flag_color_set"]

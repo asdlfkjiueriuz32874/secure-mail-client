@@ -604,6 +604,10 @@ export const autostartSet = (on: boolean) => invoke<boolean>("autostart_set", { 
 export const trayAvailable = () => invoke<boolean>("tray_available");
 /** HTML-Fassung standardmäßig anzeigen (Feature 31, Standard aus). */
 export const htmlDefaultGet = () => invoke<boolean>("html_default_get");
+/** Schriftfarbe markierter Nachrichten in der Liste (#169); "none" = normal. */
+export type FlagColor = "none" | "red" | "orange" | "green" | "blue" | "purple";
+export const flagColorGet = () => invoke<FlagColor>("flag_color_get");
+export const flagColorSet = (color: FlagColor) => invoke<FlagColor>("flag_color_set", { color });
 export const htmlDefaultSet = (on: boolean) => invoke<boolean>("html_default_set", { on });
 /** Standardansicht des Kalenders (#157), im Tresor. */
 export type CalendarView = "month" | "week" | "day";

@@ -647,6 +647,8 @@ pub fn run() {
             ui::html_default_set,
             ui::calendar_view_get,
             ui::calendar_view_set,
+            ui::flag_color_get,
+            ui::flag_color_set,
             ui::read_after_get,
             ui::read_after_set,
             ui::conversation_view_get,

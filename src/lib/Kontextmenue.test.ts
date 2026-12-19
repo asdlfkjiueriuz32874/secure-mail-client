@@ -93,6 +93,12 @@ describe("Kontextmenü der Nachrichtenliste", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("ctx-gelesen")));
     await fireEvent.keyDown(menu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(screen.getByTestId("ctx-ungelesen"));
+    // #169 (Anpassung mit Zustimmung von Andreas): Markieren und Löschen
+    // stehen im selben Menü; die Pfeiltasten laufen über alle Einträge.
+    await fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByTestId("ctx-markieren"));
+    await fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByTestId("ctx-loeschen"));
     await fireEvent.keyDown(menu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(screen.getByTestId("ctx-gelesen"));
     await fireEvent.keyDown(menu, { key: "Escape" });

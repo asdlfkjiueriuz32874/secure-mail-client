@@ -537,7 +537,8 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
-    max-width: 820px;
+    /* Volle Breite der dritten Spalte (#169; vorher höchstens 820 px). */
+    width: 100%;
     flex: 1 1 auto;
     min-height: 0;
   }

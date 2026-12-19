@@ -548,15 +548,18 @@ pub async fn fetch_config(cfg: &RelayConfig) -> Result<Zeroizing<Vec<u8>>> {
 
 /// Prüft Erreichbarkeit und Token (für die Statusanzeige).
 pub async fn probe(cfg: &RelayConfig) -> Result<()> {
-    let r = async {
-        let mut ws = handshake(cfg).await?;
-        control(&mut ws, r#"{"v":1,"op":"probe"}"#.to_owned()).await?;
-        let _ = ws.close(None).await;
-        Ok(())
-    }
-    .await;
+    let r = probe_candidate(cfg).await;
     record(&r);
     r
+}
+
+/// Wie [`probe`], ändert aber die Statusanzeige nicht: zum Prüfen eines
+/// neuen Tokens, bevor es übernommen wird (#169). Das aktive bleibt.
+pub async fn probe_candidate(cfg: &RelayConfig) -> Result<()> {
+    let mut ws = handshake(cfg).await?;
+    control(&mut ws, r#"{"v":1,"op":"probe"}"#.to_owned()).await?;
+    let _ = ws.close(None).await;
+    Ok(())
 }
 
 /// Prüft die aktuelle Einstellung (für die Statusanzeige); `Ok(false)` ohne Relay.
