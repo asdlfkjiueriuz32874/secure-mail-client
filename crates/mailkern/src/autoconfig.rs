@@ -315,6 +315,121 @@ pub fn parse_any(data: &[u8]) -> Result<Fetched> {
     }
 }
 
+// ------------------------------------------- Verschlüsselte Config (#169)
+
+/// Schema-Version der verschlüsselten Config (`smc-config.v4`, Relay #24).
+pub const SEALED_VERSION: u32 = 4;
+/// Schlüsselableitung und Chiffre.
+pub const SEALED_ALG: &str = "hkdf-sha256+xchacha20poly1305";
+const SEALED_INFO: &[u8] = b"smc-config.v4 key";
+const SEALED_AAD: &[u8] = b"smc-config.v4";
+const SEALED_SALT: usize = 32;
+const SEALED_NONCE: usize = 24;
+const SEALED_TAG: usize = 16;
+const TOKEN_BYTES: usize = 32;
+/// Höchstgröße der verschlüsselten Antwort (wie `relay::fetch_config`).
+const MAX_SEALED: usize = 256 * 1024 + 16 * 1024;
+
+/// Verschlüsselte Config (`smc-config.v4`): Der Relay liefert sie, kann sie
+/// aber nicht lesen. Schlüssel = HKDF-SHA256(Token, salt,
+/// "smc-config.v4 key"), Chiffre XChaCha20-Poly1305 mit AAD
+/// "smc-config.v4". Unbekannte Felder oder Werte sind ein Fehler.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSealed {
+    version: u32,
+    encrypted: bool,
+    alg: String,
+    salt: String,
+    nonce: String,
+    ciphertext: String,
+}
+
+/// Entschlüsselt eine `smc-config.v4` mit dem Relay-Token. Gibt den
+/// Klartext (eine Config nach `smc-config.v1`/`v3`) zurück.
+pub fn open_sealed(data: &[u8], token: &str) -> Result<Zeroizing<Vec<u8>>> {
+    use base64::Engine as _;
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    const BAD: Error =
+        Error::InvalidInput("Verschlüsselte Relay-Konfiguration ist ungültig (smc-config.v4)");
+    if data.len() > MAX_SEALED {
+        return Err(Error::InvalidInput("Relay-Konfiguration ist zu groß"));
+    }
+    let raw: RawSealed = serde_json::from_slice(data).map_err(|_| BAD)?;
+    if raw.version != SEALED_VERSION || !raw.encrypted || raw.alg != SEALED_ALG {
+        return Err(BAD);
+    }
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let salt = b64.decode(&raw.salt).map_err(|_| BAD)?;
+    let nonce = b64.decode(&raw.nonce).map_err(|_| BAD)?;
+    let ct = b64.decode(&raw.ciphertext).map_err(|_| BAD)?;
+    if salt.len() != SEALED_SALT
+        || nonce.len() != SEALED_NONCE
+        || ct.len() <= SEALED_TAG
+        || ct.len() > 256 * 1024 + SEALED_TAG
+    {
+        return Err(BAD);
+    }
+    let ikm = Zeroizing::new(
+        b64.decode(token.trim())
+            .map_err(|_| Error::InvalidInput("Relay-Token hat nicht das erwartete Format"))?,
+    );
+    if ikm.len() != TOKEN_BYTES {
+        return Err(Error::InvalidInput(
+            "Relay-Token hat nicht das erwartete Format",
+        ));
+    }
+    let mut key = Zeroizing::new([0u8; 32]);
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(&salt), &ikm)
+        .expand(SEALED_INFO, key.as_mut())
+        .map_err(|_| BAD)?;
+    let cipher =
+        chacha20poly1305::XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(key.as_ref()));
+    let plain = cipher
+        .decrypt(
+            chacha20poly1305::XNonce::from_slice(&nonce),
+            Payload {
+                msg: &ct,
+                aad: SEALED_AAD,
+            },
+        )
+        .map_err(|_| {
+            Error::InvalidInput(
+                "Relay-Konfiguration lässt sich mit diesem Token nicht entschlüsseln",
+            )
+        })?;
+    Ok(Zeroizing::new(plain))
+}
+
+/// Liest die Antwort des Relays mit dem Token: `smc-config.v4` wird
+/// entschlüsselt (der Klartext muss eine Config sein, nie eine
+/// Wipe-Anweisung), alles andere wie [`parse_any`] (übergangsweise auch
+/// Klartext).
+pub fn parse_fetched(data: &[u8], token: &str) -> Result<Fetched> {
+    if data.len() > MAX_SEALED {
+        return Err(Error::InvalidInput("Relay-Konfiguration ist zu groß"));
+    }
+    let v: RawVersion = serde_json::from_slice(data)
+        .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
+    if v.version != SEALED_VERSION {
+        return parse_any(data);
+    }
+    let plain = open_sealed(data, token)?;
+    let inner: RawVersion = serde_json::from_slice(&plain)
+        .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
+    if inner.version != VERSION && inner.version != ALIAS_VERSION {
+        return Err(Error::InvalidInput(
+            "Verschlüsselte Relay-Konfiguration enthält keine Config",
+        ));
+    }
+    parse(&plain).map(Fetched::Config)
+}
+
+/// Ist die Antwort verschlüsselt (`smc-config.v4`)?
+pub fn is_sealed(data: &[u8]) -> bool {
+    serde_json::from_slice::<RawVersion>(data).is_ok_and(|v| v.version == SEALED_VERSION)
+}
+
 /// Lokale Kennungen der zu löschenden Mail- und DAV-Konten.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WipeTargets {

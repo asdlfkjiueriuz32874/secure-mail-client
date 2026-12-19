@@ -298,9 +298,92 @@ pub fn calendar_view_set(
     Ok(view)
 }
 
+/// Schriftfarbe markierter Nachrichten in der Liste (#169), Tresor.
+const FLAG_COLOR_KEY: &str = "ui.flag_color";
+
+/// Wählbare Farben; `None` = normale Schriftfarbe. Die Farbwerte (hell und
+/// dunkel, je ≥ 4,5:1) stehen als Tokens in `src/app.css`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FlagColor {
+    None,
+    #[default]
+    Red,
+    Orange,
+    Green,
+    Blue,
+    Purple,
+}
+
+impl FlagColor {
+    fn as_str(self) -> &'static str {
+        match self {
+            FlagColor::None => "none",
+            FlagColor::Red => "red",
+            FlagColor::Orange => "orange",
+            FlagColor::Green => "green",
+            FlagColor::Blue => "blue",
+            FlagColor::Purple => "purple",
+        }
+    }
+}
+
+/// Gespeicherter Wert, nur wenn zulässig; sonst Rot.
+fn flag_color_from(v: Option<&str>) -> FlagColor {
+    match v.map(str::trim) {
+        Some("none") => FlagColor::None,
+        Some("orange") => FlagColor::Orange,
+        Some("green") => FlagColor::Green,
+        Some("blue") => FlagColor::Blue,
+        Some("purple") => FlagColor::Purple,
+        _ => FlagColor::Red,
+    }
+}
+
+#[tauri::command]
+pub fn flag_color_get(state: State<'_, Arc<AppState>>) -> CmdResult<FlagColor> {
+    let v = db(&state)?
+        .run(|c| store::get_setting(c, FLAG_COLOR_KEY))
+        .map_err(|e| e.to_string())?;
+    Ok(flag_color_from(v.as_deref()))
+}
+
+/// Unbekannte Werte lehnt schon die Deserialisierung ab.
+#[tauri::command]
+pub fn flag_color_set(state: State<'_, Arc<AppState>>, color: FlagColor) -> CmdResult<FlagColor> {
+    db(&state)?
+        .run(|c| store::set_setting(c, FLAG_COLOR_KEY, color.as_str()))
+        .map_err(|e| e.to_string())?;
+    Ok(color)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markiert_farbe_nur_zulaessige_werte() {
+        assert_eq!(flag_color_from(None), FlagColor::Red);
+        for bad in ["", "Red", "pink", "#ff0000", "red;", "var(--x)"] {
+            assert_eq!(flag_color_from(Some(bad)), FlagColor::Red, "{bad}");
+        }
+        for c in [
+            FlagColor::None,
+            FlagColor::Red,
+            FlagColor::Orange,
+            FlagColor::Green,
+            FlagColor::Blue,
+            FlagColor::Purple,
+        ] {
+            assert_eq!(flag_color_from(Some(c.as_str())), c);
+            let json = serde_json::to_string(&c).unwrap();
+            assert_eq!(json, format!("\"{}\"", c.as_str()));
+            assert_eq!(serde_json::from_str::<FlagColor>(&json).unwrap(), c);
+        }
+        for bad in ["\"pink\"", "\"Red\"", "\"#ff0000\"", "1", "null"] {
+            assert!(serde_json::from_str::<FlagColor>(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn kalenderansicht_nur_zulaessige_werte() {

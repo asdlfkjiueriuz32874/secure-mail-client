@@ -65,7 +65,7 @@ pub(crate) async fn check(app: &AppHandle, state: &Arc<AppState>) {
     let Ok(data) = crate::cancellable(state, relay::fetch_config(&cfg)).await else {
         return;
     };
-    if let Ok(Fetched::Wipe(scope)) = autoconfig::parse_any(&data) {
+    if let Ok(Fetched::Wipe(scope)) = autoconfig::parse_fetched(&data, cfg.token()) {
         execute(app, state, scope).await;
     }
 }

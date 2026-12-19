@@ -11,6 +11,12 @@
 //! - Gesperrt (`locked`, #142): Nach dem Anwenden der Konfiguration vom
 //!   Relay lässt sich der Relay nicht mehr ausschalten und die Adresse nicht
 //!   mehr ändern. Eine Datei mit `locked` gilt immer als eingeschaltet.
+//! - Zusätzlich (#169): Gesperrt bleibt auch der Schlüssel-Pin, und das Token
+//!   lässt sich nicht entfernen. Änderbar ist nur das Token: Ein neues wird
+//!   erst übernommen, wenn der Relay es bestätigt (Prüfung des Tunnels und
+//!   eine les- bzw. entschlüsselbare Konfiguration für dieses Token). Bis
+//!   dahin bleibt das bisherige Token aktiv; bei einem Fehler ändert sich
+//!   nichts.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -216,6 +222,17 @@ pub async fn relay_set(
     if let Some(p) = &pin {
         relay::parse_pin(p).map_err(|e| e.to_string())?;
     }
+    if locked {
+        // #169: Pin fest; nur ein vom Relay bestätigtes neues Token.
+        check_locked_pin(&load(&dir), pin.as_deref())?;
+        let Some(t) = &token else {
+            return Ok(relay::status());
+        };
+        relay::check_token(t).map_err(|e| e.to_string())?;
+        let candidate = RelayConfig::new(url.as_str(), t, pin.as_deref(), state.trust.clone())
+            .map_err(|e| e.to_string())?;
+        validate_token(&state, &candidate).await?;
+    }
     // Token: neu, aus dem Schlüsselbund oder aus der laufenden Sitzung
     // (nur für dieselbe Adresse).
     let token = match token {
@@ -260,7 +277,67 @@ pub async fn relay_forget_token(
     state: State<'_, Arc<AppState>>,
 ) -> CmdResult<RelayStatus> {
     require_unlocked(&state)?;
+    // #169: Festgelegt (oder Datei unlesbar): Token nicht entfernbar. Der
+    // Remote-Wipe „all“ nutzt `forget_token` direkt.
+    if !may_forget(&load(&config_dir(&app)?)) {
+        return Err(LOCKED_TOKEN_MSG.into());
+    }
     forget_token(&app, &state.trust)
+}
+
+/// Darf der Nutzer das Token entfernen? Nicht bei festgelegtem Relay und
+/// nicht bei unlesbarer Datei (nie still lockern).
+fn may_forget(current: &Result<Option<RelayFile>, ()>) -> bool {
+    matches!(
+        current,
+        Ok(None) | Ok(Some(RelayFile { locked: false, .. }))
+    )
+}
+
+/// Meldung, wenn das Token bei festgelegtem Relay entfernt werden soll.
+pub const LOCKED_TOKEN_MSG: &str = "Der Relay ist durch die Konfiguration vom Relay festgelegt: Das Token lässt sich nicht entfernen, nur durch ein neues, vom Relay bestätigtes ersetzen.";
+
+/// Meldung, wenn bei festgelegtem Relay der Schlüssel-Pin geändert werden soll.
+pub const LOCKED_PIN_MSG: &str = "Der Relay ist durch die Konfiguration vom Relay festgelegt: Der Schlüssel-Pin lässt sich nicht ändern.";
+
+/// Gesperrt (#169): Der Schlüssel-Pin bleibt, wie er ist (gleich nach
+/// Normalisierung; Groß-/Kleinschreibung und Trennzeichen egal).
+fn check_locked_pin(current: &Result<Option<RelayFile>, ()>, pin: Option<&str>) -> CmdResult<()> {
+    let norm = |p: Option<&str>| p.and_then(|p| relay::parse_pin(p).ok());
+    let cur = match current {
+        Ok(Some(f)) => f.pin.as_deref(),
+        Ok(None) => None,
+        // Unlesbare Datei: nie still lockern.
+        Err(()) => return Err(LOCKED_PIN_MSG.into()),
+    };
+    if norm(cur) == norm(pin) && cur.is_some() == pin.is_some() {
+        Ok(())
+    } else {
+        Err(LOCKED_PIN_MSG.into())
+    }
+}
+
+/// Prüft ein neues Token beim Relay, bevor es übernommen wird (#169): Der
+/// Tunnel nimmt es an (Probe), und `GET /v1/config` liefert für dieses
+/// Token eine les- bzw. entschlüsselbare Konfiguration (keine
+/// Wipe-Anweisung). Sonst Fehler; das bisherige Token bleibt aktiv.
+async fn validate_token(state: &AppState, cfg: &RelayConfig) -> CmdResult<()> {
+    crate::cancellable(state, relay::probe_candidate(cfg))
+        .await
+        .map_err(|e| format!("Der Relay hat das neue Token nicht bestätigt ({e}). Das bisherige Token bleibt aktiv."))?;
+    let data = crate::cancellable(state, relay::fetch_config(cfg)).await.map_err(|e| {
+        format!("Für das neue Token liefert der Relay keine Konfiguration ({e}). Das bisherige Token bleibt aktiv.")
+    })?;
+    match mailkern::autoconfig::parse_fetched(&data, cfg.token()) {
+        Ok(mailkern::autoconfig::Fetched::Config(_)) => Ok(()),
+        Ok(mailkern::autoconfig::Fetched::Wipe(_)) => Err(
+            "Für das neue Token liegt eine Lösch-Anweisung vor; es wird nicht übernommen. Das bisherige Token bleibt aktiv."
+                .into(),
+        ),
+        Err(e) => Err(format!(
+            "Die Konfiguration für das neue Token ist nicht lesbar ({e}). Das bisherige Token bleibt aktiv."
+        )),
+    }
 }
 
 /// Gesperrt (#142): nicht ausschalten, Adresse nicht ändern. Eine
@@ -505,5 +582,43 @@ mod tests {
         g.locked = false;
         assert_eq!(check_locked(&Ok(Some(g)), false, ""), Ok(false));
         assert_eq!(check_locked(&Ok(None), false, ""), Ok(false));
+    }
+
+    /// #169: Festgelegt bleibt der Pin; Token nicht entfernbar.
+    #[test]
+    fn festgelegt_pin_fest_token_nicht_entfernbar() {
+        let pin = "AA".repeat(32);
+        let f = RelayFile {
+            enabled: true,
+            url: "wss://relay.example.org".into(),
+            pin: Some(pin.clone()),
+            locked: true,
+        };
+        let cur = Ok(Some(f.clone()));
+        assert_eq!(check_locked_pin(&cur, Some(&pin)), Ok(()));
+        // Gleich nach Normalisierung (Kleinschreibung) zählt als unverändert.
+        assert_eq!(check_locked_pin(&cur, Some(&pin.to_lowercase())), Ok(()));
+        for other in [None, Some("BB".repeat(32)), Some("kaputt".to_owned())] {
+            assert_eq!(
+                check_locked_pin(&cur, other.as_deref()),
+                Err(LOCKED_PIN_MSG.into()),
+                "{other:?}"
+            );
+        }
+        let ohne = Ok(Some(RelayFile {
+            pin: None,
+            ..f.clone()
+        }));
+        assert_eq!(check_locked_pin(&ohne, None), Ok(()));
+        assert_eq!(
+            check_locked_pin(&ohne, Some(&pin)),
+            Err(LOCKED_PIN_MSG.into())
+        );
+        assert_eq!(check_locked_pin(&Err(()), None), Err(LOCKED_PIN_MSG.into()));
+
+        assert!(!may_forget(&cur));
+        assert!(!may_forget(&Err(())));
+        assert!(may_forget(&Ok(None)));
+        assert!(may_forget(&Ok(Some(RelayFile { locked: false, ..f }))));
     }
 }

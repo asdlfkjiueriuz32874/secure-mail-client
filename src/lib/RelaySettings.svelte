@@ -120,6 +120,12 @@
 
   function save(e: SubmitEvent) {
     e.preventDefault();
+    // #169: Festgelegt ist nur ein neues Token änderbar; der Kern prüft es
+    // beim Relay, bevor er es übernimmt.
+    if (locked && token.trim() === "") {
+      error = "Bitte ein neues Token angeben. Das bisherige bleibt aktiv, bis der Relay das neue bestätigt.";
+      return;
+    }
     if (enabled && !keepsToken && token.trim() === "") {
       error = "Bitte das Relay-Token angeben.";
       return;
@@ -132,7 +138,7 @@
           pin: pin.trim() === "" ? null : pin.trim(),
           token: token.trim() === "" ? null : token.trim(),
         }),
-      "Gespeichert.",
+      locked ? "Neues Token vom Relay bestätigt und übernommen." : "Gespeichert.",
     );
   }
 </script>
@@ -158,8 +164,9 @@
     </label>
     {#if locked}
       <p class="hint" id="relay-festgelegt" data-testid="relay-festgelegt">
-        Festgelegt durch die Konfiguration vom Relay: Der Relay lässt sich nicht ausschalten und die Adresse nicht
-        ändern. Token und Schlüssel-Pin bleiben änderbar.
+        Festgelegt durch die Konfiguration vom Relay: Der Relay lässt sich nicht ausschalten, Adresse und
+        Schlüssel-Pin lassen sich nicht ändern und das Token nicht entfernen. Möglich ist nur ein neues Token: Es wird
+        erst übernommen, wenn der Relay es bestätigt; bis dahin bleibt das bisherige aktiv.
       </p>
     {/if}
     <label>Adresse
@@ -179,12 +186,12 @@
     <p class="hint" id="relay-url-hint">
       Ohne Pfad gilt /v1/tunnel. Ohne TLS (ws://) nur für einen Relay auf diesem Rechner (127.0.0.1, ::1, localhost).
     </p>
-    <label>Token (PIN)
+    <label>{locked ? "Neues Token" : "Token (PIN)"}
       <input
         type="password"
         bind:value={token}
         autocomplete="off"
-        placeholder={keepsToken ? "gespeichert – leer lassen zum Behalten" : ""}
+        placeholder={locked ? "nur zum Ersetzen des bisherigen Tokens" : keepsToken ? "gespeichert – leer lassen zum Behalten" : ""}
         aria-describedby="relay-token-hint"
         data-testid="relay-token"
       />
@@ -193,25 +200,37 @@
       Das Token gibt der Relay-Betreiber aus („smc-relay token -name …“, mindestens 20 Zeichen).
     </p>
     <label>Schlüssel-Pin (optional, SHA-256 des Serverschlüssels)
-      <input type="text" bind:value={pin} autocomplete="off" spellcheck="false" data-testid="relay-pin" />
+      <input type="text" bind:value={pin} readonly={locked} aria-describedby={locked ? "relay-festgelegt" : undefined} autocomplete="off" spellcheck="false" data-testid="relay-pin" />
     </label>
     {#if hasToken && !tokenStored}
       <p class="hint">Kein Schlüsselbund verfügbar: Das Token gilt nur bis zum Beenden der App.</p>
     {/if}
     <div class="actions">
-      <button type="submit" disabled={busy}>Speichern</button>
+      <button type="submit" disabled={busy} data-testid="relay-speichern">{locked ? (busy ? "Wird beim Relay geprüft …" : "Neues Token prüfen und übernehmen") : "Speichern"}</button>
       <button
         type="button"
         class="secondary"
         disabled={busy || status?.state === "off"}
         onclick={() => run(api.relayProbe, "Geprüft.")}>Jetzt prüfen</button
       >
-      {#if tokenStored}
+      {#if tokenStored && locked}
+        <!-- #169: sichtbar, aber nicht verfügbar (AGENTS.md 12.13) -->
+        <button
+          type="button"
+          class="secondary"
+          aria-disabled="true"
+          aria-describedby="relay-festgelegt"
+          title="Festgelegt durch die Konfiguration vom Relay"
+          onclick={(e) => e.preventDefault()}
+          data-testid="relay-token-entfernen">Token entfernen</button
+        >
+      {:else if tokenStored}
         <button
           type="button"
           class="secondary"
           disabled={busy}
-          onclick={() => run(api.relayForgetToken, "Token entfernt.")}>Token entfernen</button
+          onclick={() => run(api.relayForgetToken, "Token entfernt.")}
+          data-testid="relay-token-entfernen">Token entfernen</button
         >
       {/if}
     </div>
@@ -299,6 +318,11 @@
 {#if error}<p class="error" role="alert">{error}</p>{/if}
 
 <style>
+  /* Nicht verfügbar, aber sichtbar (AGENTS.md 12.13, #169). */
+  button[aria-disabled="true"] {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
   .autocfg {
     margin-top: var(--sp-5);
     padding-top: var(--sp-4);

@@ -67,6 +67,8 @@ const COMMANDS: &[&str] = &[
     "html_default_set",
     "calendar_view_get",
     "calendar_view_set",
+    "flag_color_get",
+    "flag_color_set",
     "read_after_get",
     "read_after_set",
     "conversation_view_get",

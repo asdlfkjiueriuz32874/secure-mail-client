@@ -2,6 +2,7 @@
   // Kalender: Seitenleiste (Kalender je DAV-Konto) | Monats- oder
   // Wochenansicht | Terminbereich (Ansehen, Bearbeiten, Konflikt).
   // Termine kommen aus dem Tresor; Zeiten in Ortszeit des Systems.
+  import { layoutDay } from "./dayLayout";
   import { onMount, tick, untrack } from "svelte";
   import * as api from "./api";
   import {
@@ -127,23 +128,13 @@
   // Wochenansicht: Stundenraster.
   const HOUR = 44;
   const hours = Array.from({ length: 24 }, (_, i) => i);
+  // Nur überlappende Termine teilen sich die Breite (#169, dayLayout.ts).
   function lanes(dayEvents: api.EventOccurrence[], d: Date) {
-    const timed = dayEvents.filter((e) => !e.allDay);
-    const s0 = epoch(startOfDay(d));
-    const placed: { e: api.EventOccurrence; top: number; height: number; lane: number; lanes: number }[] = [];
-    const ends: number[] = [];
-    for (const e of timed) {
-      const s = Math.max(e.start, s0);
-      const en = Math.min(Math.max(e.end, e.start + 900), s0 + 86400);
-      let lane = ends.findIndex((x) => x <= s);
-      if (lane < 0) {
-        lane = ends.length;
-        ends.push(en);
-      } else ends[lane] = en;
-      placed.push({ e, top: ((s - s0) / 3600) * HOUR, height: Math.max(((en - s) / 3600) * HOUR, 18), lane, lanes: 0 });
-    }
-    for (const p of placed) p.lanes = ends.length;
-    return placed;
+    return layoutDay(
+      dayEvents.filter((e) => !e.allDay),
+      epoch(startOfDay(d)),
+      HOUR,
+    );
   }
 
   // Feature 47: aktuelle Zeit, minütlich (auf die volle Minute) und nach
