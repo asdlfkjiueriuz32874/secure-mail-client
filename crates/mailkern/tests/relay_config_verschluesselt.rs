@@ -37,11 +37,12 @@ fn plain(pw: &str) -> String {
 /// Verschlüsselt wie der Relay (`smc-relay seal`), für Tests.
 fn seal_with(token: &str, plain: &[u8], salt: &[u8], nonce: &[u8]) -> String {
     let ikm = B64.decode(token).unwrap();
-    let mut key = [0u8; 32];
+    // Schlüssel direkt aus HKDF in den Schlüsseltyp (kein fester Startwert).
+    let mut key = chacha20poly1305::Key::default();
     hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), &ikm)
-        .expand(b"smc-config.v4 key", &mut key)
+        .expand(b"smc-config.v4 key", key.as_mut_slice())
         .unwrap();
-    let ct = chacha20poly1305::XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&key))
+    let ct = chacha20poly1305::XChaCha20Poly1305::new(&key)
         .encrypt(
             chacha20poly1305::XNonce::from_slice(nonce),
             Payload {
