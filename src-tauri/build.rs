@@ -30,8 +30,6 @@ const COMMANDS: &[&str] = &[
     "relay_config_fetch",
     "relay_config_apply",
     "relay_wipe_log",
-    "relay_wipe_limit_get",
-    "relay_wipe_limit_set",
     "relay_managed",
     "app_restart",
     "list_accounts",

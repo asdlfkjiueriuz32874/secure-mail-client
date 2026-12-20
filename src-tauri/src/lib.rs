@@ -679,8 +679,6 @@ pub fn run() {
             autoconfig::relay_config_fetch,
             autoconfig::relay_config_apply,
             wipe::relay_wipe_log,
-            wipe::relay_wipe_limit_get,
-            wipe::relay_wipe_limit_set,
             autoconfig::relay_managed,
             autoconfig::app_restart,
             html::open_link,

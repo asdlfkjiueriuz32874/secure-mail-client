@@ -1353,15 +1353,10 @@ export interface WipeRecord extends WipeEvent {
   at: number;
   /** #184: Einmal-Kennung der Anweisung. */
   id?: string;
-  /** #184: wegen der lokalen Obergrenze nicht ausgeführt. */
+  /** #184: wegen der früheren lokalen Obergrenze nicht ausgeführt (nur ältere Einträge, #186). */
   refused?: boolean;
 }
 export const relayWipeLog = () => invoke<WipeRecord[]>("relay_wipe_log");
-/** #184: lokale Obergrenze für Remote-Wipe. */
-export type WipeLimit = "none" | "managed" | "all";
-export const relayWipeLimitGet = () => invoke<WipeLimit>("relay_wipe_limit_get");
-export const relayWipeLimitSet = (password: string, limit: WipeLimit) =>
-  invoke<WipeLimit>("relay_wipe_limit_set", { password, limit });
 export const onRelayWipe = (cb: (e: WipeEvent) => void): Promise<UnlistenFn> =>
   listen<WipeEvent>("relay-wipe", (e) => cb(e.payload));
 export const onRelayStatus = (cb: (s: RelayStatus) => void): Promise<UnlistenFn> =>
