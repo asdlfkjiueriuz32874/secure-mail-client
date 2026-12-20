@@ -3,6 +3,7 @@
   // Wochenansicht | Terminbereich (Ansehen, Bearbeiten, Konflikt).
   // Termine kommen aus dem Tresor; Zeiten in Ortszeit des Systems.
   import { layoutDay } from "./dayLayout";
+  import { isWorkDay, loadWorkHours, offRanges, workHours } from "./workHours.svelte";
   import { onMount, tick, untrack } from "svelte";
   import * as api from "./api";
   import {
@@ -237,6 +238,7 @@
   let eventPanel = $state<{ requestDelete: () => void } | null>(null);
 
   onMount(() => {
+    void loadWorkHours();
     api.calendarViewGet().then(
       (v) => {
         if (!viewChosen && (v === "month" || v === "week" || v === "day")) view = v;
@@ -367,6 +369,7 @@
                 tabindex="-1"
                 class:other={d.getMonth() !== cursor.getMonth()}
                 class:today={sameDay(d, today)}
+                class:off={!isWorkDay(d, workHours.value)}
                 aria-label={`${d.getDate()}. ${isoDate(d)}`}
                 onclick={(e) => {
                   // Klick auf freie Fläche des Tages legt an (nicht auf Terminen).
@@ -449,6 +452,10 @@
               onpointerdown={(e) => pressHours(e, d)}
               data-testid="stunden"
             >
+              <!-- #171: außerhalb der Arbeitszeit dunkler -->
+              {#each offRanges(d, workHours.value) as [from, to] (from)}
+                <div class="offhours" aria-hidden="true" style:top={`${(from / 60) * HOUR}px`} style:height={`${((to - from) / 60) * HOUR}px`} data-testid="ausserhalb-arbeitszeit"></div>
+              {/each}
               {#if sweep && sweepRange && sameDay(sweep.day, d)}
                 <div
                   class="sweep"
@@ -612,6 +619,17 @@
   }
   .day.other {
     background: var(--bg-subtle);
+  }
+  /* Arbeitsfreier Tag (#171). */
+  .day.off {
+    background-image: linear-gradient(var(--cal-off), var(--cal-off));
+  }
+  .offhours {
+    position: absolute;
+    left: 0;
+    right: 0;
+    background: var(--cal-off);
+    pointer-events: none;
   }
   .day.other .num {
     color: var(--text-2);

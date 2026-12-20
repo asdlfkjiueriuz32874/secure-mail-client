@@ -113,6 +113,9 @@
   --flag-text-green: #1a7431;
   --flag-text-blue: #0a64d8;
   --flag-text-purple: #8a3cc4;
+  /* Kalender außerhalb der Arbeitszeit (#171): leicht abgedunkelt, als
+   * Überlagerung, damit Stundenlinien sichtbar bleiben. */
+  --cal-off: rgb(0 0 0 / 4.5%);
   --shadow-dialog: 0 20px 50px rgb(0 0 0 / 25%), 0 0 0 1px var(--line);
   /* Palette für Kalender und Adressbücher (Feature 29), Farbtöne wie macOS,
    * hell abgedunkelt: jede Farbe ≥ 3:1 gegen #ffffff und #f2f2f7
@@ -170,6 +173,7 @@
   --flag-text-green: #5fd37a;
   --flag-text-blue: #5caeff;
   --flag-text-purple: #c792ff;
+  --cal-off: rgb(0 0 0 / 22%);
   --shadow-dialog: 0 20px 50px rgb(0 0 0 / 60%), 0 0 0 1px var(--line);
   /* Palette Kalender/Adressbücher: macOS-Dunkelwerte, jede ≥ 3:1 gegen
    * #28282a und #1e1e20 (Rot 4,3/4,9 · Orange 7,2/8,1 · Gelb 10,4/11,8

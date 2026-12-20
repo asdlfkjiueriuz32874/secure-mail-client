@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-work-hours-set"
+description = "Enables the work_hours_set command without any pre-configured scope."
+commands.allow = ["work_hours_set"]
+
+[[permission]]
+identifier = "deny-work-hours-set"
+description = "Denies the work_hours_set command without any pre-configured scope."
+commands.deny = ["work_hours_set"]

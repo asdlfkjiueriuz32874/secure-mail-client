@@ -781,6 +781,9 @@
   }
   .ctxmenu button {
     display: flex;
+    /* Hover über die volle Breite, auch bei kurzen Einträgen (#171). */
+    width: 100%;
+    box-sizing: border-box;
     align-items: center;
     gap: var(--sp-2);
     padding: var(--sp-1) var(--sp-2);

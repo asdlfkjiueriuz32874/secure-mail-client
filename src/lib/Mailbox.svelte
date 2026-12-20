@@ -12,6 +12,7 @@
   import { DwellTimer, READ_AFTER_MS } from "./dwell";
   import { htmlDefault, loadHtmlDefault } from "./htmlDefault.svelte";
   import { loadFlagColor } from "./flagColor.svelte";
+  import ReaktionWahl from "./ReaktionWahl.svelte";
   import { accountColorKey, labelColor } from "./davcolors";
   import { loadReadAfter, readAfter } from "./readAfter.svelte";
   import PasswordPrompt from "./PasswordPrompt.svelte";
@@ -442,6 +443,12 @@
   // Labels (IMAP-Schlüsselwörter) der geöffneten Nachricht.
   let labels = $state<api.Label[]>([]);
   let labelOpen = $state(false);
+  // #171: Label-Menü schließt, sobald eine andere Nachricht geöffnet wird.
+  $effect(() => {
+    void openId;
+    void openAt;
+    labelOpen = false;
+  });
   let newLabel = $state("");
 
   async function loadLabels() {
@@ -1328,6 +1335,13 @@
         >
           <Icon name="unread" />
         </button>
+        <!-- #171: Reagieren oben in der Leiste (vorher unter dem Betreff) -->
+        <ReaktionWahl
+          allowed={!!reactions?.allowed && !reading?.crypto?.decryptError}
+          mine={reactions?.items.find((r) => r.own)?.emoji ?? null}
+          disabled={acting || !openRow || pane.kind !== "read" || !reading}
+          onReact={openId !== null ? react : undefined}
+        />
         <span class="grow"></span>
         <button
           type="button"
@@ -1408,7 +1422,6 @@
             answered={openRow?.answered ?? false}
             forwarded={openRow?.forwarded ?? false}
             {reactions}
-            onReact={at && openId !== null ? react : undefined}
             onSaveContact={(name, email) => (saveContact = { name, email })}
             onImportCalendar={at && openId !== null
               ? (index) => (importIcs = { accountId: at!.accountId, messageId: openId!, index })
