@@ -23,6 +23,7 @@
   } from "./caldates";
   import DavSidebar from "./DavSidebar.svelte";
   import EventPanel from "./EventPanel.svelte";
+  import { wheelStepper } from "./monthWheel";
   import Icon from "./Icon.svelte";
   import type { Mode } from "./ModeSwitch.svelte";
   import { collectionColor } from "./davcolors";
@@ -95,6 +96,15 @@
     void range;
     void loadEvents();
   });
+
+  // #173: In der Monatsansicht wechselt Scrollen nach oben/unten den Monat
+  // (die Knöpfe bleiben). Nicht, solange ein Termin offen ist.
+  const wheelStep = wheelStepper();
+  function monthWheel(e: WheelEvent) {
+    if (panel) return;
+    const dir = wheelStep(e);
+    if (dir !== 0) move(dir);
+  }
 
   function move(dir: -1 | 1) {
     cursor =
@@ -317,7 +327,7 @@
 
 <svelte:window onkeydown={shortcut} />
 
-<div class="calendar" class:withpanel={panel !== null}>
+<div class="calendar">
   <DavSidebar
     mode="calendar"
     kind="calendar"
@@ -355,7 +365,7 @@
     {#if notice}<p class="info banner" role="status">{notice}</p>{/if}
 
     {#if view === "month"}
-      <div class="month" role="grid" aria-label={rangeTitle("month", cursor)}>
+      <div class="month" role="grid" aria-label={rangeTitle("month", cursor)} onwheel={monthWheel} data-testid="monat">
         <div class="wd" role="row">
           {#each WEEKDAYS as w (w)}<span role="columnheader">{w}</span>{/each}
         </div>
@@ -524,9 +534,6 @@
     grid-template-rows: minmax(0, 1fr);
     height: 100%;
     background: var(--bg-content);
-  }
-  .calendar.withpanel {
-    grid-template-columns: var(--col-sidebar) minmax(0, 1fr) var(--col-list-default);
   }
   .main {
     display: flex;

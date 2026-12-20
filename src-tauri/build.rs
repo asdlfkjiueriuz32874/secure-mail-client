@@ -95,6 +95,7 @@ const COMMANDS: &[&str] = &[
     "dav_list_collections",
     "dav_set_collection_enabled",
     "dav_open_link",
+    "dav_event_html",
     "dav_set_collection_color",
     "dav_events",
     "dav_contacts",

@@ -271,6 +271,36 @@ pub fn prepare(raw: &[u8]) -> Result<Option<Prepared>> {
     let Some(src) = crate::mime::html_source(raw)? else {
         return Ok(None);
     };
+    prepare_source(src).map(Some)
+}
+
+/// Bereinigt ein HTML-Bruchstück (z. B. die HTML-Notiz eines Termins, #173)
+/// mit denselben Regeln wie Mails: Allowlist, Links nummeriert und nicht
+/// anklickbar, keine eingebetteten Teile, fremde Bilder nie geladen.
+/// Höchstens [`crate::mime::MAX_TEXT`].
+pub fn render_fragment(html: &str) -> Result<Rendered> {
+    if html.len() > crate::mime::MAX_TEXT {
+        return Err(Error::MessageTooLarge);
+    }
+    let p = prepare_source(crate::mime::HtmlSource {
+        html: html.to_owned(),
+        cids: HashMap::new(),
+    })?;
+    Ok(finish_with(p, &HashMap::new(), EVENT_CSS))
+}
+
+/// Zusätzliche Regeln für Termine (#173): nie waagrecht scrollen.
+const EVENT_CSS: &str = "html,body{overflow-x:hidden}body{margin:12px 16px}\
+     pre,.smc-text{white-space:pre-wrap}\
+     table{width:auto!important;max-width:100%}td,th{word-break:break-word}";
+
+/// Fertiges Dokument aus bereits bereinigtem und nummeriertem Inhalt (vom
+/// Kern erzeugt, z. B. aus Text). Für Termine (#173).
+pub fn event_document(body: &str) -> String {
+    document_with(body, EVENT_CSS)
+}
+
+fn prepare_source(src: crate::mime::HtmlSource) -> Result<Prepared> {
     let nonce = nonce()?;
     let img_tag = format!("smc-img-{nonce}");
     let link_tag = format!("smc-link-{nonce}");
@@ -409,13 +439,13 @@ pub fn prepare(raw: &[u8]) -> Result<Option<Prepared>> {
     }
     links.sort_by_key(|l| l.number);
 
-    Ok(Some(Prepared {
+    Ok(Prepared {
         body: out,
         nonce,
         images: std::mem::take(&mut *images.lock().unwrap_or_else(|e| e.into_inner())),
         cids: src.cids,
         links,
-    }))
+    })
 }
 
 enum Anchor {
@@ -444,6 +474,10 @@ fn next_anchor(s: &str) -> Option<(usize, Anchor)> {
 /// Setzt Bilder ein und baut das vollständige Dokument. Fremde Bilder nur,
 /// wenn sie in `fetched` stehen (also auf Wunsch geladen wurden).
 pub fn finish(p: Prepared, fetched: &HashMap<String, Image>) -> Rendered {
+    finish_with(p, fetched, "")
+}
+
+fn finish_with(p: Prepared, fetched: &HashMap<String, Image>, extra_css: &str) -> Rendered {
     let mut html = p.body;
     let mut total = 0usize;
     let mut remote = 0usize;
@@ -476,7 +510,7 @@ pub fn finish(p: Prepared, fetched: &HashMap<String, Image>) -> Rendered {
         html = html.replace(&placeholder, &format!("\"{src}\""));
     }
     Rendered {
-        html: document(&html),
+        html: document_with(&html, extra_css),
         links: p.links,
         remote_images: remote,
         loaded_images: loaded,
@@ -486,7 +520,7 @@ pub fn finish(p: Prepared, fetched: &HashMap<String, Image>) -> Rendered {
 /// Umrahmendes Dokument. Feste Farben sind hier gewollt: Mails sind für
 /// hellen Hintergrund gestaltet und werden unabhängig vom Erscheinungsbild
 /// der App auf Weiß gezeigt (dokumentierte Ausnahme der Design-Vorgaben).
-fn document(body: &str) -> String {
+fn document_with(body: &str, extra_css: &str) -> String {
     format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
          <meta name=\"color-scheme\" content=\"light\">\
@@ -499,7 +533,7 @@ fn document(body: &str) -> String {
          .smc-link{{color:#0a64d8;text-decoration:underline}}\
          .smc-ref{{color:#6e6e73;font-size:11px;margin-left:1px;text-decoration:none}}\
          blockquote{{margin:0 0 0 8px;padding-left:12px;border-left:3px solid #d2d2d7;color:#3a3a3c}}\
-         </style></head><body>{body}</body></html>"
+         {extra_css}</style></head><body>{body}</body></html>"
     )
 }
 

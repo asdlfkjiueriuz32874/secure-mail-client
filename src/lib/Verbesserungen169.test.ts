@@ -63,13 +63,18 @@ describe("Markierte Nachrichten farbig", () => {
     expect(row("Normal").classList.contains("flagged")).toBe(false);
   });
 
+  // #173 (Entscheidung Andreas 2026-12-20): Farbpunkte statt Auswahlliste;
+  // gleiche Prüfungen über die Knöpfe mit aria-pressed.
+  const gewaehlt = (g: HTMLElement) => g.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.dataset.value;
+  const punkt = (g: HTMLElement, v: string) => g.querySelector<HTMLButtonElement>(`button[data-value="${v}"]`)!;
+
   it("Einstellung: Auswahl speichert im Kern und setzt die Farbe an <html>", async () => {
     render(FlagColorSettings);
-    const sel = (await screen.findByTestId("markiert-farbe")) as HTMLSelectElement;
-    await waitFor(() => expect(sel.value).toBe("orange"));
+    const g = await screen.findByTestId("markiert-farbe");
+    await waitFor(() => expect(gewaehlt(g)).toBe("orange"));
     expect(document.documentElement.dataset.flagColor).toBe("orange");
-    expect([...sel.options].map((o) => o.value)).toEqual(["red", "orange", "green", "blue", "purple", "none"]);
-    await fireEvent.change(sel, { target: { value: "blue" } });
+    expect([...g.querySelectorAll<HTMLButtonElement>("button")].map((b) => b.dataset.value)).toEqual(["red", "orange", "green", "blue", "purple", "none"]);
+    await fireEvent.click(punkt(g, "blue"));
     await waitFor(() => expect(api.flagColorSet).toHaveBeenCalledWith("blue"));
     await waitFor(() => expect(document.documentElement.dataset.flagColor).toBe("blue"));
     expect(screen.getByTestId("markiert-beispiel").getAttribute("data-flag-sample")).toBe("blue");
@@ -78,11 +83,11 @@ describe("Markierte Nachrichten farbig", () => {
   it("Fehler beim Speichern: Anzeige bleibt beim bisherigen Wert", async () => {
     vi.mocked(api.flagColorSet).mockRejectedValueOnce("Gesperrt");
     render(FlagColorSettings);
-    const sel = (await screen.findByTestId("markiert-farbe")) as HTMLSelectElement;
-    await waitFor(() => expect(sel.value).toBe("orange"));
-    await fireEvent.change(sel, { target: { value: "green" } });
+    const g = await screen.findByTestId("markiert-farbe");
+    await waitFor(() => expect(gewaehlt(g)).toBe("orange"));
+    await fireEvent.click(punkt(g, "green"));
     expect((await screen.findByRole("alert")).textContent).toContain("Gesperrt");
-    expect(sel.value).toBe("orange");
+    expect(gewaehlt(g)).toBe("orange");
     expect(document.documentElement.dataset.flagColor).toBe("orange");
   });
 });

@@ -499,7 +499,11 @@ pub struct EventView {
     /// Wiederholung des Haupttermins (nur bei wiederkehrenden Terminen).
     pub recurrence: Option<ical::RecurrenceInfo>,
     /// Web-Adressen aus der Notiz (Bug 30), geprüft; Öffnen nur über den Kern.
+    /// Eintrag `n - 1` gehört zur Markierung `[n]` der HTML-Ansicht (#173);
+    /// leer, wenn diese Nummer keine Web-Adresse ist.
     pub links: Vec<String>,
+    /// Die Notiz liegt auch als HTML vor (`X-ALT-DESC`, #173).
+    pub html_description: bool,
     /// Erinnerung des Termins (Feature 38).
     pub alarm: ical::AlarmChoice,
     /// Organisator und Teilnehmer mit Status (leer ohne Teilnehmer).
@@ -565,7 +569,8 @@ fn event_view(raw: &str, local: &jiff::tz::TimeZone) -> Option<EventView> {
         all_day: e.all_day(),
         recurring: e.recurring(),
         recurrence: ical::recurrence_info(raw),
-        links: text_links(&e.description),
+        links: description_links(raw, &e.description),
+        html_description: ical::html_description(raw).is_some(),
         alarm: ical::alarm_choice(raw),
         summary: e.summary,
         location: e.location,
@@ -583,6 +588,23 @@ const MAX_LINK: usize = 2048;
 /// [`MAX_TEXT_LINKS`], je höchstens 2048 Zeichen, ohne Doppelte.
 pub fn text_links(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    for (_, _, s) in link_words(text) {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+        if out.len() >= MAX_TEXT_LINKS {
+            break;
+        }
+    }
+    out
+}
+
+/// Alle gültigen Web-Adressen in `text` mit Lage (Anfang, Ende in Bytes) und
+/// normalisierter Form, in Textreihenfolge (auch Doppelte). Grundlage von
+/// [`text_links`] und der Textansicht (#173), damit Nummern übereinstimmen.
+fn link_words(text: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let base = text.as_ptr() as usize;
     let split = |c: char| {
         c.is_whitespace()
             || matches!(
@@ -594,6 +616,8 @@ pub fn text_links(text: &str) -> Vec<String> {
         let w = word
             .trim_start_matches(['(', '['])
             .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']);
+        // `w` ist ein Teilstück von `text`: Lage über den Abstand der Anfänge.
+        let start = w.as_ptr() as usize - base;
         let lower = w.to_ascii_lowercase();
         let candidate = if lower.starts_with("https://") || lower.starts_with("http://") {
             w.to_owned()
@@ -620,11 +644,105 @@ pub fn text_links(text: &str) -> Vec<String> {
             continue;
         }
         let s = url.to_string();
-        if s.len() <= MAX_LINK && !out.contains(&s) {
-            out.push(s);
+        if s.len() <= MAX_LINK {
+            out.push((start, start + w.len(), s));
         }
-        if out.len() >= MAX_TEXT_LINKS {
-            break;
+    }
+    out
+}
+
+/// Links der Notiz in Nummernreihenfolge: aus der HTML-Fassung, sonst aus
+/// dem Text. Dieselbe Quelle wie [`event_description`].
+fn description_links(raw: &str, text: &str) -> Vec<String> {
+    match ical::html_description(raw).map(|h| crate::html_view::render_fragment(&h)) {
+        Some(Ok(r)) => numbered_links(&r.links),
+        _ => text_links(text),
+    }
+}
+
+/// Links nach Nummer (`[n]` → Eintrag `n - 1`); nur Web-Adressen, andere
+/// Ziele (z. B. `mailto:`) und fehlende Nummern bleiben leer.
+fn numbered_links(links: &[crate::html_view::Link]) -> Vec<String> {
+    let max = links
+        .iter()
+        .map(|l| l.number)
+        .max()
+        .unwrap_or(0)
+        .min(MAX_TEXT_LINKS);
+    let mut out = vec![String::new(); max];
+    for l in links {
+        let web = l.href.starts_with("https://") || l.href.starts_with("http://");
+        if web && l.number >= 1 && l.number <= max && l.href.len() <= MAX_LINK {
+            out[l.number - 1].clone_from(&l.href);
+        }
+    }
+    out
+}
+
+/// Notiz eines Termins als abgeschottetes HTML-Dokument (#173).
+pub struct EventDescription {
+    /// Vollständiges Dokument für `smc-html` (CSP-Sandbox).
+    pub html: String,
+    /// Wie [`EventView::links`].
+    pub links: Vec<String>,
+}
+
+/// Notiz immer als HTML: die HTML-Fassung (`X-ALT-DESC`) mit denselben
+/// Regeln wie Mails bereinigt (Links nummeriert und nicht anklickbar, fremde
+/// Bilder nie geladen); sonst der Text, maskiert, mit Zeilenumbrüchen und
+/// nummerierten Web-Adressen. `None` ohne Notiz.
+pub fn event_description(raw: &str) -> Result<Option<EventDescription>> {
+    if let Some(html) = ical::html_description(raw)
+        && let Ok(r) = crate::html_view::render_fragment(&html)
+    {
+        return Ok(Some(EventDescription {
+            links: numbered_links(&r.links),
+            html: r.html,
+        }));
+    }
+    let text = ical::event(raw)?.description;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    if text.len() > crate::mime::MAX_TEXT {
+        return Err(Error::MessageTooLarge);
+    }
+    let links = text_links(&text);
+    let mut body = String::with_capacity(text.len() + 64);
+    body.push_str("<div class=\"smc-text\">");
+    let mut pos = 0;
+    for (start, end, url) in link_words(&text) {
+        let Some(i) = links.iter().position(|l| *l == url) else {
+            continue;
+        };
+        body.push_str(&html_escape(&text[pos..start]));
+        body.push_str("<span class=\"smc-link\">");
+        body.push_str(&html_escape(&text[start..end]));
+        body.push_str(&format!("<sup class=\"smc-ref\">[{}]</sup></span>", i + 1));
+        pos = end;
+    }
+    body.push_str(&html_escape(&text[pos..]));
+    body.push_str("</div>");
+    Ok(Some(EventDescription {
+        html: crate::html_view::event_document(&body),
+        links,
+    }))
+}
+
+/// Maskiert Text für HTML; Steuer- und Richtungszeichen (außer Umbruch und
+/// Tab) entfallen.
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '\n' | '\t' => out.push(c),
+            c if c.is_control() || crate::mime::is_bidi_control(c) => {}
+            c => out.push(c),
         }
     }
     out

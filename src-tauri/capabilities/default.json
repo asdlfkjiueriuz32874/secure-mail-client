@@ -101,6 +101,7 @@
     "allow-dav-list-collections",
     "allow-dav-set-collection-enabled",
     "allow-dav-open-link",
+    "allow-dav-event-html",
     "allow-dav-set-collection-color",
     "allow-dav-events",
     "allow-dav-contacts",

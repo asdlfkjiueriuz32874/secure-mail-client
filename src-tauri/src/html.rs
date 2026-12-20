@@ -169,6 +169,56 @@ pub async fn html_view(
     })
 }
 
+/// Notiz eines Termins als abgeschottete HTML-Ansicht (#173), gleiche
+/// Auslieferung wie Mails (`smc-html`, CSP-Sandbox). Grundlage ist die
+/// gespeicherte gültige Fassung, wie bei `dav_open_link`; Links öffnet nur
+/// `dav_open_link` (die Ansicht selbst führt keine Ziele).
+#[tauri::command]
+pub async fn dav_event_html(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<HtmlView> {
+    let vault = state
+        .vault()
+        .ok_or_else(|| tresor::Error::Locked.to_string())?;
+    let session = vault
+        .current_session()
+        .ok_or_else(|| tresor::Error::Locked.to_string())?;
+    let db = mailkern::store::VaultDb::new(vault.clone())
+        .ok_or_else(|| tresor::Error::Locked.to_string())?;
+    let item =
+        mailkern::store::Db::run(&db, move |c| mailkern::dav::store::item(c, id)).map_err(kern)?;
+    if item.server_gone || item.collection.kind != mailkern::dav::client::CollectionKind::Calendar {
+        return Err(kern(mailkern::Error::NotFound));
+    }
+    let raw = item.raw;
+    let described =
+        tauri::async_runtime::spawn_blocking(move || mailkern::dav::event_description(&raw))
+            .await
+            .map_err(|_| "Interner Fehler.".to_owned())?
+            .map_err(kern)?;
+    let Some(d) = described else {
+        return Ok(HtmlView {
+            url: None,
+            token: None,
+            links: Vec::new(),
+            remote_images: 0,
+            loaded_images: 0,
+        });
+    };
+    if !vault.is_current_session(session) {
+        return Err(kern(mailkern::Error::Cancelled));
+    }
+    let t = token()?;
+    state
+        .html_views
+        .insert(t.clone(), d.html.into_bytes(), Vec::new(), session);
+    Ok(HtmlView {
+        url: Some(view_url(&t)),
+        token: Some(t),
+        links: Vec::new(),
+        remote_images: 0,
+        loaded_images: 0,
+    })
+}
+
 /// Öffnet Link Nummer `number` einer Ansicht im Browser des Systems. Das
 /// Ziel stammt aus dem Kern; die Oberfläche hat es vorher angezeigt.
 #[tauri::command]
