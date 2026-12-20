@@ -75,6 +75,8 @@
     "allow-calendar-view-set",
     "allow-flag-color-get",
     "allow-flag-color-set",
+    "allow-work-hours-get",
+    "allow-work-hours-set",
     "allow-read-after-get",
     "allow-read-after-set",
     "allow-conversation-view-get",

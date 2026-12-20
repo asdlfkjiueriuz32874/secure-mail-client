@@ -13,6 +13,7 @@
   import ConversationSettings from "./ConversationSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
   import CalendarSettings from "./CalendarSettings.svelte";
+  import WorkHoursSettings from "./WorkHoursSettings.svelte";
   import ContactSettings from "./ContactSettings.svelte";
   // Einstellungen als Dialog mit Reitern: Konten, Kalender, Kontakte,
   // Schlüssel, Mitteilungen, Sicherheit, Relay, Regeln, Darstellung.
@@ -141,6 +142,7 @@
         <Accounts />
       {:else if tab === "kalender"}
         <section class="calview" aria-labelledby="kalender-ansicht-titel"><CalendarSettings /></section>
+        <section class="calview" aria-labelledby="arbeitszeit-titel"><WorkHoursSettings /></section>
         <DavAccounts />
       {:else if tab === "kontakte"}
         <div class="cards">

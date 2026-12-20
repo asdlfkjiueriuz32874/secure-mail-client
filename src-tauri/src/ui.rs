@@ -298,6 +298,75 @@ pub fn calendar_view_set(
     Ok(view)
 }
 
+/// Arbeitszeit im Kalender (#171), Tresor.
+const WORK_HOURS_KEY: &str = "calendar.work_hours";
+
+/// Arbeitszeit: Beginn und Ende in Minuten seit Mitternacht, Arbeitstage
+/// nach ISO (1 = Montag … 7 = Sonntag). Außerhalb zeigt der Kalender die
+/// Zeit dunkler.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkHours {
+    pub enabled: bool,
+    pub start: u16,
+    pub end: u16,
+    pub days: Vec<u8>,
+}
+
+impl Default for WorkHours {
+    fn default() -> Self {
+        WorkHours {
+            enabled: true,
+            start: 8 * 60,
+            end: 17 * 60,
+            days: vec![1, 2, 3, 4, 5],
+        }
+    }
+}
+
+impl WorkHours {
+    /// Beginn vor Ende, beides innerhalb des Tages, Tage 1–7 ohne Doppelte.
+    fn valid(&self) -> bool {
+        let mut seen = [false; 8];
+        self.start < self.end
+            && self.end <= 24 * 60
+            && self.days.len() <= 7
+            && self
+                .days
+                .iter()
+                .all(|&d| (1..=7).contains(&d) && !std::mem::replace(&mut seen[d as usize], true))
+    }
+}
+
+/// Gespeicherter Wert, nur wenn gültig; sonst der Standard (8–17 Uhr, Mo–Fr).
+fn work_hours_from(v: Option<&str>) -> WorkHours {
+    v.and_then(|s| serde_json::from_str::<WorkHours>(s).ok())
+        .filter(WorkHours::valid)
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn work_hours_get(state: State<'_, Arc<AppState>>) -> CmdResult<WorkHours> {
+    let v = db(&state)?
+        .run(|c| store::get_setting(c, WORK_HOURS_KEY))
+        .map_err(|e| e.to_string())?;
+    Ok(work_hours_from(v.as_deref()))
+}
+
+#[tauri::command]
+pub fn work_hours_set(state: State<'_, Arc<AppState>>, hours: WorkHours) -> CmdResult<WorkHours> {
+    if !hours.valid() {
+        return Err("Arbeitszeit ungültig: Der Beginn muss vor dem Ende liegen.".into());
+    }
+    let mut hours = hours;
+    hours.days.sort_unstable();
+    let json = serde_json::to_string(&hours).map_err(|e| e.to_string())?;
+    db(&state)?
+        .run(|c| store::set_setting(c, WORK_HOURS_KEY, &json))
+        .map_err(|e| e.to_string())?;
+    Ok(hours)
+}
+
 /// Schriftfarbe markierter Nachrichten in der Liste (#169), Tresor.
 const FLAG_COLOR_KEY: &str = "ui.flag_color";
 
@@ -360,6 +429,53 @@ pub fn flag_color_set(state: State<'_, Arc<AppState>>, color: FlagColor) -> CmdR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arbeitszeit_nur_gueltige_werte() {
+        let std = WorkHours::default();
+        assert_eq!(
+            (std.start, std.end, std.days.clone()),
+            (480, 1020, vec![1, 2, 3, 4, 5])
+        );
+        assert!(std.enabled && std.valid());
+        assert_eq!(work_hours_from(None), std);
+        let ok = r#"{"enabled":false,"start":420,"end":960,"days":[1,3,5]}"#;
+        assert_eq!(
+            work_hours_from(Some(ok)),
+            WorkHours {
+                enabled: false,
+                start: 420,
+                end: 960,
+                days: vec![1, 3, 5]
+            }
+        );
+        // Ungültig oder fremd: Standard.
+        for bad in [
+            "",
+            "kein json",
+            r#"{"enabled":true,"start":600,"end":600,"days":[1]}"#,
+            r#"{"enabled":true,"start":900,"end":480,"days":[1]}"#,
+            r#"{"enabled":true,"start":0,"end":1441,"days":[1]}"#,
+            r#"{"enabled":true,"start":480,"end":1020,"days":[0]}"#,
+            r#"{"enabled":true,"start":480,"end":1020,"days":[8]}"#,
+            r#"{"enabled":true,"start":480,"end":1020,"days":[1,1]}"#,
+            r#"{"enabled":true,"start":480,"end":1020,"days":[1,2,3,4,5,6,7,1]}"#,
+            r#"{"enabled":true,"start":480,"end":1020,"days":[1],"x":1}"#,
+            r#"{"enabled":true,"start":-1,"end":1020,"days":[1]}"#,
+        ] {
+            assert_eq!(work_hours_from(Some(bad)), std, "{bad}");
+        }
+        // Ganzer Tag und keine Arbeitstage sind gültig.
+        assert!(
+            WorkHours {
+                enabled: true,
+                start: 0,
+                end: 1440,
+                days: vec![]
+            }
+            .valid()
+        );
+    }
 
     #[test]
     fn markiert_farbe_nur_zulaessige_werte() {

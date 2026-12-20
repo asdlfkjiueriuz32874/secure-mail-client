@@ -608,6 +608,15 @@ export const htmlDefaultGet = () => invoke<boolean>("html_default_get");
 export type FlagColor = "none" | "red" | "orange" | "green" | "blue" | "purple";
 export const flagColorGet = () => invoke<FlagColor>("flag_color_get");
 export const flagColorSet = (color: FlagColor) => invoke<FlagColor>("flag_color_set", { color });
+/** Arbeitszeit im Kalender (#171): Minuten seit Mitternacht, Tage 1 = Mo … 7 = So. */
+export interface WorkHours {
+  enabled: boolean;
+  start: number;
+  end: number;
+  days: number[];
+}
+export const workHoursGet = () => invoke<WorkHours>("work_hours_get");
+export const workHoursSet = (hours: WorkHours) => invoke<WorkHours>("work_hours_set", { hours });
 export const htmlDefaultSet = (on: boolean) => invoke<boolean>("html_default_set", { on });
 /** Standardansicht des Kalenders (#157), im Tresor. */
 export type CalendarView = "month" | "week" | "day";
