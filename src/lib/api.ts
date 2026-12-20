@@ -968,8 +968,12 @@ export interface EventView {
   recurring: boolean;
   /** Wiederholung (nur wiederkehrende Termine); `rule` null bei fremden, komplexeren Regeln. */
   recurrence?: RecurrenceInfo | null;
-  /** Web-Adressen aus der Notiz (vom Kern geprüft); Öffnen über `davOpenLink`. */
+  /** Web-Adressen aus der Notiz (vom Kern geprüft); Öffnen über `davOpenLink`.
+   *  Eintrag `n - 1` gehört zur Markierung `[n]` der HTML-Ansicht (#173); leer,
+   *  wenn diese Nummer keine Web-Adresse ist. */
   links?: string[];
+  /** Notiz liegt auch als HTML vor (`X-ALT-DESC`, #173). */
+  htmlDescription?: boolean;
   /** Erinnerung des Termins. */
   alarm?: AlarmChoice;
   /** Organisator und Teilnehmer mit Status (leer ohne Teilnehmer). */
@@ -1206,6 +1210,8 @@ export type AlarmChoice =
 export const ALARM_MINUTES = [15, 30, 60, 1440] as const;
 /** Link Nummer `number` (ab 1) aus der Notiz eines Termins im Browser öffnen. */
 export const davOpenLink = (id: number, number: number) => invoke<void>("dav_open_link", { id, number });
+/** #173: Notiz eines Termins als abgeschottete HTML-Ansicht (`smc-html`). */
+export const davEventHtml = (id: number) => invoke<HtmlView>("dav_event_html", { id });
 export const davSaveEvent = (collectionId: number, id: number | null, event: EventInput) =>
   invoke<SaveResult>("dav_save_event", { collectionId, id, event });
 export const davSaveContact = (collectionId: number, id: number | null, contact: ContactInput) =>

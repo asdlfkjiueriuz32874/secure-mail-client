@@ -933,6 +933,24 @@ pub fn new_event(uid: &str, input: &EventInput, now: i64) -> Result<String> {
     Ok(write(&l))
 }
 
+/// HTML-Fassung der Notiz des Haupttermins (`X-ALT-DESC;FMTTYPE=text/html`,
+/// u. a. Outlook/Exchange), entschlüsselt, aber noch nicht bereinigt (#173).
+/// `None` ohne solche Angabe oder wenn sie leer ist.
+pub fn html_description(raw: &str) -> Option<String> {
+    let lines = parse(raw).ok()?;
+    let range = master(&lines, true)?;
+    let own = own_lines(&lines, range);
+    let html = own
+        .iter()
+        .find(|(_, l)| {
+            l.name == "X-ALT-DESC"
+                && l.param("FMTTYPE")
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("text/html"))
+        })
+        .map(|(_, l)| unescape(&l.value))?;
+    (!html.trim().is_empty()).then_some(html)
+}
+
 /// Ändert Titel, Zeit, Ort und Notiz eines bestehenden Termins. Nur Felder,
 /// deren Inhalt sich ändert, werden neu geschrieben; alle anderen Angaben
 /// (Erinnerungen, Teilnehmer, eigene Felder, Zeitzone) bleiben unverändert.
@@ -982,10 +1000,12 @@ pub fn update_event(raw: &str, input: &EventInput, now: i64) -> Result<String> {
         .ok_or(Error::Unparsable)?;
     }
     if current.description != input.description.trim() {
+        // #173: Die HTML-Fassung (X-ALT-DESC) gehört zur alten Notiz; mit
+        // neuer Notiz entfällt sie, sonst zeigte die Ansicht den alten Text.
         replace_field(
             &mut lines,
             true,
-            &["DESCRIPTION"],
+            &["DESCRIPTION", "X-ALT-DESC"],
             &text("DESCRIPTION", &input.description),
         )
         .ok_or(Error::Unparsable)?;

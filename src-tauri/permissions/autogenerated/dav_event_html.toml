@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dav-event-html"
+description = "Enables the dav_event_html command without any pre-configured scope."
+commands.allow = ["dav_event_html"]
+
+[[permission]]
+identifier = "deny-dav-event-html"
+description = "Denies the dav_event_html command without any pre-configured scope."
+commands.deny = ["dav_event_html"]

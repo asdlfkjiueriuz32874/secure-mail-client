@@ -8,7 +8,7 @@
   import Icon from "./Icon.svelte";
   import RecipientInput from "./RecipientInput.svelte";
   import { collectionColor } from "./davcolors";
-  import { tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
 
   let {
     itemId,
@@ -476,6 +476,61 @@
 
   /** Entf-Taste im Kalender: wie der Papierkorb-Knopf (erst nachfragen,
    *  dann löschen); nicht bei Abo-Kalendern und während der Bearbeitung. */
+  // #173: Termin als Dialog über dem Kalender (wie die Einstellungen).
+  // Fokus beim Öffnen in den Dialog, beim Schließen zurück zum Auslöser.
+  let dialog = $state<HTMLDivElement | null>(null);
+  let opener: HTMLElement | null = null;
+  onMount(() => {
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog?.focus();
+  });
+  onDestroy(() => {
+    if (opener?.isConnected && (document.activeElement === document.body || !document.activeElement)) opener.focus();
+  });
+
+  function dialogKey(e: KeyboardEvent) {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    e.preventDefault();
+    if (editing) cancelEdit();
+    else onclose();
+  }
+
+  // Klick neben den Dialog schließt ihn (nicht beim Bearbeiten: Eingaben
+  // gingen verloren). Nur wenn Drücken und Loslassen daneben waren.
+  let downOutside = false;
+  function backdropDown(e: PointerEvent) {
+    downOutside = e.target === e.currentTarget;
+  }
+  function backdropClick(e: MouseEvent) {
+    if (downOutside && e.target === e.currentTarget && !editing && !busy) onclose();
+    downOutside = false;
+  }
+
+  // #173: Notiz immer als HTML – vom Kern bereinigt, über `smc-html` in einem
+  // <iframe sandbox> ohne Freigaben (wie Mails). Scheitert das, bleibt der
+  // reine Text.
+  let descUrl = $state<string | null>(null);
+  let descFailed = $state(false);
+  let descSeq = 0;
+  $effect(() => {
+    const it = item;
+    const v = it?.server;
+    const seq = ++descSeq;
+    descUrl = null;
+    descFailed = false;
+    if (!it || !v || !(v.description || v.htmlDescription)) return;
+    api.davEventHtml(it.id).then(
+      (h) => {
+        if (seq !== descSeq) return;
+        if (h.url) descUrl = h.url;
+        else descFailed = true;
+      },
+      () => {
+        if (seq === descSeq) descFailed = true;
+      },
+    );
+  });
+
   export function requestDelete() {
     if (!item || editing || busy || calendar?.readonly) return;
     void remove();
@@ -522,8 +577,9 @@
   }
 </script>
 
-<aside class="panel" aria-label="Termin">
-  <div class="toolbar" role="toolbar" aria-label="Termin" data-tauri-drag-region>
+<div class="overlay" role="presentation" onkeydown={dialogKey} onpointerdown={backdropDown} onclick={backdropClick}>
+<div class="panel" role="dialog" aria-modal="true" aria-label="Termin" tabindex="-1" bind:this={dialog} data-testid="termin-dialog">
+  <div class="toolbar" role="toolbar" aria-label="Termin">
     {#if item && !editing && !calendar?.readonly}
       <button
         type="button"
@@ -552,7 +608,7 @@
       </button>
     {/if}
     <span class="grow"></span>
-    <button type="button" class="iconbtn" aria-label="Schließen" onclick={onclose}><Icon name="close" /></button>
+    <button type="button" class="iconbtn" aria-label="Schließen" title="Schließen (Esc)" onclick={onclose}><Icon name="close" /></button>
   </div>
 
   <div class="body">
@@ -631,6 +687,9 @@
         </div>
         <label>Ort <input bind:value={location} maxlength="300" /></label>
         <label>Notiz <textarea bind:value={description} rows="5" maxlength="10000"></textarea></label>
+        {#if item?.server?.htmlDescription}
+          <p class="hint" data-testid="notiz-html-hinweis">Die Notiz liegt auch formatiert vor. Änderst du sie, gilt danach nur noch dieser Text.</p>
+        {/if}
         {#if scope !== "occurrence"}
           <label>Erinnerung
             <select bind:value={alarmSel} data-testid="erinnerung">
@@ -753,29 +812,6 @@
         {/if}
         {#if v.location}<p class="line"><Icon name="pin" size="s" /> {v.location}</p>{/if}
         {#if alarmText(v.alarm)}<p class="line" data-testid="termin-erinnerung"><Icon name="bell" size="s" /> {alarmText(v.alarm)}</p>{/if}
-        {#if v.description}<pre class="desc">{v.description}</pre>{/if}
-        {#if (v.links?.length ?? 0) > 0}
-          <section class="links" aria-labelledby="termin-links-titel" data-testid="termin-links">
-            <h3 id="termin-links-titel">Links in diesem Termin</h3>
-            <ol>
-              {#each v.links ?? [] as href, i (href)}
-                <li>
-                  <span class="num">[{i + 1}]</span>
-                  <span class="target" data-testid="termin-link-ziel">{href}</span>
-                  {#if confirmLink === i + 1}
-                    <span class="confirm" role="group" aria-label="Link öffnen bestätigen">
-                      <span class="hint">Im Browser öffnen: <strong>{href}</strong></span>
-                      <button type="button" class="small" onclick={() => openLink(i + 1)} data-testid="termin-link-ja">Öffnen</button>
-                      <button type="button" class="small secondary" onclick={() => (confirmLink = null)}>Abbrechen</button>
-                    </span>
-                  {:else}
-                    <button type="button" class="small secondary" onclick={() => (confirmLink = i + 1)} data-testid="termin-link-oeffnen">Öffnen …</button>
-                  {/if}
-                </li>
-              {/each}
-            </ol>
-          </section>
-        {/if}
         {#if (v.attendees?.length ?? 0) > 0}
           <section class="people" aria-label="Teilnehmer" data-testid="teilnehmer-liste">
             <h3>Teilnehmer</h3>
@@ -793,6 +829,42 @@
             </ul>
           </section>
         {/if}
+        {#if (v.links ?? []).some((l) => l)}
+          <section class="links" aria-labelledby="termin-links-titel" data-testid="termin-links">
+            <h3 id="termin-links-titel">Links in diesem Termin</h3>
+            <ol>
+              {#each v.links ?? [] as href, i (i)}
+                {#if href}
+                  <li>
+                    <span class="num">[{i + 1}]</span>
+                    <span class="target" title={href} data-testid="termin-link-ziel">{href}</span>
+                    {#if confirmLink === i + 1}
+                      <span class="confirm" role="group" aria-label="Link öffnen bestätigen">
+                        <span class="hint">Im Browser öffnen: <strong>{href}</strong></span>
+                        <button type="button" class="small" onclick={() => openLink(i + 1)} data-testid="termin-link-ja">Öffnen</button>
+                        <button type="button" class="small secondary" onclick={() => (confirmLink = null)}>Abbrechen</button>
+                      </span>
+                    {:else}
+                      <button type="button" class="small secondary" onclick={() => (confirmLink = i + 1)} data-testid="termin-link-oeffnen">Öffnen …</button>
+                    {/if}
+                  </li>
+                {/if}
+              {/each}
+            </ol>
+          </section>
+        {/if}
+        {#if descUrl}
+          <iframe
+            class="descframe"
+            src={descUrl}
+            sandbox=""
+            referrerpolicy="no-referrer"
+            title="Notiz des Termins (abgeschottet)"
+            data-testid="termin-notiz-html"
+          ></iframe>
+        {:else if descFailed && v.description}
+          <pre class="desc" data-testid="termin-notiz-text">{v.description}</pre>
+        {/if}
       {:else}
         <p class="hint">Dieser Eintrag kann nicht gelesen werden.</p>
       {/if}
@@ -800,7 +872,8 @@
       <p class="hint">Wird geladen …</p>
     {/if}
   </div>
-</aside>
+</div>
+</div>
 
 <style>
   .scope {
@@ -845,15 +918,24 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: var(--sp-2);
+    min-width: 0;
     font-size: var(--fs-s);
   }
   .links .num {
     color: var(--text-2);
   }
+  /* #173: lange Ziele einzeilig gekürzt (voll im Tooltip und in der
+   * Bestätigung), nie waagrecht scrollen. */
   .links .target {
     color: var(--text-2);
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .links .confirm strong {
     overflow-wrap: anywhere;
-    flex: 1 1 200px;
   }
   .links .confirm {
     display: flex;
@@ -913,13 +995,32 @@
     background: var(--danger-bg);
     color: var(--danger);
   }
+  /* #173: Dialog über dem Kalender wie die Einstellungen. Nie höher als das
+   * Fenster; nur der Inhalt scrollt, und nur senkrecht. */
+  .overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    background: var(--bg-overlay);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--sp-4);
+  }
   .panel {
+    width: min(640px, 100%);
+    max-height: min(760px, 100%);
     display: flex;
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    border-left: 1px solid var(--line);
     background: var(--bg-content);
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow-dialog);
+    overflow: hidden;
+  }
+  .panel:focus {
+    outline: none;
   }
   .toolbar {
     height: var(--titlebar-h);
@@ -931,6 +1032,13 @@
     border-bottom: 1px solid var(--line);
     background: var(--bg-toolbar);
   }
+  .descframe {
+    display: block;
+    width: 100%;
+    height: clamp(180px, 45vh, 420px);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-m);
+  }
   .grow {
     flex: 1;
   }
@@ -939,7 +1047,10 @@
   }
   .body {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
+    overflow-wrap: anywhere;
     padding: var(--sp-4);
     display: grid;
     align-content: start;
@@ -1007,6 +1118,7 @@
   .desc {
     margin: 0;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
     font: inherit;
     line-height: var(--lh);
   }
