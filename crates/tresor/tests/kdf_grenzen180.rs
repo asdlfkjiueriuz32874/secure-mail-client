@@ -7,6 +7,13 @@ use std::time::Instant;
 
 use tresor::{Error, KdfParams};
 
+/// Zufällige Bytes zur Laufzeit (keine festen Passwörter oder Salts).
+fn zufall<const N: usize>() -> [u8; N] {
+    let mut b = [0u8; N];
+    getrandom::fill(&mut b).unwrap();
+    b
+}
+
 fn p(m: u32, t: u32, l: u32) -> KdfParams {
     KdfParams {
         memory_kib: m,
@@ -55,10 +62,11 @@ fn grenzen_genau_und_einen_schritt_darueber() {
 #[test]
 fn manipulierte_werte_werden_ohne_ableitung_abgelehnt() {
     // Die Ablehnung kommt sofort, ohne Speicher zu reservieren.
-    let salt = [0u8; tresor::kdf::SALT_LEN];
+    let salt = zufall::<{ tresor::kdf::SALT_LEN }>();
+    let pw = zufall::<16>();
     let t = Instant::now();
     assert!(matches!(
-        tresor::kdf::derive_kek(b"x", &salt, &p(u32::MAX, u32::MAX, u32::MAX)),
+        tresor::kdf::derive_kek(&pw, &salt, &p(u32::MAX, u32::MAX, u32::MAX)),
         Err(Error::CorruptHeader)
     ));
     assert!(t.elapsed().as_millis() < 50);
@@ -68,7 +76,8 @@ fn manipulierte_werte_werden_ohne_ableitung_abgelehnt() {
 #[test]
 #[ignore]
 fn messung() {
-    let salt = [7u8; tresor::kdf::SALT_LEN];
+    let salt = zufall::<{ tresor::kdf::SALT_LEN }>();
+    let pw = zufall::<16>();
     for (name, k) in [
         ("Vorgabe 64 MiB t=3 p=4", KdfParams::RECOMMENDED),
         (
@@ -78,7 +87,7 @@ fn messung() {
         ("256 MiB t=12 p=4 (Grenze Aufwand)", p(256 * 1024, 12, 4)),
     ] {
         let t = Instant::now();
-        tresor::kdf::derive_kek(b"messung", &salt, &k).unwrap();
+        tresor::kdf::derive_kek(&pw, &salt, &k).unwrap();
         println!("{name}: {:.2} s", t.elapsed().as_secs_f64());
     }
 }

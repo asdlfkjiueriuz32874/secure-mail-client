@@ -225,8 +225,10 @@ fn erneuerung_nur_entsperrt_und_mit_richtigem_passwort() {
         v.rotate_key(&NEU, None),
         Err(Error::WrongPassword)
     ));
+    // Zu kurzes neues Passwort (4 Zeichen, zur Laufzeit erzeugt).
+    let kurz = zufall_hex(2);
     assert!(matches!(
-        v.rotate_key(&ALT, Some("kurz")),
+        v.rotate_key(&ALT, Some(&kurz)),
         Err(Error::WeakPassword(_))
     ));
     v.lock();

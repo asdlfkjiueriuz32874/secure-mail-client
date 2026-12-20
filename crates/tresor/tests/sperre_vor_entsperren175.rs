@@ -128,10 +128,8 @@ fn alte_sitzung_bleibt_nach_neuem_entsperren_ungueltig() {
 #[test]
 fn falsches_passwort_zaehlt_nicht_als_laufend() {
     let (_t, v) = tresor();
-    assert!(matches!(
-        v.unlock("falsches-passwort-test"),
-        Err(Error::WrongPassword)
-    ));
+    let falsch: String = zufall(16).iter().map(|x| format!("{x:02x}")).collect();
+    assert!(matches!(v.unlock(&falsch), Err(Error::WrongPassword)));
     assert!(!v.unlock_pending());
     assert!(!v.is_unlocked());
 }
