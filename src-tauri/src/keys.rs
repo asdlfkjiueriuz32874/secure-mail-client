@@ -463,10 +463,14 @@ pub async fn export_key(
     if vault.current_session() != session || session.is_none() {
         return Err(mailkern::Error::Cancelled.to_string());
     }
-    tauri::async_runtime::spawn_blocking(move || mailkern::export::write(&path, &data))
-        .await
-        .map_err(|_| "Interner Fehler.".to_owned())?
-        .map_err(|e| e.to_string())?;
+    // #179: Nach einer Sperre während des Schreibens bleibt keine Datei.
+    let v = vault.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        mailkern::export::write_checked(&path, &data, || v.current_session() == session)
+    })
+    .await
+    .map_err(|_| "Interner Fehler.".to_owned())?
+    .map_err(|e| e.to_string())?;
     Ok(true)
 }
 

@@ -175,7 +175,18 @@
         settingsOpen = false;
         mode = "mail";
         composeTo = null;
-        if (w.scope === "all") {
+        if (w.scope === "all" && w.complete === false) {
+          // #184: Nicht alles gelöscht: nie „vollständig gelöscht“ melden.
+          wipeNotice = null;
+          forgot = false;
+          password = confirm = "";
+          void refresh().then(() => {
+            info = "";
+            error = w.vaultDeleted
+              ? "Der Betreiber deines Relay hat ein Remote-Wipe angewiesen. Der Tresor wurde gelöscht, aber nicht alles ließ sich entfernen (z. B. Einträge im Schlüsselbund). Bitte prüfe den Schlüsselbund des Systems."
+              : "Der Betreiber deines Relay hat ein Remote-Wipe angewiesen, das nicht vollständig ausgeführt werden konnte. Der Tresor wurde NICHT gelöscht. Bitte wende dich an den Betreiber oder setze den Tresor selbst zurück.";
+          });
+        } else if (w.scope === "all") {
           // Tresor ist gelöscht: zurück zur Einrichtung.
           wipeNotice = null;
           forgot = false;
@@ -279,9 +290,9 @@
           <form class="token" onsubmit={(e) => { e.preventDefault(); doUnlockToken(); }} aria-labelledby="token-titel" data-testid="token-entsperren">
             <h3 id="token-titel">Mit Hardware-Token</h3>
             {#if systemDialog}
-              <p class="hint" id="token-hinweis">Token anstecken. Windows fragt danach in einem eigenen Fenster nach der PIN und der Berührung.</p>
+              <p class="hint" id="token-hinweis">Token anstecken. Windows fragt danach in einem eigenen Fenster nach der PIN und der Berührung, ein zweites Mal für die neue Challenge.</p>
             {:else}
-              <p class="hint" id="token-hinweis">Token anstecken, PIN des Tokens eingeben, danach den Token berühren.</p>
+              <p class="hint" id="token-hinweis">Token anstecken, PIN des Tokens eingeben, danach den Token zweimal berühren (Entsperren und neue Challenge).</p>
               <label>PIN des Tokens
                 <input type="password" autocomplete="off" bind:value={pin} required minlength="4" maxlength="63" aria-describedby="token-hinweis" data-testid="token-pin" />
               </label>
@@ -301,6 +312,13 @@
               auf diesem Gerät endgültig: Nachrichten-Kopien, Entwürfe, Postausgang, private Schlüssel, Kalender und
               Kontakte. Nachrichten auf dem Server bleiben erhalten. Mit einer Sicherung und ihrem
               Wiederherstellungsgeheimnis lassen sich Schlüssel, Entwürfe und Postausgang danach zurückholen.
+            </p>
+            <p class="hint" data-testid="zuruecksetzen-restdaten">
+              Gelöscht werden die Dateien des Tresors; sicheres Überschreiben ist nicht garantiert. Auf SSDs und
+              Dateisystemen, die beim Schreiben kopieren (z. B. APFS, Btrfs), können verschlüsselte Reste auf dem
+              Datenträger bleiben, die sich mit dem bisherigen Master-Passwort unter Umständen noch öffnen lassen.
+              Ältere Sicherungen bleiben mit ihrem Wiederherstellungsgeheimnis lesbar. Schalte deshalb die
+              Festplattenverschlüsselung des Systems ein (FileVault, BitLocker, LUKS).
             </p>
             <form onsubmit={(e) => { e.preventDefault(); doReset(); }}>
               <label>Zum Bestätigen „{api.RESET_WORD}“ eingeben

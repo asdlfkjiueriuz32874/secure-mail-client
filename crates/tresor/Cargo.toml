@@ -19,7 +19,12 @@ sha2 = "0.10"
 thiserror = "2"
 zeroize = { version = "1.8", features = ["zeroize_derive"] }
 
+[features]
+# Nur für Tests: Haken in der Entsperrung (deterministische Sperr-Tests, #175).
+test-hooks = []
+
 [dev-dependencies]
+tresor = { path = ".", features = ["test-hooks"] }
 tempfile = "3"
 hmac = "0.12"
 sha1 = "0.10"

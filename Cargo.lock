@@ -3009,6 +3009,7 @@ dependencies = [
  "jiff 1.1.0",
  "keyring",
  "lettre",
+ "libc",
  "mail-parser",
  "openssl-sys",
  "quick-xml",
@@ -5976,6 +5977,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "tresor",
  "zeroize",
 ]
 

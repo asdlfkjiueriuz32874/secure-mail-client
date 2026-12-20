@@ -12,6 +12,9 @@ pub enum Error {
     #[error("Der Tresor ist gesperrt.")]
     Locked,
 
+    #[error("Das Entsperren wurde durch eine Sperre abgebrochen.")]
+    UnlockCancelled,
+
     #[error("Es gibt bereits einen Tresor in diesem Verzeichnis.")]
     AlreadyExists,
 
@@ -26,6 +29,14 @@ pub enum Error {
 
     #[error("Die Tresor-Kopfdatei ist beschädigt oder unbekannt.")]
     CorruptHeader,
+
+    #[error("Die Tresor-Kopfdatei ist veraltet und passt nicht zur Datenbank.")]
+    StaleHeader,
+
+    #[error(
+        "Die Erneuerung des Datenschlüssels ist unterbrochen. Bitte mit dem Master-Passwort entsperren."
+    )]
+    RotationPending,
 
     #[error("Fehler bei der Schlüsselableitung.")]
     Kdf,

@@ -351,6 +351,21 @@ fn show(app: &AppHandle, title: &str, body: &str) {
     let _ = app.notification().builder().title(title).body(body).show();
 }
 
+/// Zeigt eine Meldung mit Inhalt (Absender, Betreff, Termintitel) nur,
+/// solange `session` gilt (#182). Die Prüfung läuft unter dem
+/// Verbindungs-Mutex des Tresors ([`tresor::Vault::while_session`]); eine
+/// Sperre kann nicht zwischen Prüfung und Anzeige fallen. `false`: nichts
+/// angezeigt.
+fn show_in_session(app: &AppHandle, session: u64, title: &str, body: &str) -> bool {
+    let state = app.state::<Arc<AppState>>();
+    let Some(vault) = state.vault() else {
+        return false;
+    };
+    vault
+        .while_session(session, || show(app, title, body))
+        .is_ok()
+}
+
 fn unlocked(state: &AppState) -> bool {
     state.vault().is_some_and(|v| v.is_unlocked())
 }
@@ -562,7 +577,14 @@ async fn watch_loop(
         }
         let state = app.state::<Arc<AppState>>();
         let key = CredentialKey::imap(&t.account_id, &t.imap, &t.username);
-        let Ok(Some(password)) = state.creds.load(&key) else {
+        // Gesperrt nur über den ausdrücklich erlaubten Sonderpfad (#183):
+        // direkt aus dem Schlüsselbund, ohne Zwischenspeicher.
+        let loaded = if locked {
+            state.creds_cache.load_unattended(&key)
+        } else {
+            state.creds.load(&key)
+        };
+        let Ok(Some(password)) = loaded else {
             return; // ohne Zugangsdaten keine Überwachung
         };
         let id = t.account_id.clone();
@@ -648,8 +670,10 @@ fn spawn_ticker(app: AppHandle) {
                 last_refresh = t;
                 refresh(&app);
             }
-            let is_unlocked = unlocked(&state);
-            let fire: Vec<(String, String)> = {
+            // #182: Titel nur für die Sitzung, in der sie gelesen wurden.
+            let session = state.vault().and_then(|v| v.current_session());
+            let is_unlocked = session.is_some();
+            let fire: Vec<((String, String), (String, String))> = {
                 let mut n = state.notify.lock();
                 if !n.prefs.reminders || (!is_unlocked && !n.prefs.reminders_locked) {
                     continue;
@@ -662,19 +686,35 @@ fn spawn_ticker(app: AppHandle) {
                     n.fired.insert((r.at, r.start));
                 }
                 n.fired.retain(|(at, _)| t - at < 86_400);
+                let locked_ok = n.prefs.reminders_locked;
                 list.iter()
+                    .filter(|_| is_unlocked || locked_ok)
                     .map(|r| {
                         let title = if is_unlocked {
                             r.title.as_deref()
                         } else {
                             None
                         };
-                        reminder_text(title, &r.calendar, r.start, t)
+                        (
+                            reminder_text(title, &r.calendar, r.start, t),
+                            reminder_text(None, &r.calendar, r.start, t),
+                        )
                     })
                     .collect()
             };
-            for (title, body) in fire {
-                show(&app, &title, &body);
+            let locked_ok = state.notify.lock().prefs.reminders_locked;
+            for ((title, body), (plain_title, plain_body)) in fire {
+                let shown = match session {
+                    Some(s) => show_in_session(&app, s, &title, &body),
+                    None => {
+                        show(&app, &title, &body);
+                        true
+                    }
+                };
+                // Inzwischen gesperrt: höchstens die Meldung ohne Titel.
+                if !shown && locked_ok {
+                    show(&app, &plain_title, &plain_body);
+                }
             }
         }
     });
@@ -690,14 +730,25 @@ fn spawn_lock_listener(app: AppHandle) {
     });
 }
 
-/// Nach einem Mail-Abgleich: neue ungelesene Nachrichten im Posteingang melden.
-pub fn new_mail(app: &AppHandle, account_name: &str, total: i64, list: &[(String, String)]) {
+/// Nach einem Mail-Abgleich: neue ungelesene Nachrichten im Posteingang
+/// melden. `session`: Sitzung, in der Absender und Betreff gelesen wurden;
+/// nach einer Sperre (auch nach erneutem Entsperren) erscheint nichts (#182).
+pub fn new_mail(
+    app: &AppHandle,
+    session: u64,
+    account_name: &str,
+    total: i64,
+    list: &[(String, String)],
+) {
     let state = app.state::<Arc<AppState>>();
     if total <= 0 || !state.notify.lock().prefs.mail {
         return;
     }
+    if !crate::session_current(&state, session) {
+        return;
+    }
     let (title, body) = mail_text(account_name, total, list);
-    show(app, &title, &body);
+    show_in_session(app, session, &title, &body);
 }
 
 // ---------------------------------------------------------------------------

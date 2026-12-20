@@ -36,6 +36,8 @@ export const setAutoLockMinutes = (minutes: number) =>
   invoke<void>("set_auto_lock_minutes", { minutes });
 export const changePassword = (old: string, newPassword: string, confirm: string) =>
   invoke<void>("change_password", { old, new: newPassword, confirm });
+/** #176: Datenschlüssel erneuern (Datenbank neu verschlüsselt, alle Hardware-Token entfernt). */
+export const vaultRotateKey = (password: string) => invoke<void>("vault_rotate_key", { password });
 
 // ---------------------------------------------------------------- Sicherung
 
@@ -1341,12 +1343,25 @@ export interface WipeEvent {
   accounts: number;
   dav: number;
   failed: number;
+  /** #184: alles gelöscht (bei „all“ auch Token und Tresor); fehlt bei älteren Meldungen. */
+  complete?: boolean;
+  /** #184: bei „all“ wurde der Tresor gelöscht. */
+  vaultDeleted?: boolean;
 }
 /** Eintrag im Protokoll (`at`: Unix-Sekunden). */
 export interface WipeRecord extends WipeEvent {
   at: number;
+  /** #184: Einmal-Kennung der Anweisung. */
+  id?: string;
+  /** #184: wegen der lokalen Obergrenze nicht ausgeführt. */
+  refused?: boolean;
 }
 export const relayWipeLog = () => invoke<WipeRecord[]>("relay_wipe_log");
+/** #184: lokale Obergrenze für Remote-Wipe. */
+export type WipeLimit = "none" | "managed" | "all";
+export const relayWipeLimitGet = () => invoke<WipeLimit>("relay_wipe_limit_get");
+export const relayWipeLimitSet = (password: string, limit: WipeLimit) =>
+  invoke<WipeLimit>("relay_wipe_limit_set", { password, limit });
 export const onRelayWipe = (cb: (e: WipeEvent) => void): Promise<UnlistenFn> =>
   listen<WipeEvent>("relay-wipe", (e) => cb(e.payload));
 export const onRelayStatus = (cb: (s: RelayStatus) => void): Promise<UnlistenFn> =>

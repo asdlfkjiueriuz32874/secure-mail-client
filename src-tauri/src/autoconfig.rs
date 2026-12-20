@@ -74,12 +74,27 @@ pub async fn relay_config_fetch(
     let parsed = match autoconfig::parse_fetched(&data, cfg.token()).map_err(kern)? {
         autoconfig::Fetched::Config(c) => c,
         // Remote-Wipe (Feature 40): Anweisung über denselben geprüften Kanal.
-        autoconfig::Fetched::Wipe(scope) => {
-            crate::wipe::execute(&app, state.inner(), scope).await;
-            return Err(
-                "Der Betreiber des Relay hat ein Remote-Wipe angewiesen; die Konten wurden entfernt."
-                    .into(),
-            );
+        autoconfig::Fetched::SealedWipe(order) => {
+            // #184: Meldung nach dem tatsächlichen Ergebnis.
+            return Err(match crate::wipe::execute(&app, state.inner(), order).await {
+                crate::wipe::Outcome::Done { complete: true } => {
+                    "Der Betreiber des Relay hat ein Remote-Wipe angewiesen; die Konten wurden entfernt."
+                }
+                crate::wipe::Outcome::Done { complete: false } => {
+                    "Der Betreiber des Relay hat ein Remote-Wipe angewiesen; es konnte nicht alles entfernt werden."
+                }
+                crate::wipe::Outcome::Refused => {
+                    "Der Betreiber des Relay hat ein Remote-Wipe angewiesen, das über die eingestellte Grenze hinausgeht; es wurde nichts gelöscht."
+                }
+                crate::wipe::Outcome::Nothing => {
+                    "Für dieses Token liegt eine Lösch-Anweisung vor; es wurde nichts übernommen."
+                }
+            }
+            .into());
+        }
+        // Klartext-Anweisungen liefert `parse_fetched` nicht mehr (#184).
+        autoconfig::Fetched::Wipe(_) => {
+            return Err("Unverschlüsselte Lösch-Anweisung abgelehnt.".into());
         }
     };
     let preview = db

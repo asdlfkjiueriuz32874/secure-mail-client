@@ -12,7 +12,6 @@
 //!   (Warten auf die Berührung).
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -143,7 +142,7 @@ pub async fn unlock_hwtoken(
         .ok_or_else(|| tresor::Error::NotFound.to_string())?;
     let st = Arc::clone(&state);
     let win = hwnd(&app);
-    run(move || {
+    let session = run(move || {
         let factors: Vec<Info> = vault
             .factors()
             .map_err(|e| e.to_string())?
@@ -159,14 +158,19 @@ pub async fn unlock_hwtoken(
             let req = vault.factor_request(&f.id).map_err(|e| e.to_string())?;
             match hwtoken::respond(dev.as_ref(), &req, &pin) {
                 Ok(out) => {
-                    vault
-                        .unlock_with_factor(&f.id, out.as_ref())
+                    let session = vault
+                        .unlock_with_factor_session(&f.id, out.as_ref())
                         .map_err(|e| e.to_string())?;
-                    st.creds_cache.unlock();
-                    let minutes = vault.auto_lock_minutes().map_err(|e| e.to_string())?;
-                    st.autolock.set_minutes(minutes);
-                    st.autolock.touch(Instant::now());
-                    return Ok(());
+                    crate::activate_session(&st, &vault, session)?;
+                    // #177: rollierende Challenge (zweite Berührung). Scheitert
+                    // sie (abgebrochen, Zeit abgelaufen), bleibt die bisherige
+                    // Challenge gültig; die Entsperrung gilt trotzdem.
+                    if let Ok(next) = vault.factor_roll_request(&f.id)
+                        && let Ok(next_out) = hwtoken::respond(dev.as_ref(), &next, &pin)
+                    {
+                        let _ = vault.roll_factor(&f.id, out.as_ref(), &next, next_out.as_ref());
+                    }
+                    return Ok(session);
                 }
                 // Andere Kennung: nächster Faktor. PIN-Fehler sofort melden
                 // (sonst zählt das Gerät mehrere Fehlversuche).
@@ -177,6 +181,6 @@ pub async fn unlock_hwtoken(
         Err(err(last))
     })
     .await?;
-    crate::after_unlock(app, &state);
+    crate::after_unlock(app, &state, session);
     Ok(())
 }

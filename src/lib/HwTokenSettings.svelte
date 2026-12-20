@@ -15,6 +15,8 @@
   let pin = $state("");
   let removeId = $state<string | null>(null);
   let removePassword = $state("");
+  // #176: Beim Entfernen den Datenschlüssel erneuern (Standard an).
+  let removeRotate = $state(true);
   let busy = $state(false);
   let error = $state("");
   let info = $state("");
@@ -57,8 +59,19 @@
     error = "";
     info = "";
     try {
-      await api.hwtokenRemove(removePassword, removeId);
+      const pw = removePassword;
+      await api.hwtokenRemove(pw, removeId);
       info = "Token entfernt.";
+      // #176: Entfernen widerruft nur zuverlässig mit neuem Datenschlüssel.
+      if (removeRotate) {
+        try {
+          await api.vaultRotateKey(pw);
+          info = "Token entfernt und Datenschlüssel erneuert. Weitere Hardware-Token bitte neu einrichten.";
+        } catch (err) {
+          error = `Token entfernt, Datenschlüssel aber nicht erneuert: ${api.errorText(err)}`;
+          info = "";
+        }
+      }
       removeId = null;
       await load();
     } catch (e) {
@@ -86,6 +99,10 @@
           <form class="inline" onsubmit={remove}>
             <label>Master-Passwort
               <input type="password" autocomplete="current-password" bind:value={removePassword} required data-testid="token-entfernen-passwort" />
+            </label>
+            <label class="check" title="Widerruft auch alte Kopien der Kopfdatei mit Antworten dieses Tokens; alle Token müssen danach neu eingerichtet werden.">
+              <input type="checkbox" bind:checked={removeRotate} data-testid="token-entfernen-erneuern" />
+              Datenschlüssel erneuern (alle Token neu einrichten)
             </label>
             <button type="submit" class="danger small" disabled={busy}>Entfernen</button>
             <button type="button" class="secondary small" onclick={() => { removeId = null; removePassword = ""; }}>Abbrechen</button>
@@ -179,6 +196,13 @@
   .actions {
     display: flex;
     flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  /* #176: Haken „Datenschlüssel erneuern“ in einer Zeile. */
+  label.check {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
     gap: var(--sp-2);
   }
 </style>

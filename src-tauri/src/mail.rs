@@ -264,7 +264,7 @@ pub(crate) async fn run_sync_scoped(
         if let Some(mark) = mark
             && let Ok((total, list)) = db.run(|c| store::new_inbox_messages(c, account_id, mark, 3))
         {
-            crate::notify::new_mail(app, &acc.name, total, &list);
+            crate::notify::new_mail(app, db.session(), &acc.name, total, &list);
         }
         if only.is_none() {
             let _ = db.run(|c| account::set_last_sync(c, account_id, now()));
@@ -715,7 +715,22 @@ pub(crate) async fn open_message(
     })
     .await
     .map_err(|_| "Interner Fehler.".to_owned())?;
+    // #178: Klartext nur für die Sitzung, in der er angefordert wurde.
+    db.check().map_err(kern)?;
     Ok(Some(opened))
+}
+
+/// Führt Entschlüsselung o. Ä. außerhalb des UI-Threads aus und gibt das
+/// Ergebnis nur zurück, wenn die Sitzung von `db` danach noch gilt (#178).
+pub(crate) async fn blocking_in_session<T: Send + 'static>(
+    db: &VaultDb,
+    f: impl FnOnce() -> mailkern::Result<T> + Send + 'static,
+) -> CmdResult<T> {
+    let r = tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|_| "Interner Fehler.".to_owned())?;
+    db.check().map_err(kern)?;
+    r.map_err(kern)
 }
 
 #[tauri::command]
@@ -725,7 +740,7 @@ pub async fn read_message(
     message_id: i64,
 ) -> CmdResult<ReadResult> {
     let db = db(&state)?;
-    Ok(match open_message(&db, &account_id, message_id).await? {
+    let result = match open_message(&db, &account_id, message_id).await? {
         None => ReadResult {
             state: "too_large",
             view: None,
@@ -752,7 +767,11 @@ pub async fn read_message(
             crypto: None,
             autocrypt: None,
         },
-    })
+    };
+    // #178: Ein späterer Fehler (z. B. Autocrypt wegen Sperre) darf nie zu
+    // einer Rückgabe des entschlüsselten Inhalts führen.
+    db.check().map_err(kern)?;
+    Ok(result)
 }
 
 /// Löscht Nachrichten: in den Papierkorb, im Papierkorb (oder ohne einen)

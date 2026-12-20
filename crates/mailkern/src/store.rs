@@ -29,6 +29,22 @@ impl VaultDb {
         let session = vault.current_session()?;
         Some(VaultDb { vault, session })
     }
+
+    /// Sitzung, an die dieser Zugriff gebunden ist.
+    pub fn session(&self) -> u64 {
+        self.session
+    }
+
+    /// Gilt die Sitzung noch? Nach einer Sperre nie wieder, auch nicht nach
+    /// erneutem Entsperren (#178). Vor jeder Rückgabe von Klartext, der
+    /// außerhalb von [`Db::run`] entstand (Entschlüsselung, Netz).
+    pub fn check(&self) -> Result<()> {
+        if self.vault.is_current_session(self.session) {
+            Ok(())
+        } else {
+            Err(Error::Cancelled)
+        }
+    }
 }
 
 impl Db for VaultDb {

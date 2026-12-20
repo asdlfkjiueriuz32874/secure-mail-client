@@ -289,7 +289,59 @@ struct RawVersion {
 #[derive(Debug)]
 pub enum Fetched {
     Config(ClientConfig),
+    /// Klartext-Anweisung (`smc-config.v2`, nur [`parse_any`]); aktuelle
+    /// Clients führen sie nicht mehr aus (#184).
     Wipe(WipeScope),
+    /// Versiegelte Anweisung mit Einmal-Kennung (#184, Relay #29).
+    SealedWipe(WipeOrder),
+}
+
+/// Versiegelte Wipe-Anweisung: Umfang, Einmal-Kennung, Ausstellungszeit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WipeOrder {
+    pub scope: WipeScope,
+    /// 16–64 Zeichen `A-Z a-z 0-9 - _`; jede Kennung wird nur einmal
+    /// ausgeführt (Protokoll in `fernloeschung.json`).
+    pub id: String,
+    /// Unix-Zeit in Sekunden (vom Betreiber beim Versiegeln gesetzt).
+    pub issued: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSealedWipe {
+    version: u32,
+    wipe: RawWipeDetail,
+    id: String,
+    issued: i64,
+}
+
+/// Höchstens so weit in der Zukunft darf `issued` liegen (Uhrabweichung).
+pub const WIPE_FUTURE_SKEW: i64 = 24 * 60 * 60;
+
+fn valid_wipe_id(id: &str) -> bool {
+    (16..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn parse_sealed_wipe(plain: &[u8], now: i64) -> Result<WipeOrder> {
+    let bad = || Error::InvalidInput("Wipe-Anweisung des Relays ist ungültig (smc-config.v2)");
+    let w: RawSealedWipe = serde_json::from_slice(plain).map_err(|_| bad())?;
+    if w.version != WIPE_VERSION || !valid_wipe_id(&w.id) || w.issued <= 0 {
+        return Err(bad());
+    }
+    if w.issued > now + WIPE_FUTURE_SKEW {
+        return Err(Error::InvalidInput(
+            "Wipe-Anweisung des Relays liegt in der Zukunft",
+        ));
+    }
+    Ok(WipeOrder {
+        scope: w.wipe.scope,
+        id: w.id,
+        issued: w.issued,
+    })
 }
 
 /// Liest die Antwort des Relays: Version 1 ist eine Config (`parse`),
@@ -401,28 +453,45 @@ pub fn open_sealed(data: &[u8], token: &str) -> Result<Zeroizing<Vec<u8>>> {
     Ok(Zeroizing::new(plain))
 }
 
-/// Liest die Antwort des Relays mit dem Token: `smc-config.v4` wird
-/// entschlüsselt (der Klartext muss eine Config sein, nie eine
-/// Wipe-Anweisung), alles andere wie [`parse_any`] (übergangsweise auch
-/// Klartext).
+/// Liest die Antwort des Relays mit dem Token. Nur `smc-config.v4` wird
+/// angenommen (#184, Entscheidung Andreas 2026-12-20): Klartext-Configs
+/// (v1/v3) und Klartext-Wipe (v2) sind abgelehnt, damit ein Relay oder
+/// TLS-Endpunkt nicht auf ungeschützte Formate zurückfallen kann. Der
+/// entschlüsselte Inhalt ist eine Config (v1/v3) oder eine Wipe-Anweisung
+/// mit Einmal-Kennung ([`WipeOrder`]).
 pub fn parse_fetched(data: &[u8], token: &str) -> Result<Fetched> {
+    parse_fetched_at(data, token, now_unix())
+}
+
+/// Wie [`parse_fetched`] mit vorgegebener Zeit (Tests).
+pub fn parse_fetched_at(data: &[u8], token: &str, now: i64) -> Result<Fetched> {
     if data.len() > MAX_SEALED {
         return Err(Error::InvalidInput("Relay-Konfiguration ist zu groß"));
     }
     let v: RawVersion = serde_json::from_slice(data)
         .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
     if v.version != SEALED_VERSION {
-        return parse_any(data);
+        return Err(Error::InvalidInput(
+            "Der Relay liefert die Konfiguration unverschlüsselt; angenommen wird nur smc-config.v4",
+        ));
     }
     let plain = open_sealed(data, token)?;
     let inner: RawVersion = serde_json::from_slice(&plain)
         .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
-    if inner.version != VERSION && inner.version != ALIAS_VERSION {
-        return Err(Error::InvalidInput(
+    match inner.version {
+        VERSION | ALIAS_VERSION => parse(&plain).map(Fetched::Config),
+        WIPE_VERSION => parse_sealed_wipe(&plain, now).map(Fetched::SealedWipe),
+        _ => Err(Error::InvalidInput(
             "Verschlüsselte Relay-Konfiguration enthält keine Config",
-        ));
+        )),
     }
-    parse(&plain).map(Fetched::Config)
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
 }
 
 /// Ist die Antwort verschlüsselt (`smc-config.v4`)?
@@ -511,12 +580,95 @@ pub struct WipeRecord {
     pub failed: u32,
 }
 
+/// Eintrag im Wipe-Protokoll mit den Angaben ab #184 (gleiche Datei; ältere
+/// Einträge ohne die neuen Felder bleiben lesbar).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WipeEntry {
+    #[serde(flatten)]
+    pub record: WipeRecord,
+    /// Einmal-Kennung der Anweisung; fehlt bei älteren Einträgen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Nicht ausgeführt, weil der Umfang die lokale Grenze überschreitet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
+    /// Alles erledigt (Konten, Token, Tresor). Fehlt bei älteren Einträgen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complete: Option<bool>,
+}
+
+/// Wurde die Anweisung `id` schon ausgeführt oder abgelehnt (Replay)?
+pub fn wipe_seen(path: &std::path::Path, id: &str) -> bool {
+    wipe_entries(path)
+        .iter()
+        .any(|r| r.id.as_deref() == Some(id))
+}
+
+/// Lokale Obergrenze für Remote-Wipe (#184), im Tresor gespeichert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WipeLimit {
+    /// Keine Fernlöschung.
+    None,
+    /// Nur vom Relay bereitgestellte Konten.
+    Managed,
+    /// Alles einschließlich Tresor (Standard, Entscheidung 2026-12-08).
+    All,
+}
+
+impl WipeLimit {
+    pub fn allows(self, scope: WipeScope) -> bool {
+        match self {
+            WipeLimit::None => false,
+            WipeLimit::Managed => scope == WipeScope::Managed,
+            WipeLimit::All => true,
+        }
+    }
+}
+
+const SETTING_WIPE_LIMIT: &str = "relay.wipe_limit";
+
+pub fn wipe_limit(conn: &Connection) -> Result<WipeLimit> {
+    let v: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [SETTING_WIPE_LIMIT],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match v.as_deref() {
+        Some("none") => WipeLimit::None,
+        Some("managed") => WipeLimit::Managed,
+        _ => WipeLimit::All,
+    })
+}
+
+pub fn set_wipe_limit(conn: &Connection, limit: WipeLimit) -> Result<()> {
+    let v = match limit {
+        WipeLimit::None => "none",
+        WipeLimit::Managed => "managed",
+        WipeLimit::All => "all",
+    };
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![SETTING_WIPE_LIMIT, v],
+    )?;
+    Ok(())
+}
+
 /// Höchstzahl der Einträge im Wipe-Protokoll.
 pub const WIPE_LOG_MAX: usize = 20;
 const WIPE_LOG_BYTES: u64 = 16 * 1024;
 
 /// Liest das Wipe-Protokoll (neueste zuerst). Fehlend oder unlesbar: leer.
 pub fn wipe_log(path: &std::path::Path) -> Vec<WipeRecord> {
+    wipe_entries(path).into_iter().map(|e| e.record).collect()
+}
+
+/// Protokoll mit allen Angaben (neueste zuerst).
+pub fn wipe_entries(path: &std::path::Path) -> Vec<WipeEntry> {
     let Ok(meta) = std::fs::metadata(path) else {
         return Vec::new();
     };
@@ -525,7 +677,7 @@ pub fn wipe_log(path: &std::path::Path) -> Vec<WipeRecord> {
     }
     std::fs::read(path)
         .ok()
-        .and_then(|d| serde_json::from_slice::<Vec<WipeRecord>>(&d).ok())
+        .and_then(|d| serde_json::from_slice::<Vec<WipeEntry>>(&d).ok())
         .map(|mut v| {
             v.truncate(WIPE_LOG_MAX);
             v
@@ -533,9 +685,25 @@ pub fn wipe_log(path: &std::path::Path) -> Vec<WipeRecord> {
         .unwrap_or_default()
 }
 
-/// Fügt einen Eintrag vorn an (höchstens `WIPE_LOG_MAX`), atomar ersetzt.
 pub fn append_wipe_log(path: &std::path::Path, r: WipeRecord) -> std::io::Result<()> {
-    let mut v = wipe_log(path);
+    append_wipe_entry(
+        path,
+        WipeEntry {
+            record: r,
+            id: None,
+            refused: false,
+            complete: None,
+        },
+    )
+}
+
+/// Neuer Eintrag oben; gibt es schon einen mit derselben Kennung (begonnen
+/// → Ergebnis), wird dieser ersetzt.
+pub fn append_wipe_entry(path: &std::path::Path, r: WipeEntry) -> std::io::Result<()> {
+    let mut v = wipe_entries(path);
+    if let Some(id) = &r.id {
+        v.retain(|e| e.id.as_ref() != Some(id));
+    }
     v.insert(0, r);
     v.truncate(WIPE_LOG_MAX);
     let data = serde_json::to_vec_pretty(&v).map_err(std::io::Error::other)?;

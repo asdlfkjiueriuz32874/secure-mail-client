@@ -1,4 +1,5 @@
 <script lang="ts">
+  import WipeLimitSettings from "./WipeLimitSettings.svelte";
   // Einstellungen → Relay: WSS-Tunnel für alle Verbindungen (Standard aus).
   // Das Token geht nur zum Kern (Schlüsselbund) und kommt nie zurück.
   // Ist der Relay eingeschaltet und nicht erreichbar, verbindet die App
@@ -298,16 +299,26 @@
     <h3 id="wipe-titel">Remote-Wipe</h3>
     <p class="hint">
       Der Betreiber des Relay kann dieses Gerät anweisen, Konten zu löschen: nur die vom Relay bereitgestellten Konten
-      oder alles einschließlich Tresor. Die App fragt beim Entsperren und danach stündlich nach.
+      oder alles einschließlich Tresor. Die App fragt beim Entsperren und danach stündlich nach. Angenommen werden nur
+      verschlüsselte Anweisungen; jede wird höchstens einmal ausgeführt. Wer den Relay betreibt, ist dafür voll
+      vertrauenswürdig.
     </p>
+    <WipeLimitSettings />
     {#if wipeLog.length === 0}
       <p class="hint" data-testid="relay-wipe-leer">Bisher kein Remote-Wipe.</p>
     {:else}
       <ul class="wipelog" data-testid="relay-wipe-protokoll">
-        {#each wipeLog as w (w.at + w.scope)}
+        {#each wipeLog as w, i (i)}
           <li>
-            {wipeDate(w.at)}: {w.scope === "all" ? "alles gelöscht" : "bereitgestellte Konten gelöscht"} ({w.accounts}
-            Mail, {w.dav} Kalender/Kontakte{w.failed > 0 ? `, ${w.failed} fehlgeschlagen` : ""})
+            {#if w.refused}
+              {wipeDate(w.at)}: {w.scope === "all" ? "Löschen von allem" : "Löschen der bereitgestellten Konten"} abgelehnt
+              (über der eingestellten Grenze)
+            {:else if w.complete === undefined && w.id}
+              {wipeDate(w.at)}: begonnen, nicht abgeschlossen
+            {:else}
+              {wipeDate(w.at)}: {w.scope === "all" ? "alles gelöscht" : "bereitgestellte Konten gelöscht"} ({w.accounts}
+              Mail, {w.dav} Kalender/Kontakte{w.failed > 0 ? `, ${w.failed} fehlgeschlagen` : ""}){w.complete === false ? " – unvollständig" : ""}
+            {/if}
           </li>
         {/each}
       </ul>

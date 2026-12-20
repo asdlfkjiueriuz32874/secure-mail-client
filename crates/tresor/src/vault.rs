@@ -9,9 +9,16 @@
 //! sodass keine neue Operation mehr startet und lange Operationen über
 //! [`OpGuard::check`] abbrechen können, und wartet dann, bis die laufende
 //! Operation beendet ist. Abgebrochene Transaktionen werden zurückgerollt.
+//!
+//! Sperre vor Entsperren (#175): Jede Sperre erhöht die Sperrgeneration.
+//! Eine Entsperrung merkt sich die Generation bei ihrem Start und installiert
+//! ihre Verbindung nur, wenn seitdem nicht gesperrt wurde; sonst schließt sie
+//! die Verbindung wieder und meldet [`Error::UnlockCancelled`]. Laufende
+//! Entsperrungen sind über [`Vault::unlock_pending`] sichtbar, damit der
+//! Sperr-Wächter Ruhezustand und Systemsperre auch dann umsetzt.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -20,7 +27,7 @@ use zeroize::Zeroizing;
 use crate::autolock;
 use crate::error::{Error, Result};
 use crate::fsutil;
-use crate::header::{Header, hex_encode};
+use crate::header::{Header, ROTATION_FILE, hex_encode};
 use crate::kdf::{self, KEY_LEN, KdfParams};
 
 pub const DB_FILE: &str = "daten.db";
@@ -28,6 +35,8 @@ pub const MIN_PASSWORD_CHARS: usize = 12;
 
 const SCHEMA_VERSION: i64 = 25;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
+/// Generation des Datenschlüssels in der Datenbank (#176).
+const SETTING_GENERATION: &str = "vault_generation";
 
 /// Wird an jede Operation übergeben; meldet, ob gesperrt werden soll.
 pub struct OpGuard<'a> {
@@ -61,6 +70,31 @@ pub struct Vault {
     /// Zählt Entsperr-Sitzungen. Jede Sperre beendet die aktuelle Sitzung;
     /// Ergebnisse aus einer alten Sitzung werden verworfen.
     session: AtomicU64,
+    /// Zählt Sperranforderungen (auch im gesperrten Zustand, #175).
+    lock_gen: AtomicU64,
+    /// Laufende Entsperrungen (Schlüsselableitung, Datenbank öffnen).
+    pending_unlocks: AtomicUsize,
+    #[cfg(feature = "test-hooks")]
+    hook: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+    /// Nur für Tests: Abbruch der Schlüsselerneuerung nach Stufe 1–3.
+    #[cfg(feature = "test-hooks")]
+    rotation_fault: Mutex<Option<u8>>,
+}
+
+/// Zählt eine laufende Entsperrung, auch bei Fehlern und Abbruch.
+struct Pending<'a>(&'a AtomicUsize);
+
+impl<'a> Pending<'a> {
+    fn start(n: &'a AtomicUsize) -> Self {
+        n.fetch_add(1, Ordering::SeqCst);
+        Pending(n)
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Vault {
@@ -93,6 +127,12 @@ impl Vault {
             conn: Mutex::new(Some(conn)),
             locking: AtomicBool::new(false),
             session: AtomicU64::new(1),
+            lock_gen: AtomicU64::new(0),
+            pending_unlocks: AtomicUsize::new(0),
+            #[cfg(feature = "test-hooks")]
+            hook: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            rotation_fault: Mutex::new(None),
         })
     }
 
@@ -107,6 +147,12 @@ impl Vault {
             conn: Mutex::new(None),
             locking: AtomicBool::new(false),
             session: AtomicU64::new(0),
+            lock_gen: AtomicU64::new(0),
+            pending_unlocks: AtomicUsize::new(0),
+            #[cfg(feature = "test-hooks")]
+            hook: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            rotation_fault: Mutex::new(None),
         })
     }
 
@@ -120,6 +166,7 @@ impl Vault {
         let mut files = vec![
             header.clone(),
             dir.join(format!("{}.neu", crate::header::HEADER_FILE)),
+            dir.join(ROTATION_FILE),
         ];
         for suffix in ["", "-wal", "-shm", "-journal"] {
             files.push(dir.join(format!("{DB_FILE}{suffix}")));
@@ -158,22 +205,111 @@ impl Vault {
 
     /// Entsperrt den Tresor. Bei falschem Passwort bleibt er gesperrt.
     pub fn unlock(&self, password: &str) -> Result<()> {
+        self.unlock_session(password).map(|_| ())
+    }
+
+    /// Wie [`Vault::unlock`]; liefert die Sitzung, in der entsperrt wurde.
+    /// Wird währenddessen gesperrt, bleibt der Tresor gesperrt
+    /// ([`Error::UnlockCancelled`], #175).
+    pub fn unlock_session(&self, password: &str) -> Result<u64> {
+        if let Some(s) = self.current_session() {
+            return Ok(s);
+        }
+        let started = self.lock_gen.load(Ordering::SeqCst);
+        let _pending = Pending::start(&self.pending_unlocks);
         // Schlüsselableitung außerhalb der Sperre, damit `lock` nicht wartet.
         let header = Header::load(&self.dir)?;
-        let dek = header.open(password.as_bytes())?;
-        let conn = open_db(&self.dir.join(DB_FILE), &dek, false)?;
-        drop(dek);
+        let rotation = Header::load_rotation(&self.dir)?;
+        let current = header.open(password.as_bytes());
+        self.run_hook();
+        let path = self.dir.join(DB_FILE);
+        // Normalfall: gültige Kopfdatei öffnet die Datenbank. Eine liegen
+        // gebliebene, nicht angewendete Erneuerung wird verworfen (#176).
+        let opened = match &current {
+            Ok(dek) => match open_db(&path, dek, false) {
+                Ok(conn) => {
+                    check_generation(&conn, header.generation)?;
+                    if rotation.is_some() {
+                        Header::discard_rotation(&self.dir)?;
+                    }
+                    Some(conn)
+                }
+                Err(Error::CorruptHeader) if rotation.is_some() => None,
+                Err(e) => return Err(e),
+            },
+            Err(Error::WrongPassword) if rotation.is_some() => None,
+            Err(_) => None,
+        };
+        let conn = match opened {
+            Some(conn) => conn,
+            None => {
+                // Unterbrochene Erneuerung nach dem Neuverschlüsseln:
+                // mit der neuen Kopfdatei vollenden.
+                let Some(next) = rotation else {
+                    return Err(current.err().unwrap_or(Error::CorruptHeader));
+                };
+                let dek = next.open(password.as_bytes())?;
+                let conn = open_db(&path, &dek, false)?;
+                let db_gen = db_generation(&conn)?;
+                if db_gen + 1 != next.generation && db_gen != next.generation {
+                    return Err(Error::CorruptHeader);
+                }
+                set_db_generation(&conn, next.generation)?;
+                Header::commit_rotation(&self.dir)?;
+                conn
+            }
+        };
+        drop(current);
+        self.install(conn, started)
+    }
+
+    /// Übernimmt eine geöffnete Verbindung, falls seit `started` nicht gesperrt
+    /// wurde; sonst wird sie geschlossen. Prüfung und Übernahme geschehen
+    /// unter dem Verbindungs-Mutex, [`Vault::lock`] erhöht die Generation
+    /// davor: eine Sperre geht nie verloren.
+    fn install(&self, conn: Connection, started: u64) -> Result<u64> {
         let mut st = self.state();
+        if self.lock_gen.load(Ordering::SeqCst) != started {
+            drop(st);
+            let _ = conn.close();
+            return Err(Error::UnlockCancelled);
+        }
         if st.is_none() {
             *st = Some(conn);
             self.session.fetch_add(1, Ordering::SeqCst);
+        } else {
+            let _ = conn.close();
         }
-        Ok(())
+        Ok(self.session.load(Ordering::SeqCst))
+    }
+
+    /// Läuft gerade eine Entsperrung (#175)?
+    pub fn unlock_pending(&self) -> bool {
+        self.pending_unlocks.load(Ordering::SeqCst) > 0
+    }
+
+    /// Nur für Tests (Feature `test-hooks`): läuft in jeder Entsperrung nach
+    /// der Schlüsselableitung bzw. Token-Antwort, vor dem Installieren.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_unlock_hook(&self, f: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
+        *self.hook.lock().unwrap_or_else(|e| e.into_inner()) = f;
+    }
+
+    fn run_hook(&self) {
+        #[cfg(feature = "test-hooks")]
+        {
+            let f = self.hook.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(f) = f {
+                f();
+            }
+        }
     }
 
     /// Sperrt den Tresor: neue Operationen werden abgewiesen, die laufende
-    /// wird abgewartet, danach wird die Verbindung geschlossen.
+    /// wird abgewartet, danach wird die Verbindung geschlossen. Eine gerade
+    /// laufende Entsperrung wird verworfen (#175).
     pub fn lock(&self) {
+        self.lock_gen.fetch_add(1, Ordering::SeqCst);
         self.locking.store(true, Ordering::SeqCst);
         {
             let mut st = self.state();
@@ -205,6 +341,20 @@ impl Vault {
         f(conn, &guard)
     }
 
+    /// Führt `f` nur aus, solange `session` die entsperrte Sitzung ist, und
+    /// hält dabei den Verbindungs-Mutex: eine Sperre wartet, bis `f` fertig
+    /// ist, und kann nicht zwischen Prüfung und Ausführung fallen (#182).
+    /// Für kurze Seiteneffekte mit Klartext außerhalb der Datenbank
+    /// (Systemmeldungen, Übergabe fertiger Dateien). Sonst [`Error::Locked`].
+    pub fn while_session<R>(&self, session: u64, f: impl FnOnce() -> R) -> Result<R> {
+        self.with_conn(|_, g| {
+            if g.session() != session {
+                return Err(Error::Locked);
+            }
+            Ok(f())
+        })
+    }
+
     /// Ändert das Master-Passwort. Die Daten werden nicht neu verschlüsselt,
     /// nur der Datenschlüssel wird neu verpackt.
     pub fn change_password(&self, old: &str, new: &str) -> Result<()> {
@@ -214,9 +364,14 @@ impl Vault {
         check_password(new)?;
         let header = Header::load(&self.dir)?;
         let dek = header.open(old.as_bytes())?;
-        let mut next = Header::seal(new.as_bytes(), &dek, self.kdf)?;
         // Hardware-Token-Faktoren verpacken denselben DEK und bleiben gültig.
-        next.factors = header.factors;
+        let next = Header::seal_with(
+            new.as_bytes(),
+            &dek,
+            self.kdf,
+            header.generation,
+            header.factors,
+        )?;
         next.store(&self.dir)
     }
 
@@ -249,6 +404,16 @@ impl Vault {
             .request()
     }
 
+    /// Neue Challenge für die rollierende Challenge eines Faktors (#177).
+    pub fn factor_roll_request(&self, id: &str) -> Result<crate::factor::Request> {
+        Header::load(&self.dir)?
+            .factors
+            .iter()
+            .find(|f| f.id == id)
+            .ok_or(Error::WrongToken)?
+            .roll_request()
+    }
+
     /// Richtet einen Faktor ein. Nur entsperrt und mit Master-Passwort.
     /// `respond` fragt das Gerät nach der Antwort auf die Challenge.
     pub fn add_factor(
@@ -273,11 +438,14 @@ impl Vault {
         {
             return Err(Error::InvalidValue("Dieser Token ist bereits eingerichtet"));
         }
-        let f = crate::factor::Factor::seal(req, label, response, &dek)?;
+        let f =
+            crate::factor::Factor::seal_for(req, label, response, &dek, Some(header.generation))?;
         // Probe: die Antwort entpackt den DEK wieder.
         f.open(response)?;
         let info = f.info();
         header.factors.push(f);
+        // Die Faktorliste gehört zu den authentifizierten Daten (#176).
+        header.rewrap(password.as_bytes(), &dek)?;
         header.store(&self.dir)?;
         Ok(info)
     }
@@ -288,17 +456,131 @@ impl Vault {
             return Err(Error::Locked);
         }
         let mut header = Header::load(&self.dir)?;
-        header.open(password.as_bytes())?;
+        let dek = header.open(password.as_bytes())?;
         let before = header.factors.len();
         header.factors.retain(|f| f.id != id);
         if header.factors.len() == before {
             return Err(Error::WrongToken);
         }
+        header.rewrap(password.as_bytes(), &dek)?;
         header.store(&self.dir)
+    }
+
+    /// Rollierende Challenge (#177): Nach dem Entsperren mit `id` verpackt
+    /// der Tresor den DEK mit der Antwort auf eine neue Challenge
+    /// (`next`, aus [`crate::factor::Factor::roll_request`]). Die bisherige
+    /// Antwort `current` beweist erneut den Besitz. Danach öffnet nur noch
+    /// die Antwort auf `next` die Kopfdatei. Scheitert etwas, bleibt die
+    /// bisherige Challenge gültig. Nur entsperrt.
+    pub fn roll_factor(
+        &self,
+        id: &str,
+        current: &[u8],
+        next: &crate::factor::Request,
+        next_response: &[u8],
+    ) -> Result<()> {
+        if !self.is_unlocked() {
+            return Err(Error::Locked);
+        }
+        let mut header = Header::load(&self.dir)?;
+        let pos = header
+            .factors
+            .iter()
+            .position(|f| f.id == id)
+            .ok_or(Error::WrongToken)?;
+        let old = &header.factors[pos];
+        if next.id != old.id || next.device != old.device || next.kind != old.kind {
+            return Err(Error::WrongToken);
+        }
+        let dek = old.open(current)?;
+        let f = crate::factor::Factor::seal_for(
+            next,
+            &old.label,
+            next_response,
+            &dek,
+            Some(header.generation),
+        )?;
+        // Probe vor dem Schreiben: die neue Antwort entpackt denselben DEK.
+        if *f.open(next_response)? != *dek {
+            return Err(Error::WrongToken);
+        }
+        header.factors[pos] = f;
+        header.store(&self.dir)
+    }
+
+    /// Erneuert den Datenschlüssel (#176), z. B. bei Verdacht auf Abfluss
+    /// von Passwort, Kopfdatei oder Token-Antwort: neuer DEK, Datenbank mit
+    /// SQLCipher neu verschlüsselt (`PRAGMA rekey`), alle Hardware-Token
+    /// entfernt (neu einrichten), Generation erhöht. Mit `new_password`
+    /// zugleich Passwortwechsel. Alte Kopfdateien, alte Passwörter und
+    /// frühere Token-Antworten öffnen die aktuelle Datenbank danach nicht.
+    ///
+    /// Absturzsicher in Stufen, ohne Klartext außerhalb der Datenbank:
+    /// 1. nächste Kopfdatei als [`ROTATION_FILE`] schreiben,
+    /// 2. Datenbank neu verschlüsseln (SQLCipher, atomar),
+    /// 3. Generation in der Datenbank setzen, 4. Kopfdatei umbenennen.
+    ///
+    /// Bricht es ab, vollendet bzw. verwirft das nächste Entsperren mit dem
+    /// Master-Passwort den Vorgang ([`Vault::unlock_session`]). Nur
+    /// entsperrt; die Verbindung bleibt danach mit dem neuen Schlüssel offen.
+    pub fn rotate_key(&self, password: &str, new_password: Option<&str>) -> Result<()> {
+        if let Some(n) = new_password {
+            check_password(n)?;
+        }
+        let next_password = new_password.unwrap_or(password);
+        self.with_conn(|conn, _| {
+            let header = Header::load(&self.dir)?;
+            header.open(password.as_bytes())?;
+            let generation = header.generation + 1;
+            let dek = kdf::random_bytes::<KEY_LEN>()?;
+            let next = Header::seal_with(
+                next_password.as_bytes(),
+                &dek,
+                self.kdf,
+                generation,
+                Vec::new(),
+            )?;
+            next.store_as(&self.dir, ROTATION_FILE)?;
+            self.rotation_fault(1)?;
+            rekey(conn, &dek)?;
+            self.rotation_fault(2)?;
+            set_db_generation(conn, generation)?;
+            self.rotation_fault(3)?;
+            Header::commit_rotation(&self.dir)
+        })
+    }
+
+    /// Nur für Tests: simulierten Abbruch nach Stufe `stage` setzen.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_rotation_fault(&self, stage: Option<u8>) {
+        *self
+            .rotation_fault
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = stage;
+    }
+
+    fn rotation_fault(&self, _stage: u8) -> Result<()> {
+        #[cfg(feature = "test-hooks")]
+        if *self
+            .rotation_fault
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            == Some(_stage)
+        {
+            return Err(Error::InvalidValue("simulierter Abbruch"));
+        }
+        Ok(())
     }
 
     /// Entsperrt mit der Antwort eines Hardware-Tokens.
     pub fn unlock_with_factor(&self, id: &str, response: &[u8]) -> Result<()> {
+        self.unlock_with_factor_session(id, response).map(|_| ())
+    }
+
+    /// Wie [`Vault::unlock_with_factor`]; liefert die Sitzung (#175).
+    pub fn unlock_with_factor_session(&self, id: &str, response: &[u8]) -> Result<u64> {
+        let started = self.lock_gen.load(Ordering::SeqCst);
+        let _pending = Pending::start(&self.pending_unlocks);
         let header = Header::load(&self.dir)?;
         let f = header
             .factors
@@ -306,14 +588,18 @@ impl Vault {
             .find(|f| f.id == id)
             .ok_or(Error::WrongToken)?;
         let dek = f.open(response)?;
-        let conn = open_db(&self.dir.join(DB_FILE), &dek, false)?;
+        self.run_hook();
+        let conn = match open_db(&self.dir.join(DB_FILE), &dek, false) {
+            Ok(c) => c,
+            // Unterbrochene Schlüsselerneuerung: nur das Passwort vollendet sie.
+            Err(Error::CorruptHeader) if self.dir.join(ROTATION_FILE).exists() => {
+                return Err(Error::RotationPending);
+            }
+            Err(e) => return Err(e),
+        };
         drop(dek);
-        let mut st = self.state();
-        if st.is_none() {
-            *st = Some(conn);
-            self.session.fetch_add(1, Ordering::SeqCst);
-        }
-        Ok(())
+        check_generation(&conn, header.generation)?;
+        self.install(conn, started)
     }
 
     /// Sperrzeit bei Inaktivität in Minuten (Standard 15).
@@ -359,6 +645,53 @@ impl Drop for Vault {
     }
 }
 
+/// Generation der Datenbank (fehlt: 0).
+fn db_generation(conn: &Connection) -> Result<u64> {
+    let v: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [SETTING_GENERATION],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match v {
+        None => Ok(0),
+        Some(v) => v.parse().map_err(|_| Error::CorruptHeader),
+    }
+}
+
+fn set_db_generation(conn: &Connection, generation: u64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![SETTING_GENERATION, generation.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Eine Kopfdatei mit kleinerer Generation als die Datenbank ist veraltet
+/// (zurückgespielt) und wird abgelehnt (#176).
+fn check_generation(conn: &Connection, header_generation: u64) -> Result<()> {
+    if db_generation(conn)? > header_generation {
+        return Err(Error::StaleHeader);
+    }
+    Ok(())
+}
+
+/// Verschlüsselt die Datenbank mit `dek` neu (SQLCipher `PRAGMA rekey`).
+/// Im WAL-Modus zuerst zurückschreiben; SQLCipher führt die
+/// Neuverschlüsselung als eine Transaktion aus.
+fn rekey(conn: &Connection, dek: &[u8; KEY_LEN]) -> Result<()> {
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    let sql = Zeroizing::new(format!("PRAGMA rekey = \"x'{}'\";", hex_encode(dek)));
+    conn.execute_batch(&sql)?;
+    // Probe: Lesen mit dem neuen Schlüssel.
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })?;
+    Ok(())
+}
+
 fn check_password(password: &str) -> Result<()> {
     if password.chars().count() < MIN_PASSWORD_CHARS {
         return Err(Error::WeakPassword("mindestens 12 Zeichen"));
@@ -386,13 +719,40 @@ fn open_db(path: &Path, dek: &[u8; KEY_LEN], create: bool) -> Result<Connection>
         return Err(Error::InvalidValue("SQLCipher nicht verfügbar"));
     }
 
+    // #180: Speicherschutz vor dem ersten Schlüssel (prozessweit, lässt sich
+    // danach nicht mehr abschalten) und prüfen, dass er wirkt.
+    conn.execute_batch("PRAGMA cipher_memory_security = ON;")?;
+    let memsec: String = conn.query_row("PRAGMA cipher_memory_security", [], |r| {
+        r.get::<_, rusqlite::types::Value>(0).map(|v| match v {
+            rusqlite::types::Value::Integer(i) => i.to_string(),
+            rusqlite::types::Value::Text(t) => t,
+            _ => String::new(),
+        })
+    })?;
+    if memsec.trim() != "1" {
+        return Err(Error::InvalidValue(
+            "Speicherschutz von SQLCipher nicht aktiv",
+        ));
+    }
+
     let key_sql = Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", hex_encode(dek)));
     conn.execute_batch(&key_sql)?;
     drop(key_sql);
 
+    // Erster Lesezugriff prüft den Schlüssel (vor allem anderen, #176:
+    // ein falscher Schlüssel meldet sich immer als `CorruptHeader`).
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map_err(|e| match e {
+        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::NotADatabase => {
+            Error::CorruptHeader
+        }
+        other => Error::Database(other),
+    })?;
+
     conn.execute_batch(
-        "PRAGMA cipher_memory_security = ON;
-         PRAGMA secure_delete = ON;
+        "PRAGMA secure_delete = ON;
          PRAGMA temp_store = MEMORY;
          PRAGMA foreign_keys = ON;",
     )?;
@@ -410,17 +770,6 @@ fn open_db(path: &Path, dek: &[u8; KEY_LEN], create: bool) -> Result<Connection>
         "PRAGMA synchronous = NORMAL;
          PRAGMA journal_size_limit = 67108864;",
     )?;
-
-    // Erster Lesezugriff prüft den Schlüssel.
-    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
-        r.get::<_, i64>(0)
-    })
-    .map_err(|e| match e {
-        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::NotADatabase => {
-            Error::CorruptHeader
-        }
-        other => Error::Database(other),
-    })?;
 
     migrate(&conn)?;
     // Statistik für den Planer bei Bedarf auffrischen (Tabellen wachsen

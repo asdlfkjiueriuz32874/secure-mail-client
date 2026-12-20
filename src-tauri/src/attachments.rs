@@ -93,10 +93,14 @@ pub async fn export_attachment(
         return Err(kern(mailkern::Error::Cancelled));
     }
     let shown = path.display().to_string();
-    tauri::async_runtime::spawn_blocking(move || export::write(&path, &att.data))
-        .await
-        .map_err(|_| "Interner Fehler.".to_owned())?
-        .map_err(kern)?;
+    // #179: Nach einer Sperre während des Schreibens bleibt keine Datei.
+    let v = vault.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        export::write_checked(&path, &att.data, || v.current_session() == session)
+    })
+    .await
+    .map_err(|_| "Interner Fehler.".to_owned())?
+    .map_err(kern)?;
     Ok(ExportResult {
         saved: true,
         path: Some(shown),
@@ -153,12 +157,19 @@ pub async fn open_attachment(
     .map_err(|_| "Interner Fehler.".to_owned())?
     .map_err(kern)?;
     // Wurde inzwischen gesperrt, hat die Sperre den Ordner geleert oder
-    // leert ihn gleich: dann nicht mehr öffnen.
-    if vault.current_session() != session {
-        let _ = std::fs::remove_file(&path);
-        return Err(kern(mailkern::Error::Cancelled));
+    // leert ihn gleich: dann nicht mehr öffnen. #179: Prüfen und Übergabe
+    // an das Standardprogramm unter dem Verbindungs-Mutex, damit keine
+    // Sperre dazwischenfällt.
+    let opened = session.ok_or(tresor::Error::Locked).and_then(|s| {
+        vault.while_session(s, || {
+            app.opener().open_path(path.to_string_lossy(), None::<&str>)
+        })
+    });
+    match opened {
+        Ok(r) => r.map_err(|_| "Kein Programm zum Öffnen dieses Anhangs gefunden.".to_owned()),
+        Err(_) => {
+            let _ = std::fs::remove_file(&path);
+            Err(kern(mailkern::Error::Cancelled))
+        }
     }
-    app.opener()
-        .open_path(path.to_string_lossy(), None::<&str>)
-        .map_err(|_| "Kein Programm zum Öffnen dieses Anhangs gefunden.".to_owned())
 }

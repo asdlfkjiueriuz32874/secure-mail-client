@@ -1,7 +1,7 @@
 //! Verschlüsselte Relay-Config (`smc-config.v4`, Client #169, Relay #24):
 //! Schlüssel aus dem Relay-Token (HKDF-SHA256), XChaCha20-Poly1305. Der
 //! Relay liefert den Block nur aus; nur der Client mit dem Token kann ihn
-//! lesen. Übergangsweise bleibt Klartext (`smc-config.v1`) gültig.
+//! lesen. Seit #184 wird Klartext (`smc-config.v1`) nicht mehr angenommen.
 //! Nur synthetische Daten; Tokens zur Laufzeit erzeugt (außer dem
 //! Testvektor, siehe dort).
 
@@ -113,19 +113,21 @@ async fn abruf_ueber_relay_und_entschluesseln() {
     assert!(autoconfig::parse_fetched(&data, &token()).is_err());
 }
 
-/// Übergangsweise: Klartext-Config und Wipe-Anweisung wie bisher.
+/// #184 (angepasst mit Zustimmung von Andreas 2026-12-20; vorher
+/// „übergangsweise Klartext“): Klartext-Config und unverschlüsselte
+/// Wipe-Anweisung vom Relay werden abgelehnt, nichts wird übernommen oder
+/// ausgeführt.
 #[test]
 fn klartext_und_wipe_unveraendert() {
     let tok = token();
-    let Fetched::Config(c) = autoconfig::parse_fetched(plain("pw-a").as_bytes(), &tok).unwrap()
-    else {
-        panic!("keine Config");
-    };
-    assert_eq!(c.accounts[0].password.as_str(), "pw-a");
+    assert!(matches!(
+        autoconfig::parse_fetched(plain("pw-a").as_bytes(), &tok),
+        Err(Error::InvalidInput(_))
+    ));
     assert!(!autoconfig::is_sealed(plain("pw-a").as_bytes()));
     assert!(matches!(
         autoconfig::parse_fetched(br#"{"version":2,"wipe":{"scope":"managed"}}"#, &tok),
-        Ok(Fetched::Wipe(_))
+        Err(Error::InvalidInput(_))
     ));
 }
 

@@ -190,15 +190,30 @@ impl CredentialStore for SessionStore {
 /// Zwischenspeicher vor einem dauerhaften Speicher (Schlüsselbund): Jedes
 /// Passwort wird nach dem Entsperren höchstens einmal aus dem Schlüsselbund
 /// gelesen (macOS fragt sonst bei jedem Zugriff) und bis zur Sperre im
-/// Arbeitsspeicher gehalten. Gesperrt wird nichts zwischengespeichert;
-/// [`CachedStore::lock`] löscht alles (Zeroizing).
+/// Arbeitsspeicher gehalten. [`CachedStore::lock`] löscht alles (Zeroizing).
 ///
 /// Zusätzlich hält er Passwörter, die der Nutzer nur für diese Sitzung
 /// eingibt (Schlüsselbund verweigert), ohne sie dauerhaft abzulegen.
+///
+/// Sitzungsbindung (#183): Jedes Entsperren und jede Sperre beginnt eine neue
+/// Epoche. Ein Passwort, das während einer Epoche aus dem Schlüsselbund
+/// gelesen wurde, wird nur übernommen, wenn dieselbe Epoche noch aktiv ist
+/// (Prüfen und Einfügen unter demselben Mutex). Gesperrt liefert
+/// [`CredentialStore::load`] nichts und greift nicht auf den Schlüsselbund
+/// zu; der einzige erlaubte Zugriff im gesperrten Zustand ist
+/// [`CachedStore::load_unattended`] für die gesperrte Mail-Benachrichtigung
+/// (AGENTS.md §8, „Benachrichtigungen“).
 pub struct CachedStore {
     inner: std::sync::Arc<dyn CredentialStore>,
-    cache: Mutex<HashMap<CredentialKey, Zeroizing<String>>>,
-    active: std::sync::atomic::AtomicBool,
+    cache: Mutex<Cache>,
+}
+
+#[derive(Default)]
+struct Cache {
+    /// Zählt Entsperren und Sperren.
+    epoch: u64,
+    active: bool,
+    map: HashMap<CredentialKey, Zeroizing<String>>,
 }
 
 impl CachedStore {
@@ -206,67 +221,106 @@ impl CachedStore {
         CachedStore {
             inner,
             cache: Mutex::default(),
-            active: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<CredentialKey, Zeroizing<String>>> {
+    fn state(&self) -> std::sync::MutexGuard<'_, Cache> {
         self.cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Nach dem Entsperren: Zwischenspeicher erlaubt.
+    /// Nach dem Entsperren: Zwischenspeicher erlaubt (neue Epoche).
     pub fn unlock(&self) {
-        self.active.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut c = self.state();
+        c.epoch += 1;
+        c.active = true;
+        c.map.clear();
     }
 
-    /// Bei der Sperre: alles löschen, nichts mehr zwischenspeichern.
+    /// Bei der Sperre: alles löschen, nichts mehr zwischenspeichern; laufende
+    /// Schlüsselbund-Zugriffe der alten Epoche werden verworfen.
     pub fn lock(&self) {
-        self.active
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        self.map().clear();
+        let mut c = self.state();
+        c.epoch += 1;
+        c.active = false;
+        c.map.clear();
+    }
+
+    /// Ist der Zwischenspeicher aktiv (entsperrt)?
+    pub fn is_active(&self) -> bool {
+        self.state().active
     }
 
     /// Passwort nur für diese Sitzung (bis zur Sperre), nicht im Schlüsselbund.
     pub fn remember_for_session(&self, key: &CredentialKey, secret: &str) -> Result<()> {
-        if !self.active.load(std::sync::atomic::Ordering::SeqCst) {
+        let mut c = self.state();
+        if !c.active {
             return Err(Error::Cancelled);
         }
-        self.map()
-            .insert(key.clone(), Zeroizing::new(secret.to_owned()));
+        c.map.insert(key.clone(), Zeroizing::new(secret.to_owned()));
         Ok(())
     }
 
     /// Liegt ein Passwort im Zwischenspeicher? (Ohne Schlüsselbund-Zugriff.)
     pub fn cached(&self, key: &CredentialKey) -> bool {
-        self.map().contains_key(key)
+        self.state().map.contains_key(key)
+    }
+
+    /// Nur für die gesperrte Mail-Benachrichtigung (AGENTS.md §8): liest
+    /// direkt aus dem dauerhaften Speicher, ohne zwischenzuspeichern.
+    pub fn load_unattended(&self, key: &CredentialKey) -> Result<Option<Zeroizing<String>>> {
+        self.inner.load(key)
     }
 }
 
 impl CredentialStore for CachedStore {
     fn store(&self, key: &CredentialKey, secret: &str) -> Result<()> {
+        if !self.inner.persistent() {
+            // Nur Arbeitsspeicher (#183): nur entsperrt und unter demselben
+            // Mutex wie die Sperre; sonst bliebe ein Passwort einer alten
+            // Sitzung über die Sperre hinaus im Speicher.
+            let mut c = self.state();
+            if !c.active {
+                return Err(Error::Cancelled);
+            }
+            self.inner.store(key, secret)?;
+            c.map.insert(key.clone(), Zeroizing::new(secret.to_owned()));
+            return Ok(());
+        }
         self.inner.store(key, secret)?;
-        if self.active.load(std::sync::atomic::Ordering::SeqCst) {
-            self.map()
-                .insert(key.clone(), Zeroizing::new(secret.to_owned()));
+        let mut c = self.state();
+        if c.active {
+            c.map.insert(key.clone(), Zeroizing::new(secret.to_owned()));
         }
         Ok(())
     }
 
     fn load(&self, key: &CredentialKey) -> Result<Option<Zeroizing<String>>> {
-        if let Some(p) = self.map().get(key) {
-            return Ok(Some(p.clone()));
-        }
+        let epoch = {
+            let c = self.state();
+            if !c.active {
+                return Err(Error::Cancelled);
+            }
+            if let Some(p) = c.map.get(key) {
+                return Ok(Some(p.clone()));
+            }
+            c.epoch
+        };
+        // Schlüsselbund ohne gehaltenen Mutex (kann warten, z. B. macOS-Abfrage).
         let p = self.inner.load(key)?;
-        if let Some(p) = &p
-            && self.active.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            self.map().insert(key.clone(), p.clone());
+        let mut c = self.state();
+        if c.epoch != epoch || !c.active {
+            // Inzwischen gesperrt (oder neu entsperrt): nichts übernehmen,
+            // nichts herausgeben.
+            return Err(Error::Cancelled);
+        }
+        if let Some(p) = &p {
+            c.map.insert(key.clone(), p.clone());
         }
         Ok(p)
     }
 
     fn remove(&self, key: &CredentialKey) -> Result<()> {
-        self.map().remove(key);
+        self.state().map.remove(key);
         self.inner.remove(key)
     }
 
@@ -375,21 +429,22 @@ mod tests {
         let k = CredentialKey::new(&konto("imap.example.org"), Service::Smtp);
         let geheim = crate::account::new_id();
         z.inner.store(&k, &geheim).unwrap();
-        // Gesperrt: kein Zwischenspeichern.
-        c.load(&k).unwrap();
-        c.load(&k).unwrap();
-        assert_eq!(zugriffe(&z), 2);
+        // Gesperrt: kein Schlüsselbund-Zugriff, nichts zwischenspeichern
+        // (#183, angepasst mit Zustimmung von Andreas 2026-12-20).
+        assert!(matches!(c.load(&k), Err(Error::Cancelled)));
+        assert!(matches!(c.load(&k), Err(Error::Cancelled)));
+        assert_eq!(zugriffe(&z), 0);
         c.unlock();
         for _ in 0..5 {
             assert_eq!(c.load(&k).unwrap().unwrap().as_str(), geheim);
         }
-        assert_eq!(zugriffe(&z), 3);
+        assert_eq!(zugriffe(&z), 1);
         assert!(c.cached(&k));
         // Sperre löscht den Zwischenspeicher.
         c.lock();
         assert!(!c.cached(&k));
-        c.load(&k).unwrap();
-        assert_eq!(zugriffe(&z), 4);
+        assert!(matches!(c.load(&k), Err(Error::Cancelled)));
+        assert_eq!(zugriffe(&z), 1);
         assert!(!c.cached(&k));
     }
 
@@ -410,7 +465,9 @@ mod tests {
         assert_eq!(c.load(&k).unwrap().unwrap().as_str(), geheim);
         assert!(z.inner.load(&k).unwrap().is_none());
         c.lock();
-        assert!(matches!(c.load(&k), Err(Error::Keyring)));
+        // Gesperrt kein Schlüsselbund-Zugriff (#183, angepasst mit Zustimmung
+        // von Andreas 2026-12-20).
+        assert!(matches!(c.load(&k), Err(Error::Cancelled)));
     }
 
     #[test]
@@ -424,5 +481,64 @@ mod tests {
         c.remove(&k).unwrap();
         assert!(!c.cached(&k));
         assert!(c.load(&k).unwrap().is_none());
+    }
+
+    /// #183: Sperre während eines Schlüsselbund-Zugriffs: das Passwort wird
+    /// weder zwischengespeichert noch herausgegeben.
+    #[test]
+    fn sperre_waehrend_schluesselbund_zugriff() {
+        struct Langsam {
+            inner: SessionStore,
+            cache: std::sync::Mutex<Option<std::sync::Arc<CachedStore>>>,
+        }
+        impl CredentialStore for Langsam {
+            fn store(&self, k: &CredentialKey, s: &str) -> Result<()> {
+                self.inner.store(k, s)
+            }
+            fn load(&self, k: &CredentialKey) -> Result<Option<Zeroizing<String>>> {
+                // Während des Zugriffs sperrt jemand.
+                if let Some(c) = self.cache.lock().unwrap().as_ref() {
+                    c.lock();
+                }
+                self.inner.load(k)
+            }
+            fn remove(&self, k: &CredentialKey) -> Result<()> {
+                self.inner.remove(k)
+            }
+            fn persistent(&self) -> bool {
+                true
+            }
+        }
+        let l = std::sync::Arc::new(Langsam {
+            inner: SessionStore::default(),
+            cache: std::sync::Mutex::new(None),
+        });
+        let k = CredentialKey::new(&konto("imap.example.org"), Service::Imap);
+        l.inner.store(&k, &crate::account::new_id()).unwrap();
+        let c = std::sync::Arc::new(CachedStore::new(l.clone()));
+        *l.cache.lock().unwrap() = Some(c.clone());
+        c.unlock();
+        assert!(matches!(c.load(&k), Err(Error::Cancelled)));
+        assert!(!c.cached(&k));
+        assert!(!c.is_active());
+        // Neu entsperrt: wieder normal.
+        *l.cache.lock().unwrap() = None;
+        c.unlock();
+        assert!(c.load(&k).unwrap().is_some());
+        assert!(c.cached(&k));
+    }
+
+    /// #183: Der Sonderpfad der gesperrten Benachrichtigung liest direkt,
+    /// ohne zwischenzuspeichern.
+    #[test]
+    fn sonderpfad_gesperrt_ohne_zwischenspeicher() {
+        let z = std::sync::Arc::new(Zaehler::default());
+        let c = CachedStore::new(z.clone());
+        let k = CredentialKey::new(&konto("imap.example.org"), Service::Imap);
+        let geheim = crate::account::new_id();
+        z.inner.store(&k, &geheim).unwrap();
+        assert_eq!(c.load_unattended(&k).unwrap().unwrap().as_str(), geheim);
+        assert!(!c.cached(&k));
+        assert_eq!(zugriffe(&z), 1);
     }
 }

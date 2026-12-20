@@ -43,8 +43,8 @@
       </ul>
       {#if wipe.failed > 0}
         <p class="error" data-testid="wipe-fehler">
-          {n(wipe.failed, "Konto konnte", "Konten konnten")} nicht entfernt werden. Die App versucht es beim nächsten
-          Entsperren bzw. in einer Stunde erneut.
+          {n(wipe.failed, "Konto konnte", "Konten konnten")} nicht entfernt werden. Jede Anweisung wird nur einmal
+          ausgeführt; bitte das Konto selbst entfernen oder den Betreiber um eine neue Anweisung bitten.
         </p>
       {/if}
       <p class="hint">Selbst eingerichtete Konten sind unverändert. Das Protokoll steht unter Einstellungen → Relay.</p>

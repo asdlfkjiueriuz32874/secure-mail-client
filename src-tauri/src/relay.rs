@@ -330,7 +330,9 @@ async fn validate_token(state: &AppState, cfg: &RelayConfig) -> CmdResult<()> {
     })?;
     match mailkern::autoconfig::parse_fetched(&data, cfg.token()) {
         Ok(mailkern::autoconfig::Fetched::Config(_)) => Ok(()),
-        Ok(mailkern::autoconfig::Fetched::Wipe(_)) => Err(
+        Ok(
+            mailkern::autoconfig::Fetched::Wipe(_) | mailkern::autoconfig::Fetched::SealedWipe(_),
+        ) => Err(
             "Für das neue Token liegt eine Lösch-Anweisung vor; es wird nicht übernommen. Das bisherige Token bleibt aktiv."
                 .into(),
         ),
