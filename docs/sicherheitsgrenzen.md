@@ -111,5 +111,6 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
 - Remote-Wipe:
   - nur versiegelt, mit Einmal-Kennung, je Kennung höchstens einmal (Protokoll
     `fernloeschung.json`);
-  - lokale Obergrenze (Einstellungen → Relay, Ändern nur mit Master-Passwort);
+  - den Umfang legt allein der Relay fest; die App führt ihn vollständig aus, eine lokale
+    Begrenzung gibt es nicht (Entscheidung 2026-12-20, #186);
   - „vollständig gelöscht“ wird nur bei Erfolg gemeldet.

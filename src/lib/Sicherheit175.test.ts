@@ -1,7 +1,7 @@
 // Sicherheitsbefunde #175–#184 in der Oberfläche: Datenschlüssel erneuern
 // (Passwortwechsel, Token entfernen, eigene Aktion), Hinweis auf Restdaten
 // beim Zurücksetzen, Remote-Wipe nur mit Erfolgsmeldung bei Erfolg,
-// Obergrenze für Remote-Wipe. Nur synthetische Daten.
+// Umfang des Remote-Wipe bestimmt allein das Relay (#186). Nur synthetische Daten.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WipeEvent } from "./api";
@@ -37,8 +37,6 @@ vi.mock("./api", async (orig) => {
       { at: 1_797_000_000, scope: "all", accounts: 0, dav: 0, failed: 0, id: "w-0123456789abcdef", refused: true, complete: false },
       { at: 1_796_000_000, scope: "managed", accounts: 1, dav: 0, failed: 1, id: "w-fedcba9876543210", complete: false },
     ]),
-    relayWipeLimitGet: vi.fn(async () => "all"),
-    relayWipeLimitSet: vi.fn(async (_p: string, l: string) => l),
     changePassword: vi.fn(async () => {}),
     vaultRotateKey: vi.fn(async () => {}),
     hwtokenStatus: vi.fn(async () => ({ factors: [token], present: [], systemDialog: false })),
@@ -171,16 +169,13 @@ describe("#184 Remote-Wipe", () => {
     expect(zeilen[1]).toContain("unvollständig");
   });
 
-  it("Obergrenze ändern nur mit Master-Passwort", async () => {
+  // #186 (ersetzt den Test der früheren Obergrenze, Zustimmung Andreas
+  // 2026-12-20): Den Umfang legt allein das Relay fest.
+  it("keine Auswahl des Umfangs in der App", async () => {
     render(RelaySettings);
-    const wahl = (await screen.findByTestId("wipe-grenze-wahl")) as HTMLSelectElement;
-    expect(wahl.value).toBe("all");
-    expect(screen.queryByTestId("wipe-grenze-passwort")).toBeNull();
-    await fireEvent.change(wahl, { target: { value: "managed" } });
-    const los = screen.getByTestId("wipe-grenze-speichern") as HTMLButtonElement;
-    expect(los.disabled).toBe(true);
-    await fireEvent.input(screen.getByTestId("wipe-grenze-passwort"), { target: { value: "master-pw" } });
-    await fireEvent.submit(screen.getByTestId("wipe-grenze"));
-    await waitFor(() => expect(api.relayWipeLimitSet).toHaveBeenCalledWith("master-pw", "managed"));
+    await screen.findByTestId("relay-wipe-protokoll");
+    expect(screen.queryByTestId("wipe-grenze")).toBeNull();
+    expect(screen.queryByTestId("wipe-grenze-wahl")).toBeNull();
+    expect(screen.getByText(/Den Umfang legt allein der Relay fest/)).toBeTruthy();
   });
 });

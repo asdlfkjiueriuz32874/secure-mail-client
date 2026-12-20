@@ -13,9 +13,11 @@
 //! - #184 (Entscheidung Andreas 2026-12-20): Nur versiegelte Anweisungen
 //!   (`smc-config.v4` mit `smc-config.v2` darin, mit Einmal-Kennung `id`).
 //!   Jede Kennung wird höchstens einmal ausgeführt (Replay-Schutz über das
-//!   Protokoll). Lokale Obergrenze des Umfangs (Einstellung, Standard
-//!   „alles“); ein größerer Umfang wird abgelehnt und protokolliert.
-//!   Fehler werden gemeldet: „vollständig gelöscht“ nur bei Erfolg.
+//!   Protokoll). Fehler werden gemeldet: „vollständig gelöscht“ nur bei
+//!   Erfolg.
+//! - #186 (Entscheidung Andreas 2026-12-20): Den Umfang legt allein das
+//!   Relay fest; der Client führt jede gültige Anweisung vollständig aus.
+//!   Eine lokale Obergrenze gibt es nicht (mehr).
 //! - Vertrauensgrenze: Ein aktiver Relay-Betreiber kennt das Token und kann
 //!   Anweisungen versiegeln; er ist für den Wipe voll vertrauenswürdig.
 //! - Protokoll: `fernloeschung.json` im Konfigurationsordner (nur Zeit,
@@ -64,8 +66,6 @@ struct WipeEvent {
 pub(crate) enum Outcome {
     /// Nichts zu tun (keine verwalteten Konten, schon ausgeführt, läuft).
     Nothing,
-    /// Umfang über der lokalen Grenze: nichts gelöscht.
-    Refused,
     Done {
         complete: bool,
     },
@@ -161,28 +161,8 @@ async fn run(app: &AppHandle, state: &Arc<AppState>, order: WipeOrder) -> Outcom
     let Some(db) = vault_db(state) else {
         return Outcome::Nothing;
     };
-    // Lokale Obergrenze.
-    let limit = db
-        .run(|c| autoconfig::wipe_limit(c))
-        .unwrap_or(autoconfig::WipeLimit::None);
-    if !limit.allows(scope) {
-        log(
-            app,
-            WipeEntry {
-                record: WipeRecord {
-                    at: now(),
-                    scope,
-                    accounts: 0,
-                    dav: 0,
-                    failed: 0,
-                },
-                id: Some(order.id),
-                refused: true,
-                complete: Some(false),
-            },
-        );
-        return Outcome::Refused;
-    }
+    // #186: Keine lokale Obergrenze; einen früher gespeicherten Wert entfernen.
+    let _ = db.run(|c| autoconfig::clear_wipe_limit(c));
     let Ok(targets) = db.run(|c| autoconfig::wipe_targets(c, scope)) else {
         return Outcome::Nothing;
     };
@@ -312,37 +292,4 @@ fn now() -> i64 {
 pub fn relay_wipe_log(app: AppHandle) -> CmdResult<Vec<WipeEntry>> {
     let dir = crate::relay::config_dir(&app)?;
     Ok(autoconfig::wipe_entries(&dir.join(LOG_FILE)))
-}
-
-/// Lokale Obergrenze für Remote-Wipe (#184).
-#[tauri::command]
-pub fn relay_wipe_limit_get(
-    state: tauri::State<'_, Arc<AppState>>,
-) -> CmdResult<autoconfig::WipeLimit> {
-    vault_db(&state)
-        .ok_or_else(|| tresor::Error::Locked.to_string())?
-        .run(|c| autoconfig::wipe_limit(c))
-        .map_err(|e| e.to_string())
-}
-
-/// Setzt die Obergrenze; nur mit Master-Passwort (nicht nebenbei an einem
-/// unbeaufsichtigten, entsperrten Gerät abschaltbar).
-#[tauri::command]
-pub async fn relay_wipe_limit_set(
-    state: tauri::State<'_, Arc<AppState>>,
-    password: String,
-    limit: autoconfig::WipeLimit,
-) -> CmdResult<autoconfig::WipeLimit> {
-    let password = zeroize::Zeroizing::new(password);
-    let vault = state
-        .vault()
-        .ok_or_else(|| tresor::Error::Locked.to_string())?;
-    let db = vault_db(&state).ok_or_else(|| tresor::Error::Locked.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || vault.verify_password(&password))
-        .await
-        .map_err(|_| "Interner Fehler.".to_owned())?
-        .map_err(|e| e.to_string())?;
-    db.run(|c| autoconfig::set_wipe_limit(c, limit))
-        .map_err(|e| e.to_string())?;
-    Ok(limit)
 }

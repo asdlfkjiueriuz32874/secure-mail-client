@@ -590,7 +590,8 @@ pub struct WipeEntry {
     /// Einmal-Kennung der Anweisung; fehlt bei älteren Einträgen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Nicht ausgeführt, weil der Umfang die lokale Grenze überschreitet.
+    /// Nicht ausgeführt wegen der früheren lokalen Obergrenze (#184; seit
+    /// #186 nie mehr gesetzt, nur ältere Einträge).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refused: bool,
     /// Alles erledigt (Konten, Token, Tresor). Fehlt bei älteren Einträgen.
@@ -605,55 +606,15 @@ pub fn wipe_seen(path: &std::path::Path, id: &str) -> bool {
         .any(|r| r.id.as_deref() == Some(id))
 }
 
-/// Lokale Obergrenze für Remote-Wipe (#184), im Tresor gespeichert.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WipeLimit {
-    /// Keine Fernlöschung.
-    None,
-    /// Nur vom Relay bereitgestellte Konten.
-    Managed,
-    /// Alles einschließlich Tresor (Standard, Entscheidung 2026-12-08).
-    All,
-}
+/// Früherer Schlüssel der lokalen Wipe-Obergrenze (#184). Seit #186 legt
+/// allein das Relay den Umfang fest; ein gespeicherter Wert wird entfernt.
+const LEGACY_SETTING_WIPE_LIMIT: &str = "relay.wipe_limit";
 
-impl WipeLimit {
-    pub fn allows(self, scope: WipeScope) -> bool {
-        match self {
-            WipeLimit::None => false,
-            WipeLimit::Managed => scope == WipeScope::Managed,
-            WipeLimit::All => true,
-        }
-    }
-}
-
-const SETTING_WIPE_LIMIT: &str = "relay.wipe_limit";
-
-pub fn wipe_limit(conn: &Connection) -> Result<WipeLimit> {
-    let v: Option<String> = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = ?1",
-            [SETTING_WIPE_LIMIT],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(match v.as_deref() {
-        Some("none") => WipeLimit::None,
-        Some("managed") => WipeLimit::Managed,
-        _ => WipeLimit::All,
-    })
-}
-
-pub fn set_wipe_limit(conn: &Connection, limit: WipeLimit) -> Result<()> {
-    let v = match limit {
-        WipeLimit::None => "none",
-        WipeLimit::Managed => "managed",
-        WipeLimit::All => "all",
-    };
+/// Entfernt eine früher gespeicherte lokale Obergrenze (#186).
+pub fn clear_wipe_limit(conn: &Connection) -> Result<()> {
     conn.execute(
-        "INSERT INTO settings(key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        rusqlite::params![SETTING_WIPE_LIMIT, v],
+        "DELETE FROM settings WHERE key = ?1",
+        [LEGACY_SETTING_WIPE_LIMIT],
     )?;
     Ok(())
 }

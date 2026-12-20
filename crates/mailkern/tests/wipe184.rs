@@ -1,12 +1,12 @@
 //! #184: Vom Relay nur `smc-config.v4`; Wipe-Anweisungen versiegelt mit
-//! Einmal-Kennung, jede Kennung nur einmal; lokale Obergrenze; Protokoll
+//! Einmal-Kennung, jede Kennung nur einmal; Umfang bestimmt das Relay (#186); Protokoll
 //! bleibt mit älteren Einträgen lesbar. Nur synthetische Daten, Tokens zur
 //! Laufzeit erzeugt.
 
 use base64::Engine as _;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use mailkern::Error;
-use mailkern::autoconfig::{self, Fetched, WipeEntry, WipeLimit, WipeOrder, WipeRecord, WipeScope};
+use mailkern::autoconfig::{self, Fetched, WipeEntry, WipeOrder, WipeRecord, WipeScope};
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 const NOW: i64 = 1_797_000_000;
@@ -140,16 +140,6 @@ fn ungueltige_wipe_anweisungen_loeschen_nichts() {
     ));
 }
 
-#[test]
-fn obergrenze() {
-    assert!(WipeLimit::All.allows(WipeScope::All));
-    assert!(WipeLimit::All.allows(WipeScope::Managed));
-    assert!(WipeLimit::Managed.allows(WipeScope::Managed));
-    assert!(!WipeLimit::Managed.allows(WipeScope::All));
-    assert!(!WipeLimit::None.allows(WipeScope::Managed));
-    assert!(!WipeLimit::None.allows(WipeScope::All));
-}
-
 fn eintrag(id: Option<&str>, complete: Option<bool>) -> WipeEntry {
     WipeEntry {
         record: WipeRecord {
@@ -196,8 +186,11 @@ fn kennung_nur_einmal_und_protokoll_kompatibel() {
     assert!(text.contains(r#""id": "w-0123456789abcdef""#), "{text}");
 }
 
+/// #186 (ersetzt die Tests der früheren Obergrenze, Zustimmung Andreas
+/// 2026-12-20): Den Umfang legt allein das Relay fest; eine früher
+/// gespeicherte lokale Grenze wird entfernt und spielt keine Rolle.
 #[test]
-fn obergrenze_im_tresor() {
+fn fruehere_obergrenze_wird_entfernt() {
     let tmp = tempfile::tempdir().unwrap();
     let v = tresor::Vault::create(
         &tmp.path().join("t"),
@@ -206,12 +199,36 @@ fn obergrenze_im_tresor() {
     )
     .unwrap();
     v.with_conn(|c, _| {
-        assert_eq!(autoconfig::wipe_limit(c).unwrap(), WipeLimit::All);
-        autoconfig::set_wipe_limit(c, WipeLimit::Managed).unwrap();
-        assert_eq!(autoconfig::wipe_limit(c).unwrap(), WipeLimit::Managed);
-        autoconfig::set_wipe_limit(c, WipeLimit::None).unwrap();
-        assert_eq!(autoconfig::wipe_limit(c).unwrap(), WipeLimit::None);
+        c.execute(
+            "INSERT INTO settings(key, value) VALUES ('relay.wipe_limit', 'none')",
+            [],
+        )?;
+        autoconfig::clear_wipe_limit(c).unwrap();
+        let n: i64 = c.query_row(
+            "SELECT count(*) FROM settings WHERE key = 'relay.wipe_limit'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(n, 0);
+        // Ohne gespeicherten Wert: kein Fehler.
+        autoconfig::clear_wipe_limit(c).unwrap();
         Ok(())
     })
     .unwrap();
+}
+
+/// #186: Beide Umfänge werden als ausführbare Anweisung geliefert.
+#[test]
+fn beide_umfaenge_werden_ausgefuehrt() {
+    let t = token();
+    for (scope, want) in [("managed", WipeScope::Managed), ("all", WipeScope::All)] {
+        match autoconfig::parse_fetched_at(
+            seal(&t, wipe(scope, "w-0123456789abcdef", NOW).as_bytes()).as_bytes(),
+            &t,
+            NOW,
+        ) {
+            Ok(Fetched::SealedWipe(o)) => assert_eq!(o.scope, want),
+            other => panic!("{scope}: {other:?}"),
+        }
+    }
 }

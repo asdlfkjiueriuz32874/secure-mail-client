@@ -83,9 +83,6 @@ pub async fn relay_config_fetch(
                 crate::wipe::Outcome::Done { complete: false } => {
                     "Der Betreiber des Relay hat ein Remote-Wipe angewiesen; es konnte nicht alles entfernt werden."
                 }
-                crate::wipe::Outcome::Refused => {
-                    "Der Betreiber des Relay hat ein Remote-Wipe angewiesen, das über die eingestellte Grenze hinausgeht; es wurde nichts gelöscht."
-                }
                 crate::wipe::Outcome::Nothing => {
                     "Für dieses Token liegt eine Lösch-Anweisung vor; es wurde nichts übernommen."
                 }

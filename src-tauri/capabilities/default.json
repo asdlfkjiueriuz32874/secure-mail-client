@@ -36,8 +36,6 @@
     "allow-relay-config-fetch",
     "allow-relay-config-apply",
     "allow-relay-wipe-log",
-    "allow-relay-wipe-limit-get",
-    "allow-relay-wipe-limit-set",
     "allow-relay-managed",
     "allow-app-restart",
     "allow-list-accounts",
