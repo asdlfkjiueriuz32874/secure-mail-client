@@ -132,10 +132,14 @@ pub async fn backup_create(
     })
     .await
     .map_err(internal)??;
-    tauri::async_runtime::spawn_blocking(move || mailkern::export::write(&path, &data))
-        .await
-        .map_err(internal)?
-        .map_err(kern)?;
+    // #179: Nach einer Sperre während des Schreibens bleibt keine Datei.
+    let v = vault.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        mailkern::export::write_checked(&path, &data, || v.current_session() == session)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(kern)?;
     Ok(BackupResult {
         done: true,
         contents: Some(contents),

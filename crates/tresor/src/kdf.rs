@@ -45,13 +45,29 @@ impl KdfParams {
         parallelism: 1,
     };
 
+    /// Obergrenzen beim Öffnen (#180), vor jeder Speicherreservierung
+    /// geprüft: Eine manipulierte Kopfdatei oder Sicherung darf weder den
+    /// Speicher erschöpfen noch die Entsperrung minutenlang blockieren.
+    /// Vorläufige Werte (docs/sicherheitsgrenzen.md), Messung auf den
+    /// schwächsten Zielgeräten vor dem Pilot: 1 GiB Speicher, t ≤ 12,
+    /// p ≤ 16 und Gesamtaufwand Speicher × Durchläufe ≤ 3 GiB (16-fache
+    /// Vorgabe).
+    pub const MAX_MEMORY_KIB: u32 = 1024 * 1024;
+    pub const MAX_ITERATIONS: u32 = 12;
+    pub const MAX_PARALLELISM: u32 = 16;
+    pub const MAX_WORK_KIB: u64 = 3 * 1024 * 1024;
+
     pub fn validate(&self) -> Result<()> {
+        let work = u64::from(self.memory_kib) * u64::from(self.iterations);
         if self.memory_kib < Self::MINIMUM.memory_kib
             || self.iterations < Self::MINIMUM.iterations
             || self.parallelism < Self::MINIMUM.parallelism
-            || self.memory_kib > 4 * 1024 * 1024
-            || self.iterations > 64
-            || self.parallelism > 64
+            || self.memory_kib > Self::MAX_MEMORY_KIB
+            || self.iterations > Self::MAX_ITERATIONS
+            || self.parallelism > Self::MAX_PARALLELISM
+            || work > Self::MAX_WORK_KIB
+            // Argon2 braucht mindestens 8 KiB je Bahn.
+            || self.memory_kib < 8 * self.parallelism
         {
             return Err(Error::CorruptHeader);
         }

@@ -42,6 +42,10 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 x509-parser = { version = "0.18", default-features = false }
 sha2 = "0.10"
 
+[target.'cfg(unix)'.dependencies]
+# #179: O_NOFOLLOW/O_CLOEXEC beim Export (bereits über andere Pakete im Lockfile).
+libc = "0.2"
+
 [dev-dependencies]
 testserver = { path = "../testserver" }
 tempfile = "3"

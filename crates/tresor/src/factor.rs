@@ -16,7 +16,15 @@
 //!
 //! Das Master-Passwort bleibt immer gültig (Wiederherstellung). Wer das Gerät
 //! kurz in der Hand hat, kann die Antwort auf die gespeicherte Challenge
-//! auslesen; der Faktor schützt also wie ein Schlüssel, nicht wie eine PIN.
+//! auslesen; der Faktor schützt also wie ein Schlüssel (Besitzfaktor), nicht
+//! wie eine PIN, und ist keine Zwei-Faktor-Anmeldung.
+//!
+//! Rollierende Challenge (#177): Nach jedem Entsperren mit dem Token wird
+//! eine neue Challenge erzeugt, vom Token beantwortet und der DEK damit neu
+//! verpackt ([`crate::Vault::roll_factor`]). Eine früher aufgezeichnete
+//! Antwort öffnet die aktuelle Kopfdatei dann nicht mehr. Gegen eine alte
+//! Kopie der Kopfdatei samt alter Antwort hilft nur die Erneuerung des
+//! Datenschlüssels ([`crate::Vault::rotate_key`], #176).
 //! Kommunikation mit dem Gerät liegt außerhalb dieses Moduls.
 
 use hkdf::Hkdf;
@@ -71,6 +79,9 @@ pub struct Factor {
     pub salt: String,
     pub nonce: String,
     pub wrapped_key: String,
+    /// Generation des Datenschlüssels (#176); fehlt bei älteren Einträgen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
 }
 
 /// Was an das Gerät geht und welches Gerät gemeint ist.
@@ -141,12 +152,36 @@ impl Factor {
         })
     }
 
+    /// Neue Challenge für denselben Faktor (gleiche Kennung, gleiches
+    /// Gerät), für die rollierende Challenge (#177).
+    pub fn roll_request(&self) -> Result<Request> {
+        let challenge = kdf::random_bytes::<CHALLENGE_LEN>()?;
+        Ok(Request {
+            id: self.id.clone(),
+            kind: self.kind,
+            device: self.device.clone(),
+            slot: self.slot,
+            challenge: challenge.to_vec(),
+        })
+    }
+
     /// Verpackt `dek` mit der Antwort des Tokens auf `req.challenge`.
     pub fn seal(
         req: &Request,
         label: &str,
         response: &[u8],
         dek: &[u8; KEY_LEN],
+    ) -> Result<Factor> {
+        Self::seal_for(req, label, response, dek, None)
+    }
+
+    /// Wie [`Factor::seal`], gebunden an die Generation `generation` (#176).
+    pub fn seal_for(
+        req: &Request,
+        label: &str,
+        response: &[u8],
+        dek: &[u8; KEY_LEN],
+        generation: Option<u64>,
     ) -> Result<Factor> {
         check_response(response)?;
         check_device(&req.device)?;
@@ -165,6 +200,7 @@ impl Factor {
             salt: hex_encode(salt.as_ref()),
             nonce: hex_encode(nonce.as_ref()),
             wrapped_key: String::new(),
+            generation,
         };
         let kek = f.kek(response, &salt)?;
         f.wrapped_key = hex_encode(&kdf::wrap_key(&kek, dek, &nonce, &f.aad())?);
@@ -227,9 +263,10 @@ impl Factor {
         Ok(out)
     }
 
-    /// Alle Felder außer dem verpackten Schlüssel.
+    /// Alle Felder außer dem verpackten Schlüssel (mit Generation, falls
+    /// gesetzt).
     fn aad(&self) -> Vec<u8> {
-        format!(
+        let mut aad = format!(
             "{INFO}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.id,
             self.kind.as_str(),
@@ -239,7 +276,10 @@ impl Factor {
             self.challenge,
             self.salt,
             self.nonce
-        )
-        .into_bytes()
+        );
+        if let Some(g) = self.generation {
+            aad.push_str(&format!("|g{g}"));
+        }
+        aad.into_bytes()
     }
 }

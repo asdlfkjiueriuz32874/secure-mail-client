@@ -2,6 +2,7 @@
   import CryptoSettings from "./CryptoSettings.svelte";
   import BackupSettings from "./BackupSettings.svelte";
   import HwTokenSettings from "./HwTokenSettings.svelte";
+  import RotateKeySettings from "./RotateKeySettings.svelte";
   import RelaySettings from "./RelaySettings.svelte";
   import LabelSettings from "./LabelSettings.svelte";
   import RulesSettings from "./RulesSettings.svelte";
@@ -65,9 +66,25 @@
   let oldPassword = $state("");
   let newPassword = $state("");
   let newConfirm = $state("");
+  // #176: Beim Passwortwechsel den Datenschlüssel erneuern (Standard an).
+  let rotateOnChange = $state(true);
+  let tokenGen = $state(0);
   let busy = $state(false);
   let error = $state("");
   let info = $state("");
+
+  function changePassword() {
+    const [o, n, c, rotate] = [oldPassword, newPassword, newConfirm, rotateOnChange];
+    void run(async () => {
+      await api.changePassword(o, n, c);
+      if (rotate) {
+        await api.vaultRotateKey(n).catch((e) => {
+          throw `Passwort geändert, Datenschlüssel aber nicht erneuert: ${api.errorText(e)}`;
+        });
+        tokenGen += 1;
+      }
+    }, rotate ? "Passwort geändert und Datenschlüssel erneuert. Hardware-Token bitte neu einrichten." : "Passwort geändert.");
+  }
 
   async function run(action: () => Promise<void>, success: string) {
     busy = true;
@@ -172,7 +189,8 @@
           <section class="card" aria-labelledby="standard-titel"><DefaultMailSettings /></section>
           <section class="card" aria-labelledby="update-titel"><UpdateSettings /></section>
           <section class="card" aria-labelledby="sicherung-titel"><BackupSettings /></section>
-          <section class="card" aria-labelledby="hwtoken-titel"><HwTokenSettings /></section>
+          {#key tokenGen}<section class="card" aria-labelledby="hwtoken-titel"><HwTokenSettings /></section>{/key}
+          <section class="card" aria-labelledby="erneuern-titel"><RotateKeySettings onrotated={() => (tokenGen += 1)} /></section>
           <section class="card">
             <h2>Automatische Sperre</h2>
             <p class="hint">Der Tresor wird außerdem gesperrt, sobald das System gesperrt wird oder in den Ruhezustand geht.</p>
@@ -187,7 +205,7 @@
           <section class="card">
             <h2>Master-Passwort ändern</h2>
             <p class="hint">Schützt den Tresor mit allen Nachrichten, Entwürfen und privaten Schlüsseln. Es lässt sich nicht wiederherstellen; mit einer Sicherung bleiben Schlüssel und Entwürfe trotzdem erhalten.</p>
-            <form onsubmit={(e) => { e.preventDefault(); run(() => api.changePassword(oldPassword, newPassword, newConfirm), "Passwort geändert."); }}>
+            <form onsubmit={(e) => { e.preventDefault(); changePassword(); }}>
               <label>Aktuelles Passwort
                 <input type="password" autocomplete="current-password" bind:value={oldPassword} required />
               </label>
@@ -197,6 +215,11 @@
               <label>Neues Passwort wiederholen
                 <input type="password" autocomplete="new-password" bind:value={newConfirm} required />
               </label>
+              <label class="check">
+                <input type="checkbox" bind:checked={rotateOnChange} aria-describedby="pw-erneuern-hinweis" data-testid="passwort-erneuern" />
+                Datenschlüssel erneuern
+              </label>
+              <p class="hint" id="pw-erneuern-hinweis">Widerruft das alte Passwort auch gegenüber alten Kopien der Kopfdatei. Der Tresor wird neu verschlüsselt; Hardware-Token müssen danach neu eingerichtet werden.</p>
               <button type="submit" disabled={busy}>Passwort ändern</button>
             </form>
           </section>
@@ -477,5 +500,12 @@
     border-bottom-width: 2px;
     border-radius: 4px;
     background: var(--bg-content);
+  }
+  /* #176: Haken „Datenschlüssel erneuern“ in einer Zeile. */
+  label.check {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: var(--sp-2);
   }
 </style>

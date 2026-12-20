@@ -389,10 +389,8 @@ pub async fn reply_info(
         .map_err(kern)?;
     let publics = db.run(|c| keystore::public_keys(c)).map_err(kern)?;
     let raw = Zeroizing::new(raw);
-    tauri::async_runtime::spawn_blocking(move || pgpmime::reply_info(&raw, &secrets, &publics))
+    crate::mail::blocking_in_session(&db, move || pgpmime::reply_info(&raw, &secrets, &publics))
         .await
-        .map_err(|_| "Interner Fehler.".to_owned())?
-        .map_err(kern)
 }
 
 async fn forward_attachments(
@@ -411,12 +409,10 @@ async fn forward_attachments(
         .map_err(kern)?;
     let publics = db.run(|c| keystore::public_keys(c)).map_err(kern)?;
     let raw = Zeroizing::new(raw);
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::mail::blocking_in_session(db, move || {
         pgpmime::forward_attachments(&raw, &secrets, &publics)
     })
     .await
-    .map_err(|_| "Interner Fehler.".to_owned())?
-    .map_err(kern)
 }
 
 /// Vorlage zum Weiterleiten (Betreff „WG: …“, Kopfangaben und Text als
@@ -438,10 +434,8 @@ pub async fn forward_info(
         .map_err(kern)?;
     let publics = db.run(|c| keystore::public_keys(c)).map_err(kern)?;
     let raw = Zeroizing::new(raw);
-    tauri::async_runtime::spawn_blocking(move || pgpmime::forward_info(&raw, &secrets, &publics))
+    crate::mail::blocking_in_session(&db, move || pgpmime::forward_info(&raw, &secrets, &publics))
         .await
-        .map_err(|_| "Interner Fehler.".to_owned())?
-        .map_err(kern)
 }
 
 /// Nach dem Entsperren: unterbrochene Sendevorgänge als unklar markieren.

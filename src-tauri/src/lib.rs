@@ -87,8 +87,10 @@ impl AppState {
         if let Some(v) = self.vault() {
             v.lock();
         }
-        self.session_creds.clear();
+        // Erst den Zwischenspeicher sperren (weist neue Ablagen ab), dann
+        // den reinen Arbeitsspeicher leeren (#183).
         self.creds_cache.lock();
+        self.session_creds.clear();
         self.pending_keys.clear();
         self.found_keys.clear();
         self.html_views.clear();
@@ -174,11 +176,30 @@ pub(crate) async fn cancellable<T>(
     state: &AppState,
     fut: impl Future<Output = mailkern::Result<T>>,
 ) -> CmdResult<T> {
-    let mut rx = state.lock_gen.subscribe();
-    tokio::select! {
-        r = fut => r.map_err(|e| e.to_string()),
-        _ = rx.changed() => Err(mailkern::Error::Cancelled.to_string()),
+    until_locked(&state.lock_gen, fut)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Kern von [`cancellable`] (#178): Die Sperrgeneration wird beim Aufruf
+/// festgehalten; eine Sperre gewinnt auch, wenn sie gleichzeitig mit dem
+/// Ergebnis bereitsteht (`biased`), und nach dem Ergebnis wird erneut
+/// geprüft. Ein Ergebnis aus einer Zeit mit Sperre wird nie zurückgegeben.
+async fn until_locked<T>(
+    lock_gen: &watch::Sender<u64>,
+    fut: impl Future<Output = mailkern::Result<T>>,
+) -> mailkern::Result<T> {
+    let mut rx = lock_gen.subscribe();
+    let start = *rx.borrow_and_update();
+    let r = tokio::select! {
+        biased;
+        _ = rx.changed() => return Err(mailkern::Error::Cancelled),
+        r = fut => r,
+    };
+    if *lock_gen.borrow() != start {
+        return Err(mailkern::Error::Cancelled);
     }
+    r
 }
 
 fn msg(e: tresor::Error) -> String {
@@ -241,21 +262,43 @@ async fn unlock(
     let password = Zeroizing::new(password);
     let vault = state.vault().ok_or_else(|| msg(tresor::Error::NotFound))?;
     let st = Arc::clone(&state);
-    blocking(move || {
-        vault.unlock(&password).map_err(msg)?;
-        st.creds_cache.unlock();
-        let minutes = vault.auto_lock_minutes().map_err(msg)?;
-        st.autolock.set_minutes(minutes);
-        st.autolock.touch(Instant::now());
-        Ok(())
+    let session = blocking(move || {
+        let session = vault.unlock_session(&password).map_err(msg)?;
+        activate_session(&st, &vault, session)?;
+        Ok(session)
     })
     .await?;
-    after_unlock(app, &state);
+    after_unlock(app, &state, session);
     Ok(())
 }
 
-/// Nach jedem Entsperren (Passwort oder Hardware-Token).
-pub(crate) fn after_unlock(app: AppHandle, state: &Arc<AppState>) {
+/// Aktiviert Zugangsdaten-Cache und Inaktivitätssperre für die gerade
+/// entsperrte Sitzung (#175). Wurde inzwischen gesperrt, bleibt alles
+/// gesperrt: der Cache wird wieder geschlossen und die Entsperrung gilt als
+/// abgebrochen.
+pub(crate) fn activate_session(state: &AppState, vault: &Vault, session: u64) -> CmdResult<()> {
+    state.creds_cache.unlock();
+    let minutes = vault.auto_lock_minutes().map_err(msg)?;
+    state.autolock.set_minutes(minutes);
+    state.autolock.touch(Instant::now());
+    if !vault.is_current_session(session) {
+        state.creds_cache.lock();
+        return Err(msg(tresor::Error::UnlockCancelled));
+    }
+    Ok(())
+}
+
+/// Ist `session` die aktuell entsperrte Sitzung?
+pub(crate) fn session_current(state: &AppState, session: u64) -> bool {
+    state.vault().is_some_and(|v| v.is_current_session(session))
+}
+
+/// Nach jedem Entsperren (Passwort oder Hardware-Token), nur für die
+/// Sitzung `session` (#175): nach einer Sperre startet nichts mehr.
+pub(crate) fn after_unlock(app: AppHandle, state: &Arc<AppState>, session: u64) {
+    if !session_current(state, session) {
+        return;
+    }
     // Unterbrochene Sendevorgänge sind unklar; dann Änderungen abgleichen
     // (Konzept Kap. 2).
     outbox::recover(state);
@@ -264,7 +307,7 @@ pub(crate) fn after_unlock(app: AppHandle, state: &Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
         // Remote-Wipe zuerst: nichts abgleichen, was gelöscht werden soll.
         wipe::check(&app, &st).await;
-        if !st.vault().is_some_and(|v| v.is_unlocked()) {
+        if !session_current(&st, session) {
             return;
         }
         notify::refresh(&app);
@@ -325,6 +368,15 @@ async fn change_password(
     blocking(move || vault.change_password(&old, &new).map_err(msg)).await
 }
 
+/// Erneuert den Datenschlüssel (#176): neue Verschlüsselung der Datenbank,
+/// alle Hardware-Token werden entfernt. Nur entsperrt, mit Master-Passwort.
+#[tauri::command]
+async fn vault_rotate_key(state: State<'_, Arc<AppState>>, password: String) -> CmdResult<()> {
+    let password = Zeroizing::new(password);
+    let vault = state.vault().ok_or_else(|| msg(tresor::Error::Locked))?;
+    blocking(move || vault.rotate_key(&password, None).map_err(msg)).await
+}
+
 /// Lücke zwischen zwei Abfragen, ab der ein Ruhezustand angenommen wird.
 const SLEEP_GAP: Duration = Duration::from_secs(30);
 
@@ -347,6 +399,25 @@ fn lock_reason(slept: bool, system_lock_started: bool, inactive: bool) -> Option
         Some(LockReason::SystemLock)
     } else if inactive {
         Some(LockReason::Inactivity)
+    } else {
+        None
+    }
+}
+
+/// Entscheidung des Sperr-Wächters (#175): entsperrt wie [`lock_reason`];
+/// während einer laufenden Entsperrung nur Ruhezustand und Systemsperre
+/// (Inaktivität zählt dort nicht); sonst nichts.
+fn watch_decision(
+    unlocked: bool,
+    unlock_pending: bool,
+    slept: bool,
+    system_lock_started: bool,
+    inactive: bool,
+) -> Option<LockReason> {
+    if unlocked {
+        lock_reason(slept, system_lock_started, inactive)
+    } else if unlock_pending {
+        lock_reason(slept, system_lock_started, false)
     } else {
         None
     }
@@ -379,11 +450,18 @@ fn spawn_lock_watcher(app: AppHandle, state: Arc<AppState>) {
                 was_locked = system_locked;
 
                 let Some(vault) = state.vault() else { continue };
-                if !vault.is_unlocked() {
-                    continue;
-                }
-                let inactive = state.autolock.expired(Instant::now());
-                if let Some(reason) = lock_reason(after_sleep, system_lock_started, inactive) {
+                let unlocked = vault.is_unlocked();
+                // #175: Auch während einer laufenden Entsperrung zählen
+                // Ruhezustand und Systemsperre (die Sperre verwirft sie).
+                let pending = vault.unlock_pending();
+                let inactive = unlocked && state.autolock.expired(Instant::now());
+                if let Some(reason) = watch_decision(
+                    unlocked,
+                    pending,
+                    after_sleep,
+                    system_lock_started,
+                    inactive,
+                ) {
                     state.lock_all();
                     let _ = app.emit(EVENT_LOCKED, LockedEvent { reason });
                 }
@@ -586,6 +664,7 @@ pub fn run() {
             report_activity,
             set_auto_lock_minutes,
             change_password,
+            vault_rotate_key,
             backup::backup_status,
             backup::backup_new_secret,
             backup::backup_create,
@@ -600,6 +679,8 @@ pub fn run() {
             autoconfig::relay_config_fetch,
             autoconfig::relay_config_apply,
             wipe::relay_wipe_log,
+            wipe::relay_wipe_limit_get,
+            wipe::relay_wipe_limit_set,
             autoconfig::relay_managed,
             autoconfig::app_restart,
             html::open_link,
@@ -817,5 +898,59 @@ mod tests {
             lock_reason(false, false, true),
             Some(LockReason::Inactivity)
         ));
+    }
+
+    /// #175: Ruhezustand und Systemsperre während einer laufenden
+    /// Entsperrung werden nicht verworfen, sondern führen zur Sperre.
+    #[test]
+    fn waechter_sperrt_auch_waehrend_entsperrung() {
+        assert!(matches!(
+            watch_decision(false, true, true, false, false),
+            Some(LockReason::Sleep)
+        ));
+        assert!(matches!(
+            watch_decision(false, true, false, true, false),
+            Some(LockReason::SystemLock)
+        ));
+        // Inaktivität zählt nur entsperrt.
+        assert!(watch_decision(false, true, false, false, true).is_none());
+        // Gesperrt und keine Entsperrung: nichts zu tun.
+        assert!(watch_decision(false, false, true, true, true).is_none());
+        // Entsperrt wie bisher.
+        assert!(matches!(
+            watch_decision(true, false, false, false, true),
+            Some(LockReason::Inactivity)
+        ));
+    }
+
+    /// #178: Ein Ergebnis, das gleichzeitig mit einer Sperre fertig wird,
+    /// oder eine Sperre während des Auftrags führt immer zum Abbruch.
+    #[test]
+    fn abbrechbar_sperre_gewinnt() {
+        tauri::async_runtime::block_on(async {
+            let lock_gen = watch::channel(0u64).0;
+            // Normalfall.
+            assert_eq!(until_locked(&lock_gen, async { Ok(5) }).await.unwrap(), 5);
+            // Sperre im selben Schritt wie das Ergebnis.
+            let r = until_locked(&lock_gen, async {
+                lock_gen.send_modify(|g| *g += 1);
+                Ok("klartext")
+            })
+            .await;
+            assert!(matches!(r, Err(mailkern::Error::Cancelled)));
+            // Sperre, während der Auftrag wartet.
+            let r = until_locked(&lock_gen, async {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                lock_gen.send_modify(|g| *g += 1);
+                std::future::pending::<()>().await;
+                Ok(1)
+            })
+            .await;
+            assert!(matches!(r, Err(mailkern::Error::Cancelled)));
+            // Fehler des Auftrags bleibt erhalten, wenn nicht gesperrt.
+            let r: mailkern::Result<()> =
+                until_locked(&lock_gen, async { Err(mailkern::Error::NotFound) }).await;
+            assert!(matches!(r, Err(mailkern::Error::NotFound)));
+        });
     }
 }
