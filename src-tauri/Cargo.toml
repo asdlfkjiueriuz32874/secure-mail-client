@@ -26,6 +26,9 @@ tokio = { version = "1", features = ["sync", "macros", "time"] }
 systemsperre = { path = "../crates/systemsperre" }
 zeroize = "1.8"
 serde_json = "1"
+# #188: Basisordner für den Umzug der App-Ordner vor dem Start von Tauri
+# (gleiche Version wie in Tauri 2.13, bereits im Lockfile).
+dirs = "7"
 tauri-plugin-autostart = "2.7.0"
 tauri-plugin-opener = "2"
 # mailto-Links (Feature mailto): Anmeldung des Schemas beim System und
@@ -35,3 +38,4 @@ tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
 
 [dev-dependencies]
 tempfile = "3"
+testserver = { path = "../crates/testserver" }

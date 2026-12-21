@@ -27,7 +27,7 @@ use mailkern::credentials::{CredentialKey, SystemKeyring};
 use mailkern::relay::{self, Mode, RelayConfig, RelayStatus};
 use mailkern::tls::Trust;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 use zeroize::Zeroizing;
 
 use crate::{AppState, CmdResult};
@@ -106,7 +106,7 @@ pub(crate) fn keyring_token(url: &relay::Url) -> Option<Zeroizing<String>> {
 
 /// Beim Start: Einstellung laden und setzen (vor jeder Verbindung).
 pub fn init(app: &AppHandle, trust: &Trust) {
-    let file = match app.path().app_config_dir() {
+    let file = match crate::appdirs::config(app) {
         Ok(dir) => load(&dir),
         Err(_) => Ok(None),
     };
@@ -149,9 +149,7 @@ pub struct RelaySettings {
 }
 
 pub(crate) fn config_dir(app: &AppHandle) -> CmdResult<std::path::PathBuf> {
-    app.path()
-        .app_config_dir()
-        .map_err(|_| "Konfigurationsordner nicht verfügbar".to_owned())
+    crate::appdirs::config(app).map_err(|_| "Konfigurationsordner nicht verfügbar".to_owned())
 }
 
 fn require_unlocked(state: &AppState) -> CmdResult<()> {

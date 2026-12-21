@@ -1,5 +1,8 @@
 //! Tauri-Anbindung: Befehle für die Oberfläche und Überwachung der Sperre.
 
+mod appdirs;
+/// Bezeichner aus `tauri.conf.json` (#188); Test prüft die Übereinstimmung.
+const APP_IDENTIFIER: &str = "io.github.h2-invent-smc.securemailclient";
 mod accounts;
 mod attachments;
 mod autoconfig;
@@ -538,6 +541,9 @@ fn vault_dir(data: &std::path::Path) -> PathBuf {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // #188: App-Ordner des alten Bezeichners übernehmen, bevor Tauri oder ein
+    // Plugin einen neuen Ordner anlegt.
+    appdirs::migrate(APP_IDENTIFIER);
     tauri::Builder::default()
         // Zuerst: nur eine Instanz. Ein zweiter Start (z. B. über einen
         // mailto-Link) gibt Link und Fokus an die laufende App weiter.
@@ -570,7 +576,7 @@ pub fn run() {
         .setup(|app| {
             // Zuerst: geladenes Update installieren (startet dann neu).
             update::at_start(app.handle());
-            let data_dir = app.path().app_data_dir()?;
+            let data_dir = appdirs::data(app.handle())?;
             let dir = vault_dir(&data_dir);
             // Reste geöffneter Anhänge (z. B. nach einem Absturz) entfernen.
             let open_dir = attachments::open_dir(&data_dir);
@@ -610,7 +616,7 @@ pub fn run() {
                 open_dir,
             });
             // Erscheinungsbild der Titelleiste schon vor dem Entsperren setzen.
-            if let Ok(cfg) = app.path().app_config_dir() {
+            if let Ok(cfg) = appdirs::config(app.handle()) {
                 ui::apply_window_theme(app.handle(), ui::load(&cfg).theme);
             }
             spawn_lock_watcher(app.handle().clone(), Arc::clone(&state));

@@ -28,7 +28,7 @@ use crate::error::{Error, Result};
 use crate::tls::{self, Trust};
 
 /// Repository der Releases.
-pub const REPO: &str = "asdlfkjiueriuz32874/secure-mail-client";
+pub const REPO: &str = "h2-invent-smc/secure-mail-client";
 /// Größte zulässige Release-Datei (AppImage derzeit rund 90 MB).
 pub const MAX_ASSET: u64 = 400 * 1024 * 1024;
 /// Größte zulässige Antwort der Release-Liste.
