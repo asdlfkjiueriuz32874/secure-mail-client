@@ -343,7 +343,7 @@ fn now() -> i64 {
 }
 
 fn config_dir(app: &AppHandle) -> Option<PathBuf> {
-    app.path().app_config_dir().ok()
+    crate::appdirs::config(app).ok()
 }
 
 fn show(app: &AppHandle, title: &str, body: &str) {

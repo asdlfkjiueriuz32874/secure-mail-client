@@ -107,9 +107,7 @@ pub fn store(dir: &Path, prefs: &UiPrefs) -> std::io::Result<()> {
 }
 
 fn config_dir(app: &AppHandle) -> CmdResult<PathBuf> {
-    app.path()
-        .app_config_dir()
-        .map_err(|_| "Konfigurationsordner nicht verfügbar.".to_owned())
+    crate::appdirs::config(app).map_err(|_| "Konfigurationsordner nicht verfügbar.".to_owned())
 }
 
 /// Titelleiste passend zur Wahl einfärben (Windows, macOS; Linux je nach

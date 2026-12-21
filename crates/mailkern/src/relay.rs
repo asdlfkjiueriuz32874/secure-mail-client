@@ -1,5 +1,5 @@
 //! WebSocket-Tunnel über einen Relay (Protokoll `smc-relay.v1`, siehe
-//! `asdlfkjiueriuz32874/secure-mail-relay`, `PROTOCOL.md`).
+//! `h2-invent-smc/secure-mail-relay`, `PROTOCOL.md`).
 //!
 //! - Ist ein Relay eingestellt, gehen **alle** Verbindungen des Kerns über
 //!   ihn: IMAP direkt über [`connect_tcp`], SMTP über eine lokale

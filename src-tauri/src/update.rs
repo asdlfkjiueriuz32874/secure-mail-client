@@ -188,7 +188,7 @@ fn current_version(app: &AppHandle) -> Option<Version> {
 }
 
 fn update_dir(app: &AppHandle) -> Option<PathBuf> {
-    Some(app.path().app_local_data_dir().ok()?.join("update"))
+    Some(crate::appdirs::local_data(app).ok()?.join("update"))
 }
 
 // ------------------------------------------------------------------ Start
@@ -230,9 +230,7 @@ pub fn at_start(app: &AppHandle) {
         // Reste eines abgebrochenen Downloads.
         update::clear(&dir);
     }
-    let enabled = app
-        .path()
-        .app_config_dir()
+    let enabled = crate::appdirs::config(app)
         .map(|d| load_settings(&d).check_on_start)
         .unwrap_or(false);
     if !enabled {
@@ -541,9 +539,7 @@ pub struct UpdateInfo {
 }
 
 fn info(app: &AppHandle) -> UpdateInfo {
-    let enabled = app
-        .path()
-        .app_config_dir()
+    let enabled = crate::appdirs::config(app)
         .map(|d| load_settings(&d).check_on_start)
         .unwrap_or(true);
     UpdateInfo {
@@ -560,10 +556,7 @@ pub fn update_status(app: AppHandle) -> UpdateInfo {
 /// Suche beim Start ein- oder ausschalten (wirkt ab dem nächsten Start).
 #[tauri::command]
 pub fn update_set_enabled(app: AppHandle, enabled: bool) -> CmdResult<UpdateInfo> {
-    let dir = app
-        .path()
-        .app_config_dir()
-        .map_err(|_| "Interner Fehler.".to_owned())?;
+    let dir = crate::appdirs::config(&app).map_err(|_| "Interner Fehler.".to_owned())?;
     store_settings(
         &dir,
         Settings {

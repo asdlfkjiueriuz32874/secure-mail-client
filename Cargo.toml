@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 rust-version = "1.94"
-repository = "https://github.com/asdlfkjiueriuz32874/secure-mail-client"
+repository = "https://github.com/h2-invent-smc/secure-mail-client"
 
 # Argon2 mit 64 MiB ist ohne Optimierung sehr langsam; auch in Debug- und
 # Testbuilds optimiert übersetzen.
