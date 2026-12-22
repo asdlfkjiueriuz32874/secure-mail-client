@@ -20,6 +20,11 @@
     testid,
     chips = false,
     trailing,
+    field,
+    onchippress,
+    onchipmenu,
+    dragged = null,
+    dropping = null,
   }: {
     label: string;
     value?: string;
@@ -29,7 +34,24 @@
     chips?: boolean;
     /** Element rechts in der Zeile (z. B. Umschalter Cc/Bcc). */
     trailing?: Snippet;
+    /** #191: Kennung als Ziel beim Verschieben von Chips. */
+    field?: string;
+    /** #191: Druck auf einen Chip (Beginn des Ziehens). */
+    onchippress?: (e: PointerEvent, index: number, entry: string) => void;
+    /** #191: Menü „Verschieben nach“ eines Chips. */
+    onchipmenu?: (index: number, entry: string, from: HTMLElement) => void;
+    /** #191: Gerade gezogener Chip dieses Felds. */
+    dragged?: number | null;
+    /** #191: Ziehen läuft: mögliches Ziel bzw. unter dem Zeiger. */
+    dropping?: "possible" | "over" | null;
   } = $props();
+
+  function menuKey(e: KeyboardEvent, i: number, entry: string) {
+    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      e.preventDefault();
+      onchipmenu?.(i, entry, e.currentTarget as HTMLElement);
+    }
+  }
 
   const parts = $derived(recipientParts(value));
   let inputEl = $state<HTMLInputElement | null>(null);
@@ -162,15 +184,45 @@
 {/snippet}
 
 {#if chips}
-  <div class="chiprow">
+  <div
+    class="chiprow"
+    class:droppable={dropping !== null}
+    class:over={dropping === "over"}
+    data-recipient-field={field}
+  >
     <label for={uid} class="inline">{label}</label>
     <div class="chips">
       {#if shown.length > 0}
         <ul class="chiplist" aria-label={`Empfänger ${label}`} data-testid={testid ? `${testid}-chips` : undefined}>
           {#each shown as entry, i (`${i}-${entry}`)}
             {@const c = recipientChip(entry)}
-            <li class="chip" class:invalid={!c.valid} title={c.valid ? c.address : `Keine gültige Adresse: ${entry}`}>
-              <span>{c.label}</span>
+            <li
+              class="chip"
+              class:invalid={!c.valid}
+              class:movable={!!onchippress}
+              class:dragged={dragged === i}
+              title={c.valid ? c.address : `Keine gültige Adresse: ${entry}`}
+              onpointerdown={onchippress ? (e) => onchippress(e, i, entry) : undefined}
+              oncontextmenu={onchipmenu
+                ? (e) => {
+                    e.preventDefault();
+                    onchipmenu(i, entry, e.currentTarget.querySelector<HTMLElement>(".chiplabel")!);
+                  }
+                : undefined}
+            >
+              {#if onchipmenu}
+                <button
+                  type="button"
+                  class="chiplabel"
+                  data-chip={i}
+                  aria-haspopup="menu"
+                  aria-label={`${c.label} in ${label}: verschieben`}
+                  onclick={(e) => onchipmenu(i, entry, e.currentTarget)}
+                  onkeydown={(e) => menuKey(e, i, entry)}><span>{c.label}</span></button
+                >
+              {:else}
+                <span>{c.label}</span>
+              {/if}
               <button type="button" class="chipx" aria-label={`Empfänger ${c.label} entfernen`} onclick={() => removeChip(i)}>
                 <Icon name="close" size="s" />
               </button>
@@ -314,6 +366,38 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .chiplabel {
+    all: unset;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border-radius: var(--radius-s);
+  }
+  .chiplabel:focus-visible {
+    outline: 2px solid var(--focus);
+  }
+  .chip.movable {
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  .chip.movable .chiplabel {
+    cursor: grab;
+  }
+  .chip.dragged {
+    opacity: 0.5;
+  }
+  .chiprow.droppable {
+    outline: 1px dashed var(--line-strong);
+    outline-offset: -1px;
+    border-radius: var(--radius-s);
+  }
+  .chiprow.over {
+    outline: 2px solid var(--focus);
+    background: var(--bg-hover);
   }
   .chip.invalid {
     background: transparent;

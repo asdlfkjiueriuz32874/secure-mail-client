@@ -4,7 +4,9 @@
   import {
     fingerprint,
     keyProblemLabel,
+    moveRecipient,
     pickSender,
+    recipientChip,
     senderKey,
     size as fmtSize,
     splitRecipients,
@@ -14,6 +16,7 @@
   import HtmlEditor from "./HtmlEditor.svelte";
   import RecipientInput from "./RecipientInput.svelte";
   import Icon from "./Icon.svelte";
+  import { DRAG_THRESHOLD } from "./messageDrag.svelte";
 
   let {
     accountId,
@@ -434,6 +437,161 @@
     }
   }
 
+  // ------------------------------------------- Empfänger verschieben (#191)
+  type Field = "to" | "cc" | "bcc";
+  const FIELD = { to: "An", cc: "Cc", bcc: "Bcc" } as const;
+  const FIELDS: Field[] = ["to", "cc", "bcc"];
+  const valueOf = (f: Field) => (f === "to" ? to : f === "cc" ? cc : bcc);
+  function setValue(f: Field, v: string) {
+    if (f === "to") to = v;
+    else if (f === "cc") cc = v;
+    else bcc = v;
+  }
+  let formEl = $state<HTMLFormElement | null>(null);
+  let moveNote = $state("");
+
+  async function moveChip(from: Field, index: number, entry: string, target: Field) {
+    if (busy || from === target) return;
+    const r = moveRecipient(valueOf(from), valueOf(target), index, entry);
+    if (r === null) return;
+    const name = recipientChip(entry).label;
+    if (r === "duplicate") {
+      moveNote = `${name} steht bereits in ${FIELD[target]}. Nichts verschoben.`;
+      return;
+    }
+    setValue(from, r.from);
+    setValue(target, r.to);
+    if (target !== "to") showCopies = true;
+    moveNote = `${name} nach ${FIELD[target]} verschoben.`;
+    await tick();
+    const chips = formEl?.querySelectorAll<HTMLElement>(`[data-recipient-field="${target}"] [data-chip]`);
+    chips?.[chips.length - 1]?.focus();
+  }
+
+  // Ziehen mit Pointer-Ereignissen (Tauri fängt HTML5-Drag-&-Drop ab).
+  type Press = { from: Field; index: number; entry: string; x: number; y: number; hadCopies: boolean };
+  let press: Press | null = null;
+  let chipDrag = $state<{ from: Field; index: number; label: string; x: number; y: number; over: Field | null } | null>(null);
+  let swallowClick = false;
+
+  function pressChip(e: PointerEvent, from: Field, index: number, entry: string) {
+    if (busy || e.button !== 0 || (e.target as HTMLElement).closest(".chipx")) return;
+    cancelChip();
+    chipMenu = null;
+    press = { from, index, entry, x: e.clientX, y: e.clientY, hadCopies: showCopies };
+    document.addEventListener("selectstart", noSelect);
+    window.addEventListener("pointermove", dragChip);
+    window.addEventListener("pointerup", dropChip);
+    window.addEventListener("pointercancel", cancelChip);
+    window.addEventListener("keydown", escChip, true);
+  }
+
+  const noSelect = (e: Event) => e.preventDefault();
+
+  function fieldAt(x: number, y: number): Field | null {
+    const el = document.elementFromPoint?.(x, y)?.closest<HTMLElement>("[data-recipient-field]");
+    return el && formEl?.contains(el) ? (el.dataset.recipientField as Field) : null;
+  }
+
+  function dragChip(e: PointerEvent) {
+    if (!press) return;
+    if (!chipDrag) {
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < DRAG_THRESHOLD) return;
+      moveNote = "";
+      showCopies = true; // Cc und Bcc als Ziele zeigen
+      window.getSelection()?.removeAllRanges();
+      document.documentElement.classList.add("msg-dragging");
+    }
+    chipDrag = {
+      from: press.from,
+      index: press.index,
+      label: recipientChip(press.entry).label,
+      x: e.clientX,
+      y: e.clientY,
+      over: fieldAt(e.clientX, e.clientY),
+    };
+  }
+
+  function dropChip(e: PointerEvent) {
+    const p = press;
+    const dragging = chipDrag !== null;
+    const target = dragging ? fieldAt(e.clientX, e.clientY) : null;
+    if (dragging) {
+      // Der folgende Klick gehört zum Ziehen, nicht zum Chip.
+      swallowClick = true;
+      setTimeout(() => (swallowClick = false), 0);
+    }
+    cancelChip();
+    if (p && target) void moveChip(p.from, p.index, p.entry, target);
+  }
+
+  function hideEmptyCopies(p: Press) {
+    if (!p.hadCopies && !cc.trim() && !bcc.trim()) showCopies = false;
+  }
+
+  function escChip(e: KeyboardEvent) {
+    if (e.key === "Escape" && chipDrag) {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelChip();
+    }
+  }
+
+  /** Abbrechen ohne Änderung (Esc, pointercancel, außerhalb, Sperren). */
+  function cancelChip() {
+    const p = press;
+    const dragging = chipDrag !== null;
+    press = null;
+    chipDrag = null;
+    if (p && dragging) hideEmptyCopies(p);
+    document.removeEventListener("selectstart", noSelect);
+    document.documentElement.classList.remove("msg-dragging");
+    window.removeEventListener("pointermove", dragChip);
+    window.removeEventListener("pointerup", dropChip);
+    window.removeEventListener("pointercancel", cancelChip);
+    window.removeEventListener("keydown", escChip, true);
+  }
+  onDestroy(cancelChip);
+
+  // Kontextmenü „Verschieben nach“ (auch per Tastatur).
+  let chipMenu = $state<{ from: Field; index: number; entry: string; x: number; y: number; el: HTMLElement } | null>(null);
+  let chipMenuEl = $state<HTMLDivElement | null>(null);
+
+  function openChipMenu(from: Field, index: number, entry: string, el: HTMLElement) {
+    if (busy || swallowClick) return;
+    const r = el.getBoundingClientRect();
+    chipMenu = { from, index, entry, x: Math.min(r.left, window.innerWidth - 190), y: r.bottom + 4, el };
+    void tick().then(() => chipMenuEl?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
+  }
+
+  function closeChipMenu(refocus: boolean) {
+    const el = chipMenu?.el;
+    chipMenu = null;
+    if (refocus) el?.focus();
+  }
+
+  function chooseField(target: Field) {
+    const m = chipMenu;
+    chipMenu = null;
+    if (m) void moveChip(m.from, m.index, m.entry, target);
+  }
+
+  function chipMenuKey(e: KeyboardEvent) {
+    const items = [...(chipMenuEl?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeChipMenu(true);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+    } else if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      items[e.key === "Home" ? 0 : items.length - 1]?.focus();
+    }
+  }
+
   async function send() {
     if (blocked || !check || stale) return;
     busy = true;
@@ -470,7 +628,18 @@
   }
 </script>
 
-<form class="compose" onsubmit={(e) => { e.preventDefault(); send(); }}>
+<svelte:window
+  onpointerdown={(e) => {
+    if (chipMenu && !chipMenuEl?.contains(e.target as Node)) closeChipMenu(false);
+  }}
+  onblur={() => {
+    cancelChip();
+    closeChipMenu(false);
+  }}
+  onresize={() => closeChipMenu(false)}
+/>
+
+<form class="compose" bind:this={formEl} onsubmit={(e) => { e.preventDefault(); send(); }}>
   <div class="headrow">
     <h2>{initial.server ? "Entwurf bearbeiten" : initial.replyTo !== null ? "Antwort" : initial.forwardOf !== null ? "Weiterleiten" : "Neue Nachricht"}</h2>
     <div class="headactions">
@@ -528,7 +697,19 @@
         </p>
       {/if}
     {/if}
-    <RecipientInput bind:this={toInput} label="An" bind:value={to} placeholder="name@example.org" testid="feld-an" chips>
+    <RecipientInput
+      bind:this={toInput}
+      label="An"
+      bind:value={to}
+      placeholder="name@example.org"
+      testid="feld-an"
+      chips
+      field="to"
+      onchippress={(e, i, entry) => pressChip(e, "to", i, entry)}
+      onchipmenu={(i, entry, el) => openChipMenu("to", i, entry, el)}
+      dragged={chipDrag?.from === "to" ? chipDrag.index : null}
+      dropping={chipDrag ? (chipDrag.over === "to" ? "over" : "possible") : null}
+    >
       {#snippet trailing()}
         <button
           type="button"
@@ -540,8 +721,28 @@
       {/snippet}
     </RecipientInput>
     {#if showCopies}
-      <RecipientInput label="Cc" bind:value={cc} testid="feld-cc" chips />
-      <RecipientInput label="Bcc" bind:value={bcc} testid="feld-bcc" chips />
+      <RecipientInput
+        label="Cc"
+        bind:value={cc}
+        testid="feld-cc"
+        chips
+        field="cc"
+        onchippress={(e, i, entry) => pressChip(e, "cc", i, entry)}
+        onchipmenu={(i, entry, el) => openChipMenu("cc", i, entry, el)}
+        dragged={chipDrag?.from === "cc" ? chipDrag.index : null}
+        dropping={chipDrag ? (chipDrag.over === "cc" ? "over" : "possible") : null}
+      />
+      <RecipientInput
+        label="Bcc"
+        bind:value={bcc}
+        testid="feld-bcc"
+        chips
+        field="bcc"
+        onchippress={(e, i, entry) => pressChip(e, "bcc", i, entry)}
+        onchipmenu={(i, entry, el) => openChipMenu("bcc", i, entry, el)}
+        dragged={chipDrag?.from === "bcc" ? chipDrag.index : null}
+        dropping={chipDrag ? (chipDrag.over === "bcc" ? "over" : "possible") : null}
+      />
     {/if}
     <div class="subjectrow">
       <label for="betreff" class="inline">Betreff</label>
@@ -563,6 +764,30 @@
       </span>
     </div>
   </div>
+  <p class="hint movenote" role="status" data-testid="empfaenger-hinweis">{moveNote}</p>
+  {#if chipMenu}
+    <div
+      class="ctxmenu chipmenu"
+      role="menu"
+      tabindex="-1"
+      aria-label="Verschieben nach"
+      style:left="{chipMenu.x}px"
+      style:top="{chipMenu.y}px"
+      bind:this={chipMenuEl}
+      onkeydown={chipMenuKey}
+      data-testid="chip-menue"
+    >
+      <span class="menutitle" aria-hidden="true">Verschieben nach</span>
+      {#each FIELDS.filter((f) => f !== chipMenu!.from) as f (f)}
+        <button type="button" role="menuitem" tabindex="-1" onclick={() => chooseField(f)}>{FIELD[f]}</button>
+      {/each}
+    </div>
+  {/if}
+  {#if chipDrag}
+    <div class="dragghost" aria-hidden="true" style:left="{chipDrag.x + 12}px" style:top="{chipDrag.y + 12}px">
+      <Icon name="user" size="s" />{chipDrag.label}
+    </div>
+  {/if}
   {#if showCopies && bcc.trim() !== ""}
     <p class="hint">Bcc-Empfänger stehen nicht in der Nachricht und sind für andere Empfänger unsichtbar.</p>
   {/if}
@@ -742,6 +967,60 @@
 </form>
 
 <style>
+  .movenote {
+    margin: 0;
+  }
+  .movenote:empty {
+    position: absolute;
+  }
+  .chipmenu {
+    position: fixed;
+    z-index: 50;
+    min-width: 180px;
+    padding: var(--sp-1);
+    display: grid;
+    border-radius: var(--radius-m);
+    background: var(--bg-content);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-dialog);
+  }
+  .dragghost {
+    position: fixed;
+    z-index: 50;
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    max-width: 280px;
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--radius-s);
+    background: var(--sel-bg);
+    color: var(--on-accent);
+    font-size: var(--fs-s);
+    box-shadow: var(--shadow-s);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .menutitle {
+    padding: var(--sp-1) var(--sp-2);
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+  }
+  .chipmenu button {
+    justify-content: flex-start;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    font-weight: 400;
+  }
+  .chipmenu button:hover,
+  .chipmenu button:focus-visible {
+    background: var(--sel-bg);
+    color: var(--on-accent);
+    outline: none;
+  }
   .compose {
     display: grid;
     gap: var(--sp-2);

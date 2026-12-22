@@ -519,6 +519,30 @@ export function recipientParts(field: string): { done: string[]; rest: string } 
   return { done, rest: cur.trimStart() };
 }
 
+/** #191: Genau einen Eintrag (Position `index`) von einem Empfängerfeld in
+ *  ein anderes verschieben; Schreibweise bleibt. `"duplicate"`, wenn die
+ *  Adresse im Ziel schon steht; `null`, wenn der Eintrag dort nicht (mehr)
+ *  steht. Ein angefangener Eintrag in der Quelle bleibt angefangen. */
+export function moveRecipient(
+  from: string,
+  to: string,
+  index: number,
+  entry: string,
+): { from: string; to: string } | "duplicate" | null {
+  const { done, rest } = recipientParts(from);
+  const all = splitRecipients(from);
+  if (all[index] !== entry) return null;
+  const address = recipientChip(entry).address.toLowerCase();
+  const target = splitRecipients(to);
+  if (target.some((e) => recipientChip(e).address.toLowerCase() === address)) return "duplicate";
+  const list = (l: string[]) => (l.length ? `${l.join(", ")}, ` : "");
+  const keep = done.filter((_, i) => i !== index);
+  return {
+    from: index < done.length ? `${list(keep)}${rest}` : list(done),
+    to: list([...target, entry]),
+  };
+}
+
 /** Anzeige eines Eintrags als Chip: Name (ohne Anführungszeichen) oder
  *  Adresse; `valid`, wenn eine Adresse mit @ erkennbar ist. */
 export function recipientChip(entry: string): { label: string; address: string; valid: boolean } {
