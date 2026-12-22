@@ -6,6 +6,7 @@
   import { addDays, fromInputs, isoDate, isoTime, whenLabel } from "./caldates";
   import { recipientChip, recipientParts } from "./format";
   import Icon from "./Icon.svelte";
+  import LinkConfirm from "./LinkConfirm.svelte";
   import RecipientInput from "./RecipientInput.svelte";
   import { collectionColor } from "./davcolors";
   import { onDestroy, onMount, tick } from "svelte";
@@ -83,6 +84,16 @@
 
   // Links aus der Notiz (Bug 30): Ziel anzeigen, Öffnen nach Bestätigung.
   let confirmLink = $state<number | null>(null);
+  // #190: Während der Bestätigung bleibt die Oberkante des Dialogs stehen.
+  // Sonst würde der zentrierte Dialog beim Wachsen nach oben rücken und der
+  // Bestätigen-Knopf unter dem Mauszeiger wegwandern.
+  let pinnedTop = $state(0);
+  const pinned = $derived(confirmLink !== null && pinnedTop > 0);
+  function askLink(n: number) {
+    // Nicht gerundet (`offsetTop` rundet auf ganze Pixel).
+    pinnedTop = dialog?.getBoundingClientRect().top ?? 0;
+    confirmLink = n;
+  }
   async function openLink(n: number) {
     if (!item) return;
     error = "";
@@ -578,7 +589,7 @@
 </script>
 
 <div class="overlay" role="presentation" onkeydown={dialogKey} onpointerdown={backdropDown} onclick={backdropClick}>
-<div class="panel" role="dialog" aria-modal="true" aria-label="Termin" tabindex="-1" bind:this={dialog} data-testid="termin-dialog">
+<div class="panel" role="dialog" aria-modal="true" aria-label="Termin" tabindex="-1" bind:this={dialog} class:pinned style:--pin="{pinnedTop}px" data-testid="termin-dialog">
   <div class="toolbar" role="toolbar" aria-label="Termin">
     {#if item && !editing && !calendar?.readonly}
       <button
@@ -838,15 +849,15 @@
                   <li>
                     <span class="num">[{i + 1}]</span>
                     <span class="target" title={href} data-testid="termin-link-ziel">{href}</span>
-                    {#if confirmLink === i + 1}
-                      <span class="confirm" role="group" aria-label="Link öffnen bestätigen">
-                        <span class="hint">Im Browser öffnen: <strong>{href}</strong></span>
-                        <button type="button" class="small" onclick={() => openLink(i + 1)} data-testid="termin-link-ja">Öffnen</button>
-                        <button type="button" class="small secondary" onclick={() => (confirmLink = null)}>Abbrechen</button>
-                      </span>
-                    {:else}
-                      <button type="button" class="small secondary" onclick={() => (confirmLink = i + 1)} data-testid="termin-link-oeffnen">Öffnen …</button>
-                    {/if}
+                    <LinkConfirm
+                      {href}
+                      pending={confirmLink === i + 1}
+                      onask={() => askLink(i + 1)}
+                      onconfirm={() => void openLink(i + 1)}
+                      oncancel={() => (confirmLink = null)}
+                      askTestid="termin-link-oeffnen"
+                      confirmTestid="termin-link-ja"
+                    />
                   </li>
                 {/if}
               {/each}
@@ -934,16 +945,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .links .confirm strong {
-    overflow-wrap: anywhere;
-  }
-  .links .confirm {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-    align-items: center;
-    flex-basis: 100%;
-  }
   .invitees {
     display: grid;
     gap: var(--sp-1);
@@ -1021,6 +1022,11 @@
   }
   .panel:focus {
     outline: none;
+  }
+  .panel.pinned {
+    align-self: flex-start;
+    margin-top: calc(var(--pin) - var(--sp-4));
+    max-height: min(760px, calc(100% - var(--pin) + var(--sp-4)));
   }
   .toolbar {
     height: var(--titlebar-h);
