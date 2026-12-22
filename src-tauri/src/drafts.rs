@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 use mailkern::account;
 use mailkern::drafts::{self, DraftData, DraftSummary, ReplyMeta, StoredDraft};
+use mailkern::send;
+use mailkern::server_drafts;
 use mailkern::store::{self, Db, VaultDb};
 use serde::Deserialize;
 use tauri::State;
@@ -100,6 +102,158 @@ pub fn open_draft(
     db(&state)?
         .run(|c| drafts::get(c, &account_id, id))
         .map_err(kern)
+}
+
+/// #193: Entwurf aus dem IMAP-Entwurfsordner zum Bearbeiten öffnen. Der Kern
+/// prüft Konto und Ordner, entschlüsselt mit den Schlüsseln dieses Kontos und
+/// legt eine Arbeitskopie im Tresor an (je Server-Nachricht höchstens eine).
+#[tauri::command]
+pub async fn edit_server_draft(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    message_id: i64,
+) -> CmdResult<StoredDraft> {
+    let db = db(&state)?;
+    let (origin, raw) = db
+        .run(|c| server_drafts::source(c, &account_id, message_id))
+        .map_err(kern)?;
+    let existing = db
+        .run(|c| server_drafts::find_copy(c, &account_id, &origin))
+        .map_err(kern)?;
+    let id = match existing {
+        Some(id) => id,
+        None => {
+            let opened = match crate::mail::open_message(&db, &account_id, message_id).await? {
+                Some(Ok(o)) => o,
+                Some(Err(_)) => return Err("Der Entwurf lässt sich nicht lesen.".into()),
+                None => return Err(kern(mailkern::Error::MessageTooLarge)),
+            };
+            if let Some(e) = &opened.crypto.decrypt_error {
+                return Err(e.clone());
+            }
+            let encrypted = opened.crypto.encrypted;
+            if encrypted && opened.crypto.inline_pgp {
+                return Err("Entwürfe mit Inline-PGP lassen sich nicht bearbeiten.".into());
+            }
+            let content = opened.content;
+            let raw = Zeroizing::new(raw);
+            let imported = crate::mail::blocking_in_session(&db, move || {
+                let mut i = server_drafts::parse_draft(&content)?;
+                if encrypted {
+                    server_drafts::fill_from_outer(&mut i, &raw)?;
+                }
+                Ok(i)
+            })
+            .await?;
+            db.run(|c| server_drafts::import(c, &account_id, &origin, imported, encrypted))
+                .map_err(kern)?
+        }
+    };
+    db.run(|c| server_drafts::purge_unchanged(c, &account_id, Some(id)))
+        .map_err(kern)?;
+    db.run(|c| drafts::get(c, &account_id, id)).map_err(kern)
+}
+
+/// Absender und Empfänger der zu speichernden Fassung.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerDraftAddresses {
+    to: Vec<String>,
+    cc: Vec<String>,
+    bcc: Vec<String>,
+    /// Absender (Hauptadresse oder Alias dieses Kontos).
+    #[serde(default)]
+    from_email: Option<String>,
+}
+
+/// #193: Arbeitskopie als neue Fassung in den IMAP-Entwurfsordner legen und
+/// die alte entfernen. Versendet nichts. Geschützte bzw. zur
+/// Verschlüsselung gewählte Entwürfe gehen nur für den eigenen Schlüssel
+/// verschlüsselt an den Server; ohne eigenen Schlüssel gar nicht.
+#[tauri::command]
+pub async fn save_server_draft(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    id: i64,
+    addresses: ServerDraftAddresses,
+) -> CmdResult<()> {
+    let db = db(&state)?;
+    let acc = db.run(|c| account::get(c, &account_id)).map_err(kern)?;
+    let link = db
+        .run(|c| server_drafts::link(c, &acc.id, id))
+        .map_err(kern)?
+        .ok_or_else(|| kern(mailkern::Error::NotFound))?;
+    // Nichts geändert: Die Server-Fassung bleibt, wie sie ist.
+    if link.rev == 0 && !link.tried() {
+        return db.run(|c| drafts::delete(c, &acc.id, id)).map_err(kern);
+    }
+    let draft = db.run(|c| drafts::get(c, &acc.id, id)).map_err(kern)?;
+    let from_email = addresses.from_email.unwrap_or_else(|| acc.email.clone());
+    let (sender, _) = db
+        .run(|c| mailkern::aliases::resolve(c, &acc.id, &from_email))
+        .map_err(kern)?;
+    let ids: Vec<i64> = draft.attachments.iter().map(|a| a.id).collect();
+    let attachments = db
+        .run(|c| drafts::load_attachments(c, &acc.id, &ids))
+        .map_err(kern)?;
+    let own = if draft.meta.protected || draft.data.encrypt {
+        let keys = db
+            .run(|c| {
+                mailkern::openpgp::keystore::own_keys(
+                    c,
+                    &acc.id,
+                    mailkern::openpgp::keystore::now(),
+                )
+            })
+            .map_err(kern)?;
+        Some(
+            keys.encrypt
+                .ok_or_else(|| kern(mailkern::Error::NoOwnKey))?,
+        )
+    } else {
+        None
+    };
+    let protect_subject = db
+        .run(|c| account::protect_subject(c, &acc.id))
+        .map_err(kern)?;
+    let fresh = send::draft_message_id(&sender).map_err(kern)?;
+    let plan = db
+        .run(|c| server_drafts::prepare(c, &acc.id, id, &fresh))
+        .map_err(kern)?;
+    let message = send::Draft {
+        to: addresses.to,
+        cc: addresses.cc,
+        bcc: addresses.bcc,
+        subject: draft.data.subject,
+        body: draft.data.body,
+        in_reply_to: draft.meta.in_reply_to,
+        references: draft.meta.references,
+        calendar: None,
+        html: draft.data.html,
+        attachments,
+    };
+    let message_id = plan.message_id.clone();
+    let raw = crate::mail::blocking_in_session(&db, move || {
+        send::compose_server_draft(&sender, message, own.as_ref(), &message_id, protect_subject)
+    })
+    .await?;
+    let session = db.clone();
+    crate::mail::with_session(
+        &app,
+        &state,
+        &acc.id,
+        crate::mail::Resync::Folders(vec![plan.folder_id]),
+        move |db, s, account| {
+            Box::pin(async move {
+                // Gesperrt seit dem Start des Auftrags: nichts hochladen.
+                session.check()?;
+                server_drafts::replace(db, s, account, &plan, &raw).await
+            })
+        },
+    )
+    .await?;
+    db.run(|c| drafts::delete(c, &acc.id, id)).map_err(kern)
 }
 
 /// Speichert einen Entwurf. Ohne `id` wird er angelegt; `reply_to` zählt nur

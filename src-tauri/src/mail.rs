@@ -813,7 +813,7 @@ pub async fn delete_messages(
 /// Führt eine IMAP-Aktion für ein Konto aus (nicht gleichzeitig mit einem
 /// Abgleich desselben Kontos; Sperre bricht ab). Danach Abgleich nach
 /// `resync`: nichts, betroffene Ordner oder das Konto (#145).
-async fn with_session<T, F>(
+pub(crate) async fn with_session<T, F>(
     app: &AppHandle,
     state: &AppState,
     account_id: &str,

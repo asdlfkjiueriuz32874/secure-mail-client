@@ -310,7 +310,9 @@ fn export(conn: &Connection, now: i64) -> Result<(Zeroizing<Vec<u8>>, Contents)>
         conn,
         "SELECT id, account_id, to_addrs, cc_addrs, bcc_addrs, subject, body, html,
                 encrypt, sign, protected, in_reply_to, refs, created, updated
-         FROM drafts ORDER BY id",
+         FROM drafts
+         WHERE id NOT IN (SELECT draft_id FROM draft_origins WHERE changed = 0)
+         ORDER BY id",
         |r| {
             Ok((
                 r.get::<_, i64>(0)?,

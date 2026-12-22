@@ -118,6 +118,18 @@ describe("Notiz als HTML", () => {
     expect(screen.queryByTestId("termin-notiz-text")).toBeNull();
   });
 
+  it("#190: derselbe Knopf bestätigt; Abbrechen öffnet nichts", async () => {
+    panel();
+    const knopf = await screen.findByTestId("termin-link-oeffnen");
+    await fireEvent.click(knopf);
+    expect(screen.getByTestId("termin-link-ja")).toBe(knopf);
+    await waitFor(() => expect(document.activeElement).toBe(knopf));
+    await fireEvent.click(screen.getByRole("button", { name: "Abbrechen" }));
+    expect(screen.getByTestId("termin-link-oeffnen")).toBe(knopf);
+    await waitFor(() => expect(document.activeElement).toBe(knopf));
+    expect(api.davOpenLink).not.toHaveBeenCalled();
+  });
+
   it("Nummern wie im Dokument; leere Einträge fehlen in der Liste", async () => {
     panel();
     const ziele = await screen.findAllByTestId("termin-link-ziel");

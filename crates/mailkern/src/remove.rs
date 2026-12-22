@@ -171,7 +171,7 @@ pub async fn execute<D: Db>(
 }
 
 /// `\Deleted` setzen und nur genau diese UIDs entfernen (UIDPLUS).
-async fn mark_and_expunge(session: &mut ImapSession, set: &str) -> Result<()> {
+pub(crate) async fn mark_and_expunge(session: &mut ImapSession, set: &str) -> Result<()> {
     let _: Vec<_> = session
         .uid_store(set, "+FLAGS.SILENT (\\Deleted)")
         .await

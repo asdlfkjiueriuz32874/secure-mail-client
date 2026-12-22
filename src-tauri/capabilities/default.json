@@ -177,6 +177,8 @@
     "allow-open-draft",
     "allow-save-draft",
     "allow-delete-draft",
+    "allow-edit-server-draft",
+    "allow-save-server-draft",
     "allow-export-attachment",
     "allow-open-attachment",
     "allow-list-keys",

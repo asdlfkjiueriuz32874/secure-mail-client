@@ -89,6 +89,36 @@ describe("HTML-Ansicht", () => {
     expect(onOpenLink).toHaveBeenCalledTimes(1);
   });
 
+  it("#190: derselbe Knopf bestätigt; Fokus, Ansage und Abbrechen", async () => {
+    const onOpenLink = vi.fn(async () => {});
+    render(MessageView, { result: result(), onHtml: async () => ansicht(), onOpenLink });
+    await fireEvent.click(screen.getByTestId("ansicht-html"));
+    await screen.findByTestId("html-links");
+    const knopf = screen.getByTestId("link-oeffnen");
+    await fireEvent.click(knopf);
+    // Gleiche Stelle im Dokument: dasselbe Element, jetzt als Bestätigung.
+    expect(screen.getByTestId("link-oeffnen-ja")).toBe(knopf);
+    await waitFor(() => expect(document.activeElement).toBe(knopf));
+    expect(screen.getByRole("group", { name: "Link öffnen bestätigen" }).contains(knopf)).toBe(true);
+    expect(screen.getAllByRole("status").some((s) => s.textContent!.includes("https://example.org/angebot?id=1"))).toBe(true);
+    await fireEvent.click(screen.getByRole("button", { name: "Abbrechen" }));
+    expect(screen.getByTestId("link-oeffnen")).toBe(knopf);
+    await waitFor(() => expect(document.activeElement).toBe(knopf));
+    expect(onOpenLink).not.toHaveBeenCalled();
+    // Wechsel zum Text verwirft eine offene Bestätigung.
+    await fireEvent.click(knopf);
+    await fireEvent.click(screen.getByTestId("ansicht-text"));
+    await fireEvent.click(screen.getByTestId("ansicht-html"));
+    expect(await screen.findByTestId("link-oeffnen")).toBeTruthy();
+    expect(screen.queryByTestId("link-oeffnen-ja")).toBeNull();
+    // Zwei Klicks auf denselben Knopf öffnen genau einmal.
+    const wieder = screen.getByTestId("link-oeffnen");
+    await fireEvent.click(wieder);
+    await fireEvent.click(wieder);
+    expect(onOpenLink).toHaveBeenCalledTimes(1);
+    expect(onOpenLink).toHaveBeenCalledWith(TOKEN, 1);
+  });
+
   it("Fehler: bleibt beim Text mit Meldung", async () => {
     render(MessageView, { result: result(), onHtml: async () => Promise.reject("Die Nachricht ist zu groß.") });
     await fireEvent.click(screen.getByTestId("ansicht-html"));

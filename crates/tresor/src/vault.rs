@@ -33,7 +33,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 25;
+const SCHEMA_VERSION: i64 = 26;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 /// Generation des Datenschlüssels in der Datenbank (#176).
 const SETTING_GENERATION: &str = "vault_generation";
@@ -1094,6 +1094,19 @@ const MIGRATIONS: &[&str] = &[
          CHECK (reaction IS NULL OR length(reaction) BETWEEN 1 AND 64);
      ALTER TABLE outbox ADD COLUMN reaction_target TEXT
          CHECK (reaction_target IS NULL OR length(reaction_target) <= 998);",
+    // 26: Arbeitskopien von Entwürfen aus dem IMAP-Entwurfsordner (#193):
+    // Verweis auf die Server-Nachricht. `changed`: Inhalt geändert;
+    // `rev`: Zahl der Änderungen; `uploads`: je Zeile „rev Message-ID“.
+    "CREATE TABLE draft_origins (
+         draft_id    INTEGER PRIMARY KEY REFERENCES drafts(id) ON DELETE CASCADE,
+         account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+         folder_id   INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+         uidvalidity INTEGER NOT NULL,
+         uid         INTEGER NOT NULL,
+         changed     INTEGER NOT NULL DEFAULT 0 CHECK (changed IN (0, 1)),
+         rev         INTEGER NOT NULL DEFAULT 0,
+         uploads     TEXT NOT NULL DEFAULT ''
+     );",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

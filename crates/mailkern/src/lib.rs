@@ -29,6 +29,7 @@ pub mod remove;
 pub mod rules;
 pub mod search;
 pub mod send;
+pub mod server_drafts;
 pub mod smtp;
 pub mod store;
 pub mod sync;

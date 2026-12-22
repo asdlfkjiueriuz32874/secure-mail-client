@@ -510,6 +510,10 @@ export interface StoredDraft extends DraftFields {
   /** Antwort auf eine verschlüsselte Nachricht. */
   protected: boolean;
   updated: number;
+  /** Arbeitskopie eines Entwurfs vom Server (#193). */
+  server?: boolean;
+  /** Server-Arbeitskopie ohne eigene Änderung. */
+  pristine?: boolean;
 }
 
 export interface DraftSummary {
@@ -518,6 +522,8 @@ export interface DraftSummary {
   subject: string;
   protected: boolean;
   updated: number;
+  /** Geänderte Arbeitskopie eines Entwurfs vom Server (#193). */
+  server?: boolean;
 }
 
 export type KeyProblem = "missing" | "revoked" | "expired" | "weak" | "noEncryption";
@@ -745,6 +751,15 @@ export const saveDraft = (
 ) =>
   invoke<number>("save_draft", { accountId, id, replyTo, forwardOf, attachments, draft });
 export const deleteDraft = (accountId: string, id: number) => invoke<void>("delete_draft", { accountId, id });
+/** #193: Entwurf aus dem IMAP-Entwurfsordner als Arbeitskopie öffnen. */
+export const editServerDraft = (accountId: string, messageId: number) =>
+  invoke<StoredDraft>("edit_server_draft", { accountId, messageId });
+/** #193: Arbeitskopie als neue Fassung auf den Server legen (sendet nichts). */
+export const saveServerDraft = (
+  accountId: string,
+  id: number,
+  addresses: { to: string[]; cc: string[]; bcc: string[]; fromEmail: string | null },
+) => invoke<void>("save_server_draft", { accountId, id, addresses });
 export const checkRecipients = (accountId: string, addresses: string[]) =>
   invoke<KeyCheck>("check_recipients", { accountId, addresses });
 /** Der Server hat eine Nachricht abgelehnt (#152). */

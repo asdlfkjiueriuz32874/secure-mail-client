@@ -135,6 +135,8 @@ export interface ComposeDraft {
   /** An und Cc der Originalnachricht (Antworten, Weiterleiten): Vorauswahl
    *  des Absenders (#152). */
   fromHints?: string;
+  /** Arbeitskopie eines Entwurfs vom Server (#193). */
+  server?: boolean;
 }
 
 export const emptyDraft = (): ComposeDraft => ({
@@ -169,7 +171,12 @@ export function fromStoredDraft(d: {
   html?: string | null;
   forwardOf?: number | null;
   attachments?: { id: number; name: string; mime: string; size: number }[];
+  server?: boolean;
+  pristine?: boolean;
 }): ComposeDraft {
+  // #193: Ein frisch geöffneter, ungeschützter Server-Entwurf hat noch keine
+  // eigene Schutzwahl; dann gelten die Vorgaben aus den eigenen Schlüsseln.
+  const unchosen = !!d.pristine && !d.protected;
   return {
     to: d.to,
     cc: d.cc,
@@ -179,12 +186,13 @@ export function fromStoredDraft(d: {
     replyTo: d.replyTo,
     encrypted: d.protected,
     draftId: d.id,
-    encrypt: d.encrypt,
-    sign: d.sign,
+    encrypt: unchosen ? null : d.encrypt,
+    sign: unchosen ? null : d.sign,
     html: d.html ?? null,
     forwardOf: d.forwardOf ?? null,
     forwardAttachments: [],
     attachments: d.attachments ?? [],
+    server: d.server ?? false,
   };
 }
 
@@ -509,6 +517,30 @@ export function recipientParts(field: string): { done: string[]; rest: string } 
     cur += ch;
   }
   return { done, rest: cur.trimStart() };
+}
+
+/** #191: Genau einen Eintrag (Position `index`) von einem Empfängerfeld in
+ *  ein anderes verschieben; Schreibweise bleibt. `"duplicate"`, wenn die
+ *  Adresse im Ziel schon steht; `null`, wenn der Eintrag dort nicht (mehr)
+ *  steht. Ein angefangener Eintrag in der Quelle bleibt angefangen. */
+export function moveRecipient(
+  from: string,
+  to: string,
+  index: number,
+  entry: string,
+): { from: string; to: string } | "duplicate" | null {
+  const { done, rest } = recipientParts(from);
+  const all = splitRecipients(from);
+  if (all[index] !== entry) return null;
+  const address = recipientChip(entry).address.toLowerCase();
+  const target = splitRecipients(to);
+  if (target.some((e) => recipientChip(e).address.toLowerCase() === address)) return "duplicate";
+  const list = (l: string[]) => (l.length ? `${l.join(", ")}, ` : "");
+  const keep = done.filter((_, i) => i !== index);
+  return {
+    from: index < done.length ? `${list(keep)}${rest}` : list(done),
+    to: list([...target, entry]),
+  };
 }
 
 /** Anzeige eines Eintrags als Chip: Name (ohne Anführungszeichen) oder

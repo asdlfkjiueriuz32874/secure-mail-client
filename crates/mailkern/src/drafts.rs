@@ -61,6 +61,10 @@ pub struct StoredDraft {
     pub updated: i64,
     /// Angehängte Dateien (im Tresor).
     pub attachments: Vec<AttachmentRef>,
+    /// Arbeitskopie eines Entwurfs vom Server (#193).
+    pub server: bool,
+    /// Server-Arbeitskopie, die seit dem Öffnen nicht gespeichert wurde.
+    pub pristine: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -71,6 +75,8 @@ pub struct DraftSummary {
     pub subject: String,
     pub protected: bool,
     pub updated: i64,
+    /// Geänderte Arbeitskopie eines Entwurfs vom Server (#193).
+    pub server: bool,
 }
 
 fn validate(d: &DraftData) -> Result<()> {
@@ -134,6 +140,19 @@ pub fn insert(conn: &Connection, account: &str, d: &DraftData, meta: &ReplyMeta)
 pub fn update(conn: &Connection, account: &str, id: i64, d: &DraftData) -> Result<()> {
     validate(d)?;
     let html = clean_html(d)?;
+    // #193: Arbeitskopie eines Server-Entwurfs: Änderungen vermerken.
+    let before = get(conn, account, id)?.data;
+    let content = (
+        &before.to,
+        &before.cc,
+        &before.bcc,
+        &before.subject,
+        &before.body,
+    ) != (&d.to, &d.cc, &d.bcc, &d.subject, &d.body)
+        || before.html != html;
+    if content || (before.encrypt, before.sign) != (d.encrypt, d.sign) {
+        crate::server_drafts::touch(conn, id, content)?;
+    }
     let n = conn.execute(
         "UPDATE drafts SET to_addrs = ?3, cc_addrs = ?4, bcc_addrs = ?5, subject = ?6,
                 body = ?7, encrypt = ?8, sign = ?9, html = ?10, updated = unixepoch()
@@ -177,6 +196,8 @@ pub fn get(conn: &Connection, account: &str, id: i64) -> Result<StoredDraft> {
                 },
                 updated: r.get(11)?,
                 attachments: Vec::new(),
+                server: false,
+                pristine: false,
             })
         },
     )
@@ -184,14 +205,20 @@ pub fn get(conn: &Connection, account: &str, id: i64) -> Result<StoredDraft> {
     .ok_or(Error::NotFound)
     .and_then(|mut d| {
         d.attachments = draft_attachments(conn, account, id)?;
+        let link = crate::server_drafts::link(conn, account, id)?;
+        d.server = link.is_some();
+        d.pristine = link.is_some_and(|l| l.rev == 0);
         Ok(d)
     })
 }
 
 pub fn list(conn: &Connection, account: &str) -> Result<Vec<DraftSummary>> {
     let mut st = conn.prepare(
-        "SELECT id, to_addrs, subject, protected, updated FROM drafts
-         WHERE account_id = ?1 ORDER BY updated DESC, id DESC",
+        // Unveränderte Arbeitskopien (#193) stehen nur auf dem Server.
+        "SELECT d.id, d.to_addrs, d.subject, d.protected, d.updated, o.draft_id IS NOT NULL
+         FROM drafts d LEFT JOIN draft_origins o ON o.draft_id = d.id
+         WHERE d.account_id = ?1 AND (o.draft_id IS NULL OR o.changed = 1)
+         ORDER BY d.updated DESC, d.id DESC",
     )?;
     let rows = st.query_map([account], |r| {
         Ok(DraftSummary {
@@ -200,6 +227,7 @@ pub fn list(conn: &Connection, account: &str) -> Result<Vec<DraftSummary>> {
             subject: r.get(2)?,
             protected: r.get(3)?,
             updated: r.get(4)?,
+            server: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -356,6 +384,13 @@ pub fn draft_attachments(
 pub fn bind_attachments(conn: &Connection, account: &str, draft: i64, ids: &[i64]) -> Result<()> {
     let keep: Vec<i64> = ids.to_vec();
     let old = draft_attachments(conn, account, draft)?;
+    let mut before: Vec<i64> = old.iter().map(|a| a.id).collect();
+    let mut after = keep.clone();
+    before.sort_unstable();
+    after.sort_unstable();
+    if before != after {
+        crate::server_drafts::touch(conn, draft, true)?;
+    }
     for a in old.iter().filter(|a| !keep.contains(&a.id)) {
         conn.execute("DELETE FROM compose_attachments WHERE id = ?1", [a.id])?;
     }

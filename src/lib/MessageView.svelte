@@ -11,6 +11,7 @@
   import { isCalendarAttachment, type ExportResult, type HtmlView, type ReadResult } from "./api";
   import { addressOf, emailOf, fileBadge, fingerprint, fullDate, initials, senderName, size, splitRecipients } from "./format";
   import Icon from "./Icon.svelte";
+  import LinkConfirm from "./LinkConfirm.svelte";
   import Reaktionen from "./Reaktionen.svelte";
   import type { Reactions } from "./api";
 
@@ -456,14 +457,16 @@
                 {#if onWriteTo}
                   <button type="button" class="small secondary" onclick={() => onWriteTo(l.mail!)}>E-Mail an {l.mail} …</button>
                 {/if}
-              {:else if confirmLink === l.number}
-                <span class="confirm" role="group" aria-label="Link öffnen bestätigen">
-                  <span class="hint">Im Browser öffnen: <strong>{l.href}</strong></span>
-                  <button type="button" class="small" onclick={() => openLink(l.number)} data-testid="link-oeffnen-ja">Öffnen</button>
-                  <button type="button" class="small secondary" onclick={() => (confirmLink = null)}>Abbrechen</button>
-                </span>
               {:else if onOpenLink}
-                <button type="button" class="small secondary" onclick={() => (confirmLink = l.number)} data-testid="link-oeffnen">Öffnen …</button>
+                <LinkConfirm
+                  href={l.href}
+                  pending={confirmLink === l.number}
+                  onask={() => (confirmLink = l.number)}
+                  onconfirm={() => void openLink(l.number)}
+                  oncancel={() => (confirmLink = null)}
+                  askTestid="link-oeffnen"
+                  confirmTestid="link-oeffnen-ja"
+                />
               {/if}
             </li>
           {/each}
@@ -734,13 +737,6 @@
     color: var(--text-2);
     overflow-wrap: anywhere;
     flex: 1 1 200px;
-  }
-  .links .confirm {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-    align-items: center;
-    flex-basis: 100%;
   }
   .attachments ul {
     list-style: none;
