@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import * as api from "./api";
   import {
     fingerprint,
@@ -20,7 +20,15 @@
     initial,
     onDone,
     onCancel,
-  }: { accountId: string; initial: ComposeDraft; onDone: () => void; onCancel: () => void } = $props();
+    onSaved,
+  }: {
+    accountId: string;
+    initial: ComposeDraft;
+    onDone: () => void;
+    onCancel: () => void;
+    /** #193: Server-Entwurf gespeichert (ohne Angabe: wie Abbrechen). */
+    onSaved?: () => void;
+  } = $props();
 
   // Formular arbeitet auf einer Kopie der Vorbelegung.
   let to = $state("");
@@ -92,16 +100,20 @@
     if (initial.encrypted) encrypt = true;
     if (initial.draftId !== null) {
       // Unveränderter Entwurf wird nicht erneut gespeichert.
-      lastSaved = JSON.stringify({
-        to,
-        cc,
-        bcc,
-        subject,
-        body,
-        encrypt,
-        sign,
-        html: untrack(() => (format === "html" ? html : null)),
-        att: (initial.attachments ?? []).map((a) => a.id),
+      // #193: Ohne `untrack` hinge dieser Effekt an jedem Feld und setzte bei
+      // jeder Eingabe wieder den gespeicherten Stand ein.
+      untrack(() => {
+        lastSaved = JSON.stringify({
+          to,
+          cc,
+          bcc,
+          subject,
+          body,
+          encrypt,
+          sign,
+          html: format === "html" ? html : null,
+          att: (initial.attachments ?? []).map((a) => a.id),
+        });
       });
     }
   });
@@ -262,6 +274,19 @@
     !to.trim() && !cc.trim() && !bcc.trim() && !subject.trim() && !body.trim() && attachments.length === 0,
   );
 
+  // #193: Server-Entwurf. Ohne eigene Änderung wird nichts zurückgeschrieben;
+  // der Vergleichsstand entsteht, nachdem der Editor den Inhalt übernommen hat.
+  const contentKey = $derived(
+    JSON.stringify([to, cc, bcc, subject, body, format === "html" ? html : null, attachments.map((a) => a.id)]),
+  );
+  let opened: string | null = null;
+  onMount(() => {
+    if (initial.server) opened = contentKey;
+  });
+  // Ergebnisse nach Kontowechsel oder Sperren verfallen.
+  let alive = true;
+  onDestroy(() => (alive = false));
+
   let attaching = $state(false);
   // Hinweis zu abgelehnten Dateien (Duplikate, leer, zu groß).
   let attachNote = $state("");
@@ -330,10 +355,12 @@
   function saveNow(): Promise<void> {
     const data = fields;
     const snap = snapshot;
+    const content = contentKey;
     const ids = attachments.map((a) => a.id);
     saving = saving.then(async () => {
       if (closed || snap === lastSaved) return;
       if (draftId === null && empty) return;
+      if (initial.server && !chosen && content === opened) return;
       try {
         draftId = await api.saveDraft(accountId, draftId, initial.replyTo, data, initial.forwardOf, ids);
         lastSaved = snap;
@@ -352,10 +379,37 @@
   });
 
   async function saveAndClose() {
+    if (initial.server) return saveToServer();
     await saveNow();
     if (!error) {
       closed = true;
       onCancel();
+    }
+  }
+
+  /** #193: Neue Fassung in den Entwurfsordner des Servers; sendet nichts.
+   *  Bei einem Fehler bleiben Original und Arbeitskopie erhalten. */
+  async function saveToServer() {
+    busy = true;
+    error = "";
+    attachNote = "";
+    try {
+      await saveNow();
+      if (error || draftId === null) return;
+      closed = true; // keine weitere Speicherung während des Hochladens
+      await saving;
+      await api.saveServerDraft(accountId, draftId, {
+        to: splitRecipients(to),
+        cc: splitRecipients(cc),
+        bcc: splitRecipients(bcc),
+        fromEmail: from && from.accountId === accountId ? from.email : null,
+      });
+      if (alive) (onSaved ?? onCancel)();
+    } catch (e) {
+      error = api.errorText(e);
+      closed = false;
+    } finally {
+      busy = false;
     }
   }
 
@@ -418,16 +472,22 @@
 
 <form class="compose" onsubmit={(e) => { e.preventDefault(); send(); }}>
   <div class="headrow">
-    <h2>{initial.replyTo !== null ? "Antwort" : initial.forwardOf !== null ? "Weiterleiten" : "Neue Nachricht"}</h2>
+    <h2>{initial.server ? "Entwurf bearbeiten" : initial.replyTo !== null ? "Antwort" : initial.forwardOf !== null ? "Weiterleiten" : "Neue Nachricht"}</h2>
     <div class="headactions">
       {#if savedAt}
         <span class="saved" data-testid="gespeichert">Entwurf gespeichert {savedAt.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}</span>
       {/if}
       <button type="button" class="secondary small" onclick={discard} disabled={busy} data-testid="verwerfen">
-        {confirmDiscard ? "Entwurf endgültig löschen" : "Verwerfen"}
+        {initial.server
+          ? confirmDiscard
+            ? "Änderungen endgültig verwerfen"
+            : "Änderungen verwerfen"
+          : confirmDiscard
+            ? "Entwurf endgültig löschen"
+            : "Verwerfen"}
       </button>
       <button type="button" class="secondary small" onclick={saveAndClose} disabled={busy} data-testid="entwurf-schliessen">
-        Als Entwurf speichern
+        {busy && initial.server ? "Wird gespeichert …" : "Als Entwurf speichern"}
       </button>
       <button
         type="submit"
@@ -441,7 +501,11 @@
     </div>
   </div>
   {#if confirmDiscard}
-    <p class="hint">Der Entwurf wird aus dem Tresor gelöscht. Zum Bestätigen erneut auf „Entwurf endgültig löschen“ klicken.</p>
+    <p class="hint">
+      {initial.server
+        ? "Die Änderungen werden verworfen; der Entwurf auf dem Server bleibt unverändert. Zum Bestätigen erneut auf „Änderungen endgültig verwerfen“ klicken."
+        : "Der Entwurf wird aus dem Tresor gelöscht. Zum Bestätigen erneut auf „Entwurf endgültig löschen“ klicken."}
+    </p>
   {/if}
 
   <div class="fields">
@@ -573,7 +637,11 @@
     {/if}
     {#if protectedReply}
       <p class="hint" data-testid="schutzpflicht">
-        {initial.forwardOf !== null ? "Weiterleitung" : "Antwort auf"} einer verschlüsselten Nachricht: Sie wird nur verschlüsselt gesendet.
+        {#if initial.server}
+          Geschützter Entwurf: Er wird nur verschlüsselt gesendet und nur verschlüsselt auf dem Server gespeichert.
+        {:else}
+          {initial.forwardOf !== null ? "Weiterleitung" : "Antwort auf"} einer verschlüsselten Nachricht: Sie wird nur verschlüsselt gesendet.
+        {/if}
       </p>
     {/if}
 

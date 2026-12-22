@@ -135,6 +135,8 @@ export interface ComposeDraft {
   /** An und Cc der Originalnachricht (Antworten, Weiterleiten): Vorauswahl
    *  des Absenders (#152). */
   fromHints?: string;
+  /** Arbeitskopie eines Entwurfs vom Server (#193). */
+  server?: boolean;
 }
 
 export const emptyDraft = (): ComposeDraft => ({
@@ -169,7 +171,12 @@ export function fromStoredDraft(d: {
   html?: string | null;
   forwardOf?: number | null;
   attachments?: { id: number; name: string; mime: string; size: number }[];
+  server?: boolean;
+  pristine?: boolean;
 }): ComposeDraft {
+  // #193: Ein frisch geöffneter, ungeschützter Server-Entwurf hat noch keine
+  // eigene Schutzwahl; dann gelten die Vorgaben aus den eigenen Schlüsseln.
+  const unchosen = !!d.pristine && !d.protected;
   return {
     to: d.to,
     cc: d.cc,
@@ -179,12 +186,13 @@ export function fromStoredDraft(d: {
     replyTo: d.replyTo,
     encrypted: d.protected,
     draftId: d.id,
-    encrypt: d.encrypt,
-    sign: d.sign,
+    encrypt: unchosen ? null : d.encrypt,
+    sign: unchosen ? null : d.sign,
     html: d.html ?? null,
     forwardOf: d.forwardOf ?? null,
     forwardAttachments: [],
     attachments: d.attachments ?? [],
+    server: d.server ?? false,
   };
 }
 

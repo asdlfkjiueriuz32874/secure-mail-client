@@ -347,6 +347,46 @@
     if (p.kind !== "read" && prefs.readerCollapsed) prefs.setReaderCollapsed(false);
   }
 
+  // #193: Ein bereits offener Entwurf wird durch erneutes Klicken (auch
+  // Doppelklick) nicht neu geladen; sonst gingen die letzten Eingaben verloren.
+  function openStoredDraft(accountId: string, d: api.StoredDraft) {
+    if (pane.kind === "compose" && pane.accountId === accountId && pane.draft.draftId === d.id) return;
+    showPane({ kind: "compose", accountId, draft: fromStoredDraft(d) });
+  }
+
+  // #193: Entwurf aus dem IMAP-Entwurfsordner bearbeiten. Ergebnisse, die
+  // nach einem Ordner-, Konto- oder Nachrichtenwechsel eintreffen, verfallen.
+  const inDrafts = $derived(!special && !unified && folder?.specialUse === "drafts");
+  let editRequest = 0;
+  let editingMessage: number | null = null;
+  async function editDraft(id: number) {
+    const at = selected;
+    if (!at || !inDrafts) return;
+    if (editingMessage === id && pane.kind === "compose" && pane.accountId === at.accountId) return;
+    const request = ++editRequest;
+    error = "";
+    try {
+      const d = await api.editServerDraft(at.accountId, id);
+      if (request !== editRequest || selected?.accountId !== at.accountId || selected.folderId !== at.folderId) return;
+      editingMessage = id;
+      openStoredDraft(at.accountId, d);
+    } catch (e) {
+      if (request === editRequest) error = api.errorText(e);
+    }
+  }
+
+  /** Neue Fassung liegt auf dem Server; die alte verschwindet aus der Liste. */
+  async function afterDraftSaved() {
+    pane = { kind: "read" };
+    editingMessage = null;
+    openId = null;
+    openAt = null;
+    reading = null;
+    await guard(loadMessages);
+    await tick();
+    listRef?.focusList();
+  }
+
   // Neue Entwürfe erhalten die Signatur des Kontos (unter dem eigenen
   // Text, über dem Zitat). Fortgesetzte Entwürfe bleiben unverändert.
   async function signed(accountId: string, d: ComposeDraft): Promise<ComposeDraft> {
@@ -604,10 +644,12 @@
   async function loadAccounts() {
     accounts = await api.listAccounts();
     for (const a of accounts) await loadFolders(a.id);
-    if (selected) return;
+    // #193: Entwürfe/Postausgang (`special`) sind ebenfalls eine Wahl des
+    // Nutzers; sonst schließt der nächste Abgleich das Schreibfenster.
+    if (selected || special) return;
     // Zuletzt gewählte Nachricht aus dem Tresor wiederherstellen.
     const saved = await api.uiSelectionGet().catch(() => null);
-    if (selected || unified) return; // Nutzer hat inzwischen selbst gewählt
+    if (selected || unified || special) return; // Nutzer hat inzwischen selbst gewählt
     if (saved?.unified && accounts.length >= 2) {
       await selectUnified(false);
       const m = saved.messageId !== null ? messages.find((x) => x.id === saved.messageId && x.accountId === saved.accountId) : undefined;
@@ -937,6 +979,9 @@
   async function open(m: ListRow | api.SearchHit) {
     const at = "accountId" in m && "folderId" in m ? { accountId: m.accountId, folderId: m.folderId } : selected;
     if (!at) return;
+    // Erneutes Klicken auf den Entwurf, der gerade bearbeitet wird.
+    if (pane.kind === "compose" && editingMessage === m.id && openId === m.id) return;
+    editRequest++;
     pane = { kind: "read" };
     confirmDelete = false;
     moveOpen = false;
@@ -1161,7 +1206,7 @@
       {#key special.accountId}
         <Drafts
           accountId={special.accountId}
-          onOpen={(d) => showPane({ kind: "compose", accountId: special!.accountId, draft: fromStoredDraft(d) })}
+          onOpen={(d) => openStoredDraft(special!.accountId, d)}
         />
       {/key}
     {/if}
@@ -1190,6 +1235,7 @@
     ondropto={(accountId, target, ids) => void dropMove(accountId, target, ids)}
     onseen={(ids, on) => void setSeen(ids, on)}
     onflag={(ids, on) => void setFlagged(ids, on)}
+    onedit={inDrafts ? (id) => void editDraft(id) : undefined}
     readerCollapsed={prefs.readerCollapsed}
     onopen={(m) => void open(m)}
     ontogglereader={toggleReader}
@@ -1399,6 +1445,7 @@
               initial={pane.draft}
               onDone={() => void afterSent((pane as { accountId: string }).accountId)}
               onCancel={() => (pane = { kind: "read" })}
+              onSaved={() => void afterDraftSaved()}
             />
           {/key}
         {:else if reading}
@@ -1410,6 +1457,13 @@
                 Empfangen über <b>{acc.name}</b> · {acc.email}
               </p>
             {/if}
+          {/if}
+          {#if inDrafts && openId !== null}
+            <p class="draftedit">
+              <button type="button" class="secondary small" onclick={() => void editDraft(openId!)} data-testid="entwurf-bearbeiten">
+                <Icon name="compose" size="s" />Entwurf bearbeiten
+              </button>
+            </p>
           {/if}
           <MessageView
             result={reading}
@@ -1482,6 +1536,9 @@
 {/if}
 
 <style>
+  .draftedit {
+    margin: 0 0 var(--sp-2);
+  }
   .labelitem .ldot {
     width: 8px;
     height: 8px;

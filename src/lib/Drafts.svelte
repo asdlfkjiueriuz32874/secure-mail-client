@@ -43,7 +43,7 @@
 </script>
 
 <section class="drafts">
-  <p class="hint">Entwürfe liegen nur verschlüsselt im Tresor auf diesem Gerät, nicht auf dem Server.</p>
+  <p class="hint">Entwürfe liegen verschlüsselt im Tresor auf diesem Gerät. Entwürfe vom Server stehen im Entwurfsordner des Kontos.</p>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if items.length === 0}
     <p class="hint">Keine Entwürfe.</p>
@@ -54,7 +54,8 @@
         <button type="button" class="open" onclick={() => open(d.id)}>
           <span class="subj">{d.subject.trim() ? listSubject(d.subject) : "(kein Betreff)"}</span>
           <span class="meta">{d.to.trim() || "(kein Empfänger)"} · {listDate(d.updated)}</span>
-          {#if d.protected}<span class="meta">Antwort auf verschlüsselte Nachricht</span>{/if}
+          {#if d.server}<span class="meta">Ungespeicherte Änderung an einem Entwurf vom Server</span>{/if}
+          {#if d.protected}<span class="meta">{d.server ? "Nur verschlüsselt" : "Antwort auf verschlüsselte Nachricht"}</span>{/if}
         </button>
         <button type="button" class="small secondary" onclick={() => remove(d.id)}>
           {confirmId === d.id ? "Wirklich löschen" : "Löschen"}

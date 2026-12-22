@@ -674,6 +674,12 @@ fn search_terms(criteria: &str) -> Vec<(String, String)> {
                 let v = it.next().unwrap_or_default();
                 out.push((key, v));
             }
+            // HEADER Feld Wert (RFC 3501 6.4.4).
+            "HEADER" => {
+                let field = it.next().unwrap_or_default().to_lowercase();
+                let v = it.next().unwrap_or_default();
+                out.push((key, format!("{field}\n{v}")));
+            }
             _ => out.push((key, String::new())),
         }
     }
@@ -731,6 +737,12 @@ fn search_match(m: &Msg, (key, value): &(String, String)) -> bool {
         "FROM" => header("from"),
         "TO" => header("to"),
         "SUBJECT" => header("subject"),
+        "HEADER" => value.split_once('\n').is_some_and(|(field, v)| {
+            raw.lines()
+                .take_while(|l| !l.trim().is_empty())
+                .filter(|l| l.starts_with(&format!("{field}:")))
+                .any(|l| l.contains(&v.to_lowercase()))
+        }),
         "UNSEEN" => !m.flags.iter().any(|f| f == "\\Seen"),
         "FLAGGED" => m.flags.iter().any(|f| f == "\\Flagged"),
         _ => true,

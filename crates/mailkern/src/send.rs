@@ -91,6 +91,13 @@ fn message_id_token(s: &str) -> Result<String> {
     }
 }
 
+fn sender_mailbox(account: &Account) -> Result<Mailbox> {
+    format!("{} <{}>", account.name, account.email)
+        .parse()
+        .or_else(|_| account.email.parse())
+        .map_err(|_| Error::InvalidInput("Absenderadresse ist ungültig"))
+}
+
 /// Gebaute Nachricht mit Umschlag.
 #[derive(Clone, Debug)]
 pub struct Outgoing {
@@ -141,11 +148,15 @@ pub struct ReactionDraft {
 }
 
 fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
+    parse_with(account, d, false)
+}
+
+fn parse_with(account: &Account, d: &Draft, allow_empty: bool) -> Result<Parsed> {
     let to: Vec<Mailbox> = d.to.iter().map(|s| mailbox(s)).collect::<Result<_>>()?;
     let cc: Vec<Mailbox> = d.cc.iter().map(|s| mailbox(s)).collect::<Result<_>>()?;
     let bcc: Vec<Mailbox> = d.bcc.iter().map(|s| mailbox(s)).collect::<Result<_>>()?;
     let count = to.len() + cc.len() + bcc.len();
-    if count == 0 {
+    if count == 0 && !allow_empty {
         return Err(Error::InvalidInput("Mindestens ein Empfänger ist nötig"));
     }
     if count > MAX_RECIPIENTS {
@@ -184,10 +195,7 @@ fn parse(account: &Account, d: &Draft) -> Result<Parsed> {
         }
         None => (d.body.replace("\r\n", "\n"), None),
     };
-    let from: Mailbox = format!("{} <{}>", account.name, account.email)
-        .parse()
-        .or_else(|_| account.email.parse())
-        .map_err(|_| Error::InvalidInput("Absenderadresse ist ungültig"))?;
+    let from = sender_mailbox(account)?;
     let in_reply_to = d.in_reply_to.as_deref().map(message_id_token).transpose()?;
     let references: Vec<String> = d
         .references
@@ -247,10 +255,22 @@ fn new_message_id(from: &Mailbox) -> String {
 
 /// Klartextnachricht (`text/plain`, quoted-printable). Bcc steht nur im Umschlag.
 fn plain(p: &Parsed) -> Result<Vec<u8>> {
+    plain_with(p, new_message_id(&p.from), false)
+}
+
+/// Wie [`plain`]; `draft`: Entwurf für den Server (Bcc bleibt als Kopfzeile
+/// stehen, Empfänger dürfen fehlen).
+fn plain_with(p: &Parsed, message_id: String, draft: bool) -> Result<Vec<u8>> {
     let mut b: MessageBuilder = lettre::Message::builder()
         .from(p.from.clone())
         .subject(p.subject.clone())
-        .message_id(Some(new_message_id(&p.from)));
+        .message_id(Some(message_id));
+    if draft {
+        b = b.keep_bcc();
+        for m in &p.bcc {
+            b = b.bcc(m.clone());
+        }
+    }
     for m in &p.to {
         b = b.to(m.clone());
     }
@@ -269,6 +289,12 @@ fn plain(p: &Parsed) -> Result<Vec<u8>> {
             .chain(&p.bcc)
             .map(|m| m.email.clone())
             .collect();
+    // Entwurf ohne Empfänger: Der Umschlag wird nie versendet.
+    let env_to = if draft && env_to.is_empty() {
+        vec![p.from.email.clone()]
+    } else {
+        env_to
+    };
     let envelope = Envelope::new(Some(p.from.email.clone()), env_to)
         .map_err(|_| Error::InvalidInput("Empfängeradresse ist ungültig"))?;
     let b = b.envelope(envelope);
@@ -364,6 +390,28 @@ fn addr(m: &Mailbox) -> String {
 /// Baut die unverschlüsselte, unsignierte Nachricht. Prüft alle Eingaben.
 pub fn build(account: &Account, d: Draft) -> Result<Outgoing> {
     compose(account, d, Protection::default(), false, &KeySet::default()).map(|mut v| v.remove(0))
+}
+
+/// `Message-ID` für eine neue Entwurfsfassung.
+pub fn draft_message_id(account: &Account) -> Result<String> {
+    Ok(new_message_id(&sender_mailbox(account)?))
+}
+
+/// Entwurf für den IMAP-Entwurfsordner (#193). Mit `own` wird er nur für den
+/// eigenen Schlüssel verschlüsselt (nie für Empfänger, nie versendet).
+pub fn compose_server_draft(
+    account: &Account,
+    d: Draft,
+    own: Option<&Cert>,
+    message_id: &str,
+    protect_subject: bool,
+) -> Result<Vec<u8>> {
+    let p = parse_with(account, &d, true)?;
+    let full = plain_with(&p, message_id_token(message_id)?, true)?;
+    match own {
+        Some(own) => outgoing::encrypted(&full, std::slice::from_ref(own), None, protect_subject),
+        None => Ok(full),
+    }
 }
 
 /// Empfängeradressen (klein geschrieben) für die Schlüsselsuche. Ungültige

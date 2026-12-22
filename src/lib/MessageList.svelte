@@ -37,6 +37,7 @@
     ondropto,
     onseen,
     onflag,
+    onedit,
     threads = null,
     expandAll = false,
     hasMore = false,
@@ -77,6 +78,8 @@
     onseen?: (ids: number[], seen: boolean) => void;
     /** Kontextmenü: Nachrichten markieren (`true`) bzw. Markierung entfernen (#169). */
     onflag?: (ids: number[], flagged: boolean) => void;
+    /** #193: Entwurfsordner: Entwurf bearbeiten (Doppelklick, Kontextmenü). */
+    onedit?: (id: number) => void;
     /** Konversationsansicht: Nachricht → Wurzel (`null` = Einzelnachrichten). */
     threads?: Map<number, number> | null;
     /** Leiste über der Liste (z. B. Filterchips im gemeinsamen Posteingang). */
@@ -304,7 +307,20 @@
   const anyRead = $derived(menuRows.some((m) => m.seen));
   const anyUnflagged = $derived(menuRows.some((m) => !m.flagged));
   const anyFlagged = $derived(menuRows.some((m) => m.flagged));
-  const hasMenu = $derived(!!(onseen || onflag || ondelete));
+  const hasMenu = $derived(!!(onseen || onflag || ondelete || onedit));
+  const canEdit = $derived(!!onedit && query.trim() === "" && !body);
+
+  function rowDblClick(e: MouseEvent, m: ListRow) {
+    if (!canEdit || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if ((e.target as HTMLElement).closest("input, button")) return;
+    onedit?.(m.id);
+  }
+
+  function chooseEdit() {
+    const id = menu?.ids[0];
+    closeMenu();
+    if (id !== undefined) onedit?.(id);
+  }
 
   function openMenu(m: ListRow, x: number, y: number, from: HTMLElement | null) {
     if (!hasMenu) return;
@@ -679,6 +695,7 @@
           onclick={(e) => {
             if (!swallowClick) rowClick(e, m);
           }}
+          ondblclick={(e) => rowDblClick(e, m)}
           oncontextmenu={(e) => rowMenu(e, m)}
           onkeydown={(e) => rowKey(e, m)}
         >
@@ -701,6 +718,7 @@
           onclick={(e) => {
             if (!swallowClick) rowClick(e, m);
           }}
+          ondblclick={(e) => rowDblClick(e, m)}
           oncontextmenu={(e) => rowMenu(e, m)}
           onkeydown={(e) => rowKey(e, m)}
         >
@@ -732,6 +750,11 @@
       onkeydown={menuKey}
       data-testid="kontextmenue"
     >
+      {#if canEdit && menu.ids.length === 1}
+        <button type="button" role="menuitem" tabindex="-1" onclick={chooseEdit} data-testid="ctx-entwurf-bearbeiten">
+          <Icon name="compose" size="s" />Entwurf bearbeiten
+        </button>
+      {/if}
       {#if anyUnread && onseen}
         <button type="button" role="menuitem" tabindex="-1" onclick={() => choose(true)} data-testid="ctx-gelesen">
           <Icon name="unread" size="s" />Als gelesen markieren{menu.ids.length > 1 ? ` (${menu.ids.length})` : ""}

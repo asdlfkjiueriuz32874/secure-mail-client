@@ -827,6 +827,8 @@ pub fn run() {
             drafts::open_draft,
             drafts::save_draft,
             drafts::delete_draft,
+            drafts::edit_server_draft,
+            drafts::save_server_draft,
             attachments::export_attachment,
             attachments::open_attachment,
             keys::list_keys,

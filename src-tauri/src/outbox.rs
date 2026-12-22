@@ -275,6 +275,14 @@ pub async fn send_message(
     // Das sendende Konto bekommt den Konto-Datensatz mit Hauptadresse
     // zurück (Anmeldung, Postausgang, „Gesendet“).
     let send_acc = db.run(|c| account::get(c, &sender.id)).map_err(kern)?;
+    // #193: Herkunft vor dem Ablegen merken (der Entwurf wird dabei entfernt).
+    let origin = match draft.draft_id {
+        Some(d) => db
+            .run(|c| mailkern::server_drafts::link(c, &acc.id, d))
+            .map_err(kern)?
+            .map(|l| l.origin),
+        None => None,
+    };
     let id = queue_and_send(
         &app,
         &state,
@@ -293,6 +301,14 @@ pub async fn send_message(
             },
         )
     });
+    // #193: Die versendete Server-Fassung in den Papierkorb (im Hintergrund;
+    // ein Fehler hier darf den Versand nicht als gescheitert melden).
+    if let Some(o) = origin
+        && let Ok(folders) = db.run(|c| mailkern::server_drafts::discard_original(c, &acc.id, &o))
+        && !folders.is_empty()
+    {
+        crate::mail::sync_folders_soon(&app, &acc.id, folders);
+    }
     // Abgelegte Anhänge werden nicht mehr gebraucht (Nachricht liegt im Postausgang).
     let _ = db.run(|c| mailkern::drafts::remove_attachments(c, &acc.id, &own_ids));
     Ok(id)
