@@ -540,41 +540,55 @@
     acting = false;
   }
 
-  // Nachrichten aus der Liste auf einen Ordner gezogen (nur im gewählten
-  // Ordner, nicht in Suchtreffern anderer Ordner).
-  async function dropMove(accountId: string, target: number, messageIds: number[]) {
-    if (unified && !query.trim()) {
-      const groups = groupIds(messageIds);
-      if (groups.length === 0) return;
-      if (groups.some((g) => g.accountId !== accountId)) {
-        error = "Verschieben geht nur innerhalb desselben Kontos.";
-        return;
-      }
-      acting = true;
-      await guard(async () => {
-        for (const g of groups) if (g.folderId !== target) await api.moveMessages(g.accountId, g.folderId, g.ids, target);
-        await focusAfter(messageIds);
-        moveOpen = false;
-        await loadMessages();
-        await loadFolders(accountId);
-      });
-      acting = false;
+  // Gemeinsamer Verschiebeweg für Auswahlleiste, Ziehen und Kontextmenü
+  // (nur im gewählten Ordner bzw. im gemeinsamen Posteingang, nicht in
+  // Suchtreffern). `accountId` ist das Konto des Ziels.
+  async function moveList(accountId: string, target: number, messageIds: number[]) {
+    if (query.trim() || messageIds.length === 0) return;
+    let groups: { accountId: string; folderId: number; ids: number[] }[];
+    if (unified) {
+      groups = groupIds(messageIds);
+    } else {
+      const sel = selected;
+      if (!sel || sel.accountId !== accountId) return;
+      if (messageIds.some((id) => !messages.some((m) => m.id === id))) return;
+      groups = [{ ...sel, ids: messageIds }];
+    }
+    if (groups.length === 0) return;
+    if (groups.some((g) => g.accountId !== accountId)) {
+      error = OTHER_ACCOUNT;
       return;
     }
-    const sel = selected;
-    if (!sel || sel.accountId !== accountId || query.trim() || target === sel.folderId) return;
-    const ids = messageIds.filter((id) => messages.some((m) => m.id === id));
-    if (ids.length === 0 || ids.length !== messageIds.length) return;
+    if (groups.every((g) => g.folderId === target)) return;
     acting = true;
+    error = "";
     await guard(async () => {
-      await api.moveMessages(sel.accountId, sel.folderId, ids, target);
-      await focusAfter(ids);
+      for (const g of groups) if (g.folderId !== target) await api.moveMessages(g.accountId, g.folderId, g.ids, target);
+      await focusAfter(messageIds);
       moveOpen = false;
       await loadMessages();
-      await loadFolders(sel.accountId);
+      await loadFolders(accountId);
     });
     acting = false;
   }
+
+  const OTHER_ACCOUNT = "Verschieben geht nur innerhalb desselben Kontos.";
+
+  /** Zielordner für diese Nachrichten (Kontextmenü, #192). */
+  function targetsFor(ids: number[]): { targets: { id: number; label: string }[]; hint: string } {
+    const groups = groupIds(ids);
+    const accs = [...new Set(groups.map((g) => g.accountId))];
+    if (accs.length > 1) return { targets: [], hint: OTHER_ACCOUNT };
+    const sources = [...new Set(groups.map((g) => g.folderId))];
+    const targets = (folders[accs[0] ?? ""] ?? [])
+      .filter((f) => f.selectable && !(sources.length === 1 && sources[0] === f.id))
+      .filter((f) => !unified || f.specialUse !== "inbox")
+      .map((f) => ({ id: f.id, label: folderLabel(f) }));
+    return { targets, hint: "" };
+  }
+
+  /** Konto, in dem diese Nachrichten liegen. */
+  const accountOf = (ids: number[]) => (unified ? (groupIds(ids)[0]?.accountId ?? "") : (selected?.accountId ?? ""));
 
   async function archiveOpen() {
     const a = at;
@@ -944,36 +958,7 @@
   }
 
   async function moveIds(target: number) {
-    const ids = marked;
-    if (unified && !query.trim()) {
-      const groups = groupIds(ids);
-      const acc = groups[0]?.accountId;
-      if (!acc || groups.some((g) => g.accountId !== acc)) {
-        error = "Verschieben geht nur innerhalb desselben Kontos.";
-        return;
-      }
-      acting = true;
-      await guard(async () => {
-        for (const g of groups) if (g.folderId !== target) await api.moveMessages(g.accountId, g.folderId, g.ids, target);
-        await focusAfter(ids);
-        moveOpen = false;
-        await loadMessages();
-        await loadFolders(acc);
-      });
-      acting = false;
-      return;
-    }
-    const sel = selected;
-    if (!sel || ids.length === 0) return;
-    acting = true;
-    await guard(async () => {
-      await api.moveMessages(sel.accountId, sel.folderId, ids, target);
-      await focusAfter(ids);
-      moveOpen = false;
-      await loadMessages();
-      await loadFolders(sel.accountId);
-    });
-    acting = false;
+    await moveList(accountOf(marked), target, marked);
   }
 
   async function open(m: ListRow | api.SearchHit) {
@@ -1232,7 +1217,9 @@
     selectedId={openId}
     bind:marked
     ondelete={(ids) => void removeIds(ids)}
-    ondropto={(accountId, target, ids) => void dropMove(accountId, target, ids)}
+    ondropto={(accountId, target, ids) => void moveList(accountId, target, ids)}
+    moveTargetsFor={special ? undefined : targetsFor}
+    onmove={special ? undefined : (ids, target) => void moveList(accountOf(ids), target, ids)}
     onseen={(ids, on) => void setSeen(ids, on)}
     onflag={(ids, on) => void setFlagged(ids, on)}
     onedit={inDrafts ? (id) => void editDraft(id) : undefined}

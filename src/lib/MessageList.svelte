@@ -38,6 +38,8 @@
     onseen,
     onflag,
     onedit,
+    moveTargetsFor,
+    onmove,
     threads = null,
     expandAll = false,
     hasMore = false,
@@ -80,6 +82,10 @@
     onflag?: (ids: number[], flagged: boolean) => void;
     /** #193: Entwurfsordner: Entwurf bearbeiten (Doppelklick, Kontextmenü). */
     onedit?: (id: number) => void;
+    /** #192: Zielordner für das Kontextmenü (bzw. warum es keine gibt). */
+    moveTargetsFor?: (ids: number[]) => { targets: { id: number; label: string }[]; hint: string };
+    /** #192: Kontextmenü: Nachrichten in den Ordner verschieben. */
+    onmove?: (ids: number[], target: number) => void;
     /** Konversationsansicht: Nachricht → Wurzel (`null` = Einzelnachrichten). */
     threads?: Map<number, number> | null;
     /** Leiste über der Liste (z. B. Filterchips im gemeinsamen Posteingang). */
@@ -307,7 +313,44 @@
   const anyRead = $derived(menuRows.some((m) => m.seen));
   const anyUnflagged = $derived(menuRows.some((m) => !m.flagged));
   const anyFlagged = $derived(menuRows.some((m) => m.flagged));
-  const hasMenu = $derived(!!(onseen || onflag || ondelete || onedit));
+  const hasMenu = $derived(!!(onseen || onflag || ondelete || onedit || onmove));
+
+  // #192: Untermenü „In Ordner verschieben“.
+  const SUB_WIDTH = 240;
+  let submenu = $state<{ x: number; y: number } | null>(null);
+  let subEl = $state<HTMLDivElement | null>(null);
+  let moveItem = $state<HTMLButtonElement | null>(null);
+  const searching_ = $derived(query.trim() !== "");
+  const move = $derived(menu && onmove && moveTargetsFor && !searching_ ? moveTargetsFor(menu.ids) : null);
+  const canMove = $derived(!!move && move.targets.length > 0);
+  // Ohne Ziel und ohne Grund (Konto mit nur einem Ordner) entfällt der Eintrag.
+  const showMove = $derived(!!onmove && (searching_ || canMove || !!move?.hint));
+
+  async function openSub(focus: boolean) {
+    if (!canMove || !menuEl || !moveItem) return;
+    if (!submenu) {
+      const outer = menuEl.getBoundingClientRect();
+      const top = moveItem.getBoundingClientRect().top;
+      const x = outer.right + SUB_WIDTH <= window.innerWidth ? outer.right : Math.max(0, outer.left - SUB_WIDTH);
+      submenu = { x, y: top };
+      await tick();
+      if (!submenu || !subEl) return;
+      // Innerhalb des Fensters halten; lange Listen scrollen im Untermenü.
+      submenu.y = Math.max(8, Math.min(top, window.innerHeight - subEl.offsetHeight - 8));
+    }
+    if (focus) subEl?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  }
+
+  function closeSub(refocus: boolean) {
+    submenu = null;
+    if (refocus) moveItem?.focus();
+  }
+
+  function chooseTarget(target: number) {
+    const ids = menu?.ids ?? [];
+    closeMenu();
+    if (ids.length > 0) onmove?.(ids, target);
+  }
   const canEdit = $derived(!!onedit && query.trim() === "" && !body);
 
   function rowDblClick(e: MouseEvent, m: ListRow) {
@@ -326,6 +369,7 @@
     if (!hasMenu) return;
     const ids = marked.length > 0 && marked.includes(m.id) ? [...marked] : [m.id];
     menu = { x, y, ids, from };
+    submenu = null;
     void tick().then(() => menuEl?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
   }
 
@@ -338,6 +382,7 @@
   function closeMenu(refocus = true) {
     const from = menu?.from;
     menu = null;
+    submenu = null;
     if (refocus) from?.focus();
   }
 
@@ -360,18 +405,29 @@
   }
 
   function menuKey(e: KeyboardEvent) {
-    const items = [...(menuEl?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
-    const i = items.indexOf(document.activeElement as HTMLElement);
-    if (e.key === "Escape" || e.key === "Tab") {
+    const active = document.activeElement as HTMLElement;
+    const inSub = !!subEl?.contains(active);
+    const root = inSub ? subEl : menuEl;
+    const items = [...(root?.querySelectorAll<HTMLElement>(':scope > [role="menuitem"]') ?? [])];
+    const i = items.indexOf(active);
+    if (inSub && (e.key === "Escape" || e.key === "ArrowLeft")) {
+      e.preventDefault();
+      closeSub(true);
+    } else if (e.key === "Escape" || e.key === "Tab") {
       e.preventDefault();
       closeMenu();
+    } else if (active === moveItem && (e.key === "ArrowRight" || e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      void openSub(true);
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const n = items.length;
       items[(i + (e.key === "ArrowDown" ? 1 : n - 1) + n) % n]?.focus();
+      if (!inSub) submenu = null;
     } else if (e.key === "Home" || e.key === "End") {
       e.preventDefault();
       items[e.key === "Home" ? 0 : items.length - 1]?.focus();
+      if (!inSub) submenu = null;
     }
   }
 
@@ -745,7 +801,7 @@
       tabindex="-1"
       aria-label={menu.ids.length > 1 ? `${menu.ids.length} Nachrichten` : "Nachricht"}
       style:left="{Math.min(menu.x, (typeof window === "undefined" ? 9999 : window.innerWidth) - 240)}px"
-      style:top="{Math.min(menu.y, (typeof window === "undefined" ? 9999 : window.innerHeight) - 190)}px"
+      style:top="{Math.min(menu.y, (typeof window === "undefined" ? 9999 : window.innerHeight) - (onmove ? 250 : 190))}px"
       bind:this={menuEl}
       onkeydown={menuKey}
       data-testid="kontextmenue"
@@ -774,6 +830,44 @@
         <button type="button" role="menuitem" tabindex="-1" onclick={() => chooseFlag(false)} data-testid="ctx-markierung-entfernen">
           <Icon name="flag" size="s" />Markierung entfernen{menu.ids.length > 1 ? ` (${menu.ids.length})` : ""}
         </button>
+      {/if}
+      {#if showMove && menu}
+        <button
+          type="button"
+          role="menuitem"
+          tabindex="-1"
+          bind:this={moveItem}
+          aria-haspopup="menu"
+          aria-expanded={!!submenu}
+          aria-disabled={!canMove}
+          onclick={() => void openSub(true)}
+          onpointerenter={() => void openSub(false)}
+          data-testid="ctx-verschieben"
+        >
+          <Icon name="folder" size="s" />In Ordner verschieben{menu.ids.length > 1 ? ` (${menu.ids.length})` : ""}
+          <span class="ctxmore">{#if searching_}folgt{:else}<Icon name="chevronRight" size="s" />{/if}</span>
+        </button>
+        {#if move?.hint}
+          <p class="ctxhint" data-testid="ctx-verschieben-hinweis">{move.hint}</p>
+        {/if}
+        {#if submenu && move}
+          <div
+            class="ctxmenu submenu"
+            role="menu"
+            tabindex="-1"
+            aria-label="Zielordner"
+            style:left="{submenu.x}px"
+            style:top="{submenu.y}px"
+            bind:this={subEl}
+            data-testid="ctx-zielordner"
+          >
+            {#each move.targets as t (t.id)}
+              <button type="button" role="menuitem" tabindex="-1" title={t.label} onclick={() => chooseTarget(t.id)}>
+                <Icon name="folder" size="s" /><span class="ctxlabel">{t.label}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
       {/if}
       {#if ondelete}
         <div class="ctxsep" role="separator"></div>
@@ -826,6 +920,36 @@
   }
   .ctxmenu button.danger:not(:hover):not(:focus-visible) {
     color: var(--danger);
+  }
+  .ctxmenu button[aria-disabled="true"] {
+    opacity: 0.5;
+  }
+  .ctxmore {
+    margin-left: auto;
+    display: inline-flex;
+    font-size: var(--fs-xs);
+  }
+  .ctxhint {
+    margin: 0;
+    max-width: 240px;
+    padding: 0 var(--sp-2) var(--sp-1);
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+  }
+  .submenu {
+    width: 240px;
+    min-width: 0;
+    box-sizing: border-box;
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+    align-content: start;
+    grid-auto-rows: max-content;
+  }
+  .ctxlabel {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .ctxsep {
     height: 1px;
