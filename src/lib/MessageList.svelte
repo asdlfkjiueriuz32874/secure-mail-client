@@ -8,6 +8,7 @@
   import { labelName, listDate, listSubject, nextAfterRemoval, senderName, snippetParts } from "./format";
   import { tick, untrack, type Snippet } from "svelte";
   import Icon from "./Icon.svelte";
+  import Loading from "./Loading.svelte";
   import { labelColor } from "./davcolors";
   import { DRAG_THRESHOLD, dropTargetAt, msgDrag, resetDrag } from "./messageDrag.svelte";
 
@@ -44,6 +45,7 @@
     expandAll = false,
     hasMore = false,
     loadingMore = false,
+    loading = false,
     onloadmore,
     filterbar,
     accent,
@@ -97,6 +99,8 @@
     /** Nachladen (#148): Es gibt weitere Nachrichten. */
     hasMore?: boolean;
     loadingMore?: boolean;
+    /** #197: Liste der gewählten Ansicht wird geladen. */
+    loading?: boolean;
     onloadmore?: () => void;
   } = $props();
 
@@ -659,7 +663,9 @@
     </div>
   {/if}
 
-  {#if messages.length === 0}
+  {#if loading && !inSearch}
+    <Loading text="Nachrichten werden geladen …" testid="liste-laedt" />
+  {:else if messages.length === 0}
     <p class="hint empty">{emptyText}</p>
   {/if}
   {#snippet rowBody(m: ListRow, ci: RowInfo | undefined)}
@@ -726,7 +732,7 @@
         {/if}
   {/snippet}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <ul class="rows" class:picking={marked.length > 0} role={conv ? "tree" : "listbox"} aria-label={title} aria-multiselectable={multi ? "true" : undefined} bind:this={listEl} onkeydown={key} onscroll={() => moreIfNeeded(false)} data-testid={conv ? "konversationsliste" : undefined}>
+  <ul class="rows" class:picking={marked.length > 0} role={conv ? "tree" : "listbox"} aria-label={title} aria-multiselectable={multi ? "true" : undefined} aria-busy={loading && !inSearch ? "true" : undefined} bind:this={listEl} onkeydown={key} onscroll={() => moreIfNeeded(false)} data-testid={conv ? "konversationsliste" : undefined}>
     {#each visible as m (m.id)}
       {@const sel = isSel(m.id)}
       {@const ci = conv ? rowInfo.get(m.id) : undefined}
