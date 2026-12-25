@@ -30,6 +30,7 @@
   import Outbox from "./Outbox.svelte";
   import Drafts from "./Drafts.svelte";
   import Icon from "./Icon.svelte";
+  import Loading from "./Loading.svelte";
   import { conversation, loadConversation } from "./conversation.svelte";
   import type { Mode } from "./ModeSwitch.svelte";
   import { emptyDraft, forwardDraft, fromStoredDraft, insertSignature, replyDraft, type ComposeDraft } from "./format";
@@ -753,7 +754,17 @@
   const PAGE_MAX = 500;
   let hasMore = $state(false);
   let loadingMore = $state(false);
-  let loadedFor = "";
+  let loadedFor = $state("");
+  // #197: Ladeanzeige. Nur beim Wechsel der Ansicht (und beim Start), nicht
+  // beim Neuladen derselben Ansicht durch Abgleich oder Aktionen.
+  let booting = $state(true);
+  let failedFor = $state<string | null>(null);
+  const listLoading = $derived.by(() => {
+    const key = viewKey();
+    if (key === "") return booting && !special;
+    return key !== loadedFor && key !== failedFor;
+  });
+  let readFailed = $state<number | null>(null);
   const viewKey = () => (unified ? "u" : selected ? `${selected.accountId}:${selected.folderId}` : "");
   // Erste Seite mit den Standardwerten der API (0, 200) wie bisher.
   const fetchPage = (offset: number, limit: number): Promise<ListRow[]> => {
@@ -771,16 +782,22 @@
     const want = key === loadedFor ? Math.max(PAGE_FIRST, messages.length) : PAGE_FIRST;
     const out: ListRow[] = [];
     let full = true;
-    while (out.length < want) {
-      const n = Math.min(PAGE_MAX, want - out.length);
-      const page = await fetchPage(out.length, n);
-      if (viewKey() !== key) return;
-      out.push(...page);
-      if (page.length < n) {
-        full = false;
-        break;
+    try {
+      while (out.length < want) {
+        const n = Math.min(PAGE_MAX, want - out.length);
+        const page = await fetchPage(out.length, n);
+        if (viewKey() !== key) return;
+        out.push(...page);
+        if (page.length < n) {
+          full = false;
+          break;
+        }
       }
+    } catch (e) {
+      if (viewKey() === key) failedFor = key;
+      throw e;
     }
+    failedFor = null;
     messages = out;
     hasMore = full;
     loadedFor = key;
@@ -984,10 +1001,12 @@
     if (!at || openId === null) return;
     const id = openId;
     reactions = null;
+    readFailed = null;
     try {
       const r = await api.readMessage(at.accountId, id);
       if (openId === id) reading = r;
     } catch (e) {
+      if (openId === id) readFailed = id;
       error = api.errorText(e);
     }
     await loadReactions();
@@ -1076,8 +1095,12 @@
     void loadHtmlDefault();
     void loadFlagColor();
     void guard(async () => {
-      await loadExtras();
-      await loadAccounts();
+      try {
+        await loadExtras();
+        await loadAccounts();
+      } finally {
+        booting = false;
+      }
       await loadLabels();
       composeReady = true;
     });
@@ -1203,8 +1226,9 @@
     title={listTitle}
     subtitle={listSubtitle}
     body={special ? specialBody : undefined}
-    messages={special ? [] : rows}
-    hasMore={!special && !query.trim() && hasMore}
+    messages={special || (listLoading && !query.trim()) ? [] : rows}
+    hasMore={!special && !query.trim() && !listLoading && hasMore}
+    loading={!special && listLoading}
     {loadingMore}
     onloadmore={() => void loadMore()}
     threads={special || query.trim() ? null : threadMap}
@@ -1485,8 +1509,13 @@
               if (acc) void signed(acc, { ...emptyDraft(), to: address }).then((draft) => showPane({ kind: "compose", accountId: acc, draft }));
             }}
           />
-        {:else if openId !== null}
-          <p class="hint">Wird geladen …</p>
+        {:else if openId !== null && readFailed === openId}
+          <div class="readfail" role="alert" data-testid="nachricht-fehler">
+            <p class="hint">Die Nachricht konnte nicht geladen werden.</p>
+            <button type="button" class="small secondary" onclick={() => void loadOpen()}>Erneut versuchen</button>
+          </div>
+        {:else if openId !== null || (booting && !special)}
+          <Loading text="Nachricht wird geladen …" testid="nachricht-laedt" />
         {:else}
           <p class="hint empty">Keine Nachricht ausgewählt.</p>
         {/if}
@@ -1523,6 +1552,16 @@
 {/if}
 
 <style>
+  .readfail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-6) var(--sp-4);
+  }
+  .readfail .hint {
+    margin: 0;
+  }
   .draftedit {
     margin: 0 0 var(--sp-2);
   }
